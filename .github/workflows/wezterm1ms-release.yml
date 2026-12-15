@@ -1,0 +1,114 @@
+# wezterm1ms: builds the Windows (x64) installer and portable exe, and the macOS
+# (Apple silicon) app. Other platforms are not supported.
+#
+#   push a tag v20261215      build, then publish a GitHub release of that name
+#   push to a ci-* branch     build only; the files are artifacts of the run
+#   "Run workflow" button     the same, once this file is on the default branch
+#
+# Tags must start with "v": the workflows of upstream react to "20*".
+name: wezterm1ms_release
+
+on:
+  push:
+    tags:
+      - "v*"
+    branches:
+      - "ci-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 240
+    env:
+      RUSTUP_WINDOWS_PATH_ADD_BIN: "1"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Install Rust
+        shell: bash
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        shell: cmd
+        # The vendored OpenSSL needs Strawberry Perl, not the one of Git Bash
+        run: |
+          PATH C:\Strawberry\perl\bin;%PATH%
+          cargo build --locked --profile dist -p wezterm-gui
+      - name: Package
+        shell: bash
+        run: bash ci/pack-windows.sh target/dist out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-x64
+          path: out/*
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest # Apple silicon
+    timeout-minutes: 240
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Build
+        run: >
+          cargo build --locked --profile dist
+          -p wezterm -p wezterm-gui -p wezterm-mux-server -p strip-ansi-escapes
+      - name: Package
+        env:
+          # A self-signed certificate, no Apple account involved. Without it
+          # (in a fork, say) the app gets an ad-hoc signature.
+          SELFSIGN_P12: ${{ secrets.MACOS_SELFSIGN_P12 }}
+          SELFSIGN_PW: ${{ secrets.MACOS_SELFSIGN_PW }}
+        run: bash ci/pack-macos.sh target/dist out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-aarch64
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Publish
+        run: |
+          cd out
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          cat > ../notes.md <<NOTES
+          - **Windows（x64）**：下載 \`WezTerm-windows-x64-setup.exe\` 安裝；不想安裝就下載 \`wezterm-gui.exe\`，點兩下即可使用（檔名請勿更改）。
+            Run the installer, or get the portable \`wezterm-gui.exe\` and double-click it (keep the file name).
+          - **macOS（Apple 晶片 / Apple silicon）**：在「終端機」執行下面這行。
+            Run this in the Terminal app:
+
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/$GH_REPO/custom/install-macos.sh | bash
+          \`\`\`
+
+          原始碼 / Source: $GITHUB_SHA
+          NOTES
+          gh release create "$TAG" --verify-tag --latest --title "wezterm1ms $TAG" --notes-file ../notes.md -- *

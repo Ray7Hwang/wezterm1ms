@@ -1,6 +1,40 @@
 # wezterm1ms
 
+**中文** | [English](README.en.md)
+
 基於 [WezTerm](https://github.com/wezterm/wezterm) 的改良版，支援 Windows 與 macOS。完整保留原版功能與設定，以下僅列出我們額外加入的改進。
+
+## 安裝
+
+| 系統 | 支援 | 不支援 |
+|---|---|---|
+| Windows | x64，Windows 10 1809 以上 | ARM |
+| macOS | Apple 晶片（M 系列），macOS 11 以上 | Intel |
+
+只提供以上兩種版本，沒有 Linux 版。
+
+### Windows（x64）
+
+到 [Releases](https://github.com/Ray7Hwang/wezterm1ms/releases/latest) 下載，二選一：
+
+- **[WezTerm-windows-x64-setup.exe](https://github.com/Ray7Hwang/wezterm1ms/releases/latest/download/WezTerm-windows-x64-setup.exe)**：安裝檔，附開始選單、右鍵選單和 `wezterm` 指令
+- **[wezterm-gui.exe](https://github.com/Ray7Hwang/wezterm1ms/releases/latest/download/wezterm-gui.exe)**：免安裝，點兩下即可使用（檔名請勿更改）
+
+程式沒有購買數位簽章憑證，首次開啟若出現「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」。
+
+### macOS（Apple 晶片）
+
+打開系統內建的「終端機」，貼上這一行：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Ray7Hwang/wezterm1ms/custom/install-macos.sh | bash
+```
+
+- **升級**：先結束 WezTerm，再執行一次同一行
+- 請用上面的指令安裝，不要用瀏覽器下載：App 沒有經過 Apple 公證，瀏覽器下載的會被 macOS 擋下。已經被擋的，執行 `xattr -dr com.apple.quarantine /Applications/WezTerm.app`
+- 指令稿會核對 SHA-256；想先看內容，見 [install-macos.sh](install-macos.sh)
+
+裝過原版 WezTerm 的會直接被取代，`~/.wezterm.lua` 不會更動。所有版本都由 [GitHub Actions](.github/workflows/wezterm1ms-release.yml) 從這裡的原始碼自動編譯。
 
 ## 分頁像瀏覽器一樣好用
 
