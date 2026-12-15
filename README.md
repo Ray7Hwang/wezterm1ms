@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/Ray7Hwang/wezterm1ms/custom/install
 - Please use the command instead of downloading with a browser: the app is not notarized by Apple, so macOS blocks a copy that came from a browser. If yours is already blocked, run `xattr -dr com.apple.quarantine /Applications/WezTerm.app`
 - The script verifies the SHA-256 of the download. To read it first, see [install-macos.sh](install-macos.sh)
 
-An official WezTerm that is already installed gets replaced; your `~/.wezterm.lua` is left alone. Every release is built from this source by [GitHub Actions](.github/workflows/wezterm1ms-release.yml).
+An official WezTerm that is already installed gets replaced; your `~/.wezterm.lua` is left alone. Releases are built from this source by [GitHub Actions](.github/workflows/wezterm1ms-release.yml); only the macOS app of the first one, v20261215, was built on our own Mac.
 
 ## Tabs that work like a browser's
 
