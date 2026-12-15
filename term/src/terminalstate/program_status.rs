@@ -2,7 +2,8 @@
 //! working, blocked on the user, done or failed.
 //!
 //! Spec: <https://www.superlogical.com/rex/docs/build/program-status> (revision 0.4).
-//! Claude Code and pi report it once the terminal answers the `?` query.
+//! Claude Code, pi and agy (`app=antigravity`) report it once the terminal
+//! answers the `?` query; Codex reports it without asking.
 //!
 //! This file has no wezterm types in it, so the same parser and record set can
 //! be used by other terminals that embed wezterm-term.
@@ -258,12 +259,16 @@ pub struct Summary {
     /// The root record's title.
     pub title: Option<String>,
     pub msg: Option<String>,
+    /// The program has gone back to the shell since it last reported; only
+    /// `done` and `error` are left (see [`Records::program_exited`]).
+    pub exited: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct Records {
     records: HashMap<String, (Record, u64)>,
     clock: u64,
+    exited: bool,
 }
 
 impl Records {
@@ -275,6 +280,8 @@ impl Records {
                 if self.records.get(&id).map(|(r, _)| r) == Some(&record) {
                     return false;
                 }
+                // A report comes from a running program
+                self.exited = false;
                 self.clock += 1;
                 self.records.insert(id.clone(), (record, self.clock));
                 if self.records.len() > MAX_RECORDS {
@@ -310,10 +317,32 @@ impl Records {
         self.records.len() != before
     }
 
+    /// The program went back to the shell without clearing what it reported:
+    /// agy 1.5 reports `idle` as it quits, and a crash clears nothing. Drop
+    /// everything but `done` and `error`, which the user has not looked at
+    /// yet, and remember that the program is gone.
+    pub fn program_exited(&mut self) -> bool {
+        let before = self.records.len();
+        self.records
+            .retain(|_, (r, _)| matches!(r.state, State::Done | State::Error));
+        let changed = self.records.len() != before || (!self.exited && !self.records.is_empty());
+        self.exited = true;
+        changed
+    }
+
+    /// Whether a record would go away if the program exited: something is
+    /// idle, working or waiting for the user.
+    pub fn has_running(&self) -> bool {
+        self.records
+            .values()
+            .any(|(r, _)| !matches!(r.state, State::Done | State::Error))
+    }
+
     /// RIS.
     pub fn reset(&mut self) -> bool {
         let changed = !self.records.is_empty();
         self.records.clear();
+        self.exited = false;
         changed
     }
 
@@ -348,6 +377,7 @@ impl Records {
             progress: record.progress,
             title: self.records.get("").and_then(|(r, _)| r.title.clone()),
             msg: record.msg.clone(),
+            exited: self.exited,
         })
     }
 }
@@ -370,6 +400,10 @@ mod tests {
         assert_eq!(id, "");
         assert_eq!(r.state, State::Idle);
         assert_eq!(r.app.as_deref(), Some("claude-code"));
+
+        // Codex 0.177: a startup dialog is a child record of its own
+        let (id, r) = set("state=blocked:app=codex:kind=permission:id=startup/trust");
+        assert_eq!((id.as_str(), r.kind), ("startup/trust", Some(Kind::Permission)));
 
         // "trust this folder" -> base64
         let (_, r) =
@@ -416,5 +450,30 @@ mod tests {
         assert!(!rs.prompt());
         assert!(rs.apply(parse(b"state=clear").unwrap()));
         assert_eq!(rs.summary(), None);
+    }
+
+    #[test]
+    fn program_exited() {
+        // agy 1.5 quits with an idle report and no clear
+        let mut rs = Records::default();
+        rs.apply(parse(b"state=idle:app=antigravity").unwrap());
+        assert!(rs.has_running());
+        assert!(rs.program_exited());
+        assert_eq!(rs.summary(), None);
+        assert!(!rs.has_running());
+        assert!(!rs.program_exited());
+
+        // done and error stay for the user to see, marked as exited
+        rs.apply(parse(b"state=done:app=codex").unwrap());
+        rs.apply(parse(b"state=working:id=task/1").unwrap());
+        assert!(!rs.summary().unwrap().exited);
+        assert!(rs.program_exited());
+        let s = rs.summary().unwrap();
+        assert_eq!((s.state, s.exited), (State::Done, true));
+        assert!(!rs.has_running());
+
+        // the next report comes from a running program again
+        rs.apply(parse(b"state=idle:app=pi").unwrap());
+        assert!(!rs.summary().unwrap().exited);
     }
 }

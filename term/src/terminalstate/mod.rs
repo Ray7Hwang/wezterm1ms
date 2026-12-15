@@ -376,6 +376,8 @@ pub struct TerminalState {
     user_vars: HashMap<String, String>,
     /// OSC 7501 records, summarized into the `program_*` user vars
     program_status: program_status::Records,
+    /// When the last OSC 7501 report changed the records
+    program_status_at: std::time::Instant,
 
     kitty_img: KittyImageState,
     seqno: SequenceNo,
@@ -586,6 +588,7 @@ impl TerminalState {
             image_cache: lru::LruCache::new(NonZeroUsize::new(16).unwrap()),
             user_vars: HashMap::new(),
             program_status: Default::default(),
+            program_status_at: std::time::Instant::now(),
             kitty_img: Default::default(),
             seqno,
             unicode_version,
@@ -1110,10 +1113,29 @@ impl TerminalState {
             }
             Some(report) => {
                 if self.program_status.apply(report) {
+                    self.program_status_at = std::time::Instant::now();
                     self.publish_program_status();
                 }
             }
             None => log::debug!("ignored OSC 7501 {}", String::from_utf8_lossy(&body)),
+        }
+    }
+
+    /// When the records last changed, if some of them would go away once the
+    /// program that reported them goes back to the shell (something is idle,
+    /// working or blocked). The pane, which can see the processes, checks
+    /// that and calls [`Self::program_status_exited`].
+    pub fn program_status_pending_exit(&self) -> Option<std::time::Instant> {
+        self.program_status
+            .has_running()
+            .then_some(self.program_status_at)
+    }
+
+    /// The program that reported went back to the shell without clearing
+    /// its records: keep only `done` and `error`, and set `program_exited`.
+    pub fn program_status_exited(&mut self) {
+        if self.program_status.program_exited() {
+            self.publish_program_status();
         }
     }
 
@@ -1133,13 +1155,16 @@ impl TerminalState {
 
     /// Lua reads the summary as user vars: `program_status` is the state
     /// (idle, working, blocked, done, error; empty once cleared), plus
-    /// `program_app`, `program_kind`, `program_progress`, `program_title`
-    /// and `program_msg`. `program_status` is set last, so a
-    /// `user-var-changed` handler for it sees the other values already.
+    /// `program_app`, `program_kind`, `program_progress`, `program_title`,
+    /// `program_msg` and `program_exited` ("1" once the program has gone back
+    /// to the shell, leaving a `done` or `error`). `program_status` is set
+    /// last, so a `user-var-changed` handler for it sees the other values
+    /// already.
     fn publish_program_status(&mut self) {
         let s = self.program_status.summary();
         let s = s.as_ref();
         let vars = [
+            ("program_exited", s.filter(|s| s.exited).map(|_| "1".to_string())),
             ("program_app", s.and_then(|s| s.app.clone())),
             (
                 "program_kind",

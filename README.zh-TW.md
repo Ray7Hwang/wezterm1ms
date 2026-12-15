@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/Ray7Hwang/wezterm1ms/custom/install
 - 拖曳分頁排序；拖出成為新視窗，拖進其他視窗即可合併，多螢幕與 Retina 混用也不會跑位
 - 分頁採用卡片樣式，平分標籤列寬度，標題過長自動加上「…」
 - 右鍵分頁提供專屬選單，會依分頁內容動態變化（例如 Claude Code 分頁可直接複製工作階段恢復指令）
-- 關閉鈕需雙擊才關閉，避免誤觸；程式可透過 OSC 7501 回報狀態，分頁上直接顯示圖示
+- 關閉鈕需雙擊才關閉，避免誤觸；程式可透過 OSC 7501 回報狀態（Claude Code、Codex、pi、agy 都支援），分頁上直接顯示圖示
 
 ## 簡潔的介面
 
