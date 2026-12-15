@@ -1314,15 +1314,15 @@ impl TermWindow {
             })
         };
         rows.push(Row::Item(Item::submenu(
-            t!("Split", "分屏", "分屏"),
+            t!("Split", "分割窗格", "分屏"),
             SPLIT,
             vec![
                 Row::Item(
-                    Item::new(t!("Split right", "左右分屏", "左右分屏"), SPLIT, Act::Split(PaneDirection::Right))
+                    Item::new(t!("Split right", "左右分割", "左右分屏"), SPLIT, Act::Split(PaneDirection::Right))
                         .keys(self.tab_menu_keys(&split(PaneDirection::Right))),
                 ),
                 Row::Item(
-                    Item::new(t!("Split down", "上下分屏", "上下分屏"), MENU_SPLIT_DOWN, Act::Split(PaneDirection::Down))
+                    Item::new(t!("Split down", "上下分割", "上下分屏"), MENU_SPLIT_DOWN, Act::Split(PaneDirection::Down))
                         .keys(self.tab_menu_keys(&split(PaneDirection::Down))),
                 ),
             ],

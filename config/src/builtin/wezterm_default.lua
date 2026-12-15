@@ -2939,7 +2939,7 @@ local function settings_keys()
     { T('Commands', '命令面板', '命令面板'), 'Option+S' },
     { T('New tab', '新標籤', '新标签'), 'Cmd+T' },
     { T('Close tab', '關閉窗格或標籤', '关闭标签'), 'Cmd+W' },
-    { T('Split', '分屏', '分屏'), 'Cmd+Option+Shift+' .. arrows },
+    { T('Split', '分割窗格', '分屏'), 'Cmd+Option+Shift+' .. arrows },
     { T('Switch pane', '切換窗格', '切换窗格'), 'Cmd+Option+' .. arrows },
   } or {
     { T('Sidebar', '側邊欄', '侧边栏'), 'Ctrl+B' },
@@ -2947,7 +2947,7 @@ local function settings_keys()
     { T('Commands', '命令面板', '命令面板'), 'Alt+S' },
     { T('New tab', '新標籤', '新标签'), 'Ctrl+T' },
     { T('Close tab', '關閉窗格或標籤', '关闭标签'), 'Ctrl+Shift+W' },
-    { T('Split', '分屏', '分屏'), 'Alt+Shift+' .. arrows },
+    { T('Split', '分割窗格', '分屏'), 'Alt+Shift+' .. arrows },
     { T('Switch pane', '切換窗格', '切换窗格'), 'Alt+' .. arrows },
   }
   local options = {}
