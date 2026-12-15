@@ -1,40 +1,32 @@
-# Wez's Terminal
+# wezterm1ms
 
-<img height="128" alt="WezTerm Icon" src="https://raw.githubusercontent.com/wezterm/wezterm/main/assets/icon/wezterm-icon.svg" align="left"> *A GPU-accelerated cross-platform terminal emulator and multiplexer written by <a href="https://github.com/wez">@wez</a> and implemented in <a href="https://www.rust-lang.org/">Rust</a>*
+基于 [WezTerm](https://github.com/wezterm/wezterm) 的改良版，Windows 和 macOS 都能用。原版的功能和设定全部保留，下面只列我们多做的部分。
 
-User facing docs and guide at: https://wezterm.org/
+## 分页像浏览器一样好用
 
-![Screenshot](docs/screenshots/two.png)
+- 拖曳分页排序；拖出去变新视窗，拖进别的视窗就合并，多萤幕、Retina 混用也不会跑位
+- 分页是卡片样式，平分标签列宽度，标题太长自动加「…」
+- 右键分页有专属选单，会依分页内容变化（例如 Claude Code 分页可以复制会话恢复指令）
+- 关闭钮双击才关，不怕手滑；程序可以用 OSC 7501 回报状态，分页上直接显示图示
 
-*Screenshot of wezterm on macOS, running vim*
+## 右侧边栏
 
-## Installation
+- **档案**：目前分页所在资料夹的档案树，带 Git 状态
+- **AI**：接任何 OpenAI 相容服务，聊天内容可以选取、复制，指令卡片一键执行
+- **指令库、主机、设定**：常用指令随点随用，SSH 主机一览，设定直接在介面里改
 
-https://wezterm.org/installation
+## 开箱即用
 
-## Getting help
+- 内建 Maple Mono NF CN 字型，中英文等宽对齐，不用另外装字型
+- 第一次开启自动产生 `~/.wezterm.lua`，预设字级 13，深浅色跟着系统切换
+- Claude Code 的输入框和选择题有独立配色，看得更清楚
 
-This is a spare time project, so please bear with me.  There are a couple of channels for support:
+## Windows 特别优化
 
-* You can use the [GitHub issue tracker](https://github.com/wezterm/wezterm/issues) to see if someone else has a similar issue, or to file a new one.
-* Start or join a thread in our [GitHub Discussions](https://github.com/wezterm/wezterm/discussions); if you have general
-  questions or want to chat with other wezterm users, you're welcome here!
-* There is a [Matrix room via Element.io](https://matrix.to/#/#wezterm:matrix.org)
-  for (potentially!) real time discussions.
+- 单一执行档，复制过去就能跑
+- 预设用 ANGLE 绘图，关掉视窗会把记忆体还回去，整体更省
+- 新视窗开在滑鼠位置、有最小视窗尺寸，中文输入法候选框不再乱跳
 
-The GitHub Discussions and Element/Gitter rooms are better suited for questions
-than bug reports, but don't be afraid to use whichever you are most comfortable
-using and we'll work it out.
+---
 
-## Supporting the Project
-
-If you use and like WezTerm, please consider sponsoring it: your support helps
-to cover the fees required to maintain the project and to validate the time
-spent working on it!
-
-[Read more about sponsoring](https://wezterm.org/sponsor.html).
-
-* [![Sponsor WezTerm](https://img.shields.io/github/sponsors/wez?label=Sponsor%20WezTerm&logo=github&style=for-the-badge)](https://github.com/sponsors/wez)
-* [Patreon](https://patreon.com/WezFurlong)
-* [Ko-Fi](https://ko-fi.com/wezfurlong)
-* [Liberapay](https://liberapay.com/wez)
+原版文件：<https://wezterm.org/>　授权：MIT（见 [LICENSE.md](LICENSE.md)）
