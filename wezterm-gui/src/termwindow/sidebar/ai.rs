@@ -29,7 +29,7 @@ use crate::scripting::guiwin::GuiWin;
 use crate::termwindow::box_model::*;
 use crate::termwindow::render::corners::*;
 use crate::termwindow::{TermWindowNotif, UIItem, UIItemType};
-use config::Dimension;
+use config::{t, tf, Dimension};
 use mux::pane::{CachePolicy, Pane};
 use mux_lua::MuxPane;
 use std::hash::{Hash, Hasher};
@@ -46,16 +46,34 @@ use window::{
 };
 
 /// Sizes in pixels at 96 dpi
-const HEADER_HEIGHT: f32 = 36.;
-const MARGIN: f32 = 10.;
+const HEADER_HEIGHT: f32 = 40.;
+const MARGIN: f32 = 12.;
 const MAX_INPUT_LINES: usize = 6;
 /// The conversation that goes with a question, in messages
 const HISTORY: usize = 16;
 /// What is asked when the follow-up button is clicked
-const FOLLOW_UP: &str = "我執行了，看看結果，下一步怎麼做？";
+fn follow_up() -> &'static str {
+    t!(
+        "I ran it. Look at the output: what's next?",
+        "我執行了，看看結果，下一步怎麼做？",
+        "我执行了，看看结果，下一步怎么做？",
+    )
+}
 /// Sent by itself once a command run from a card is done
-const AUTO_FOLLOW_UP: &str = "執行完了，看看結果，下一步怎麼做？";
-const TIMED_OUT: &str = "命令執行了 2 分鐘還沒結束，先看看目前的輸出";
+fn auto_follow_up() -> &'static str {
+    t!(
+        "It's done. Look at the output: what's next?",
+        "執行完了，看看結果，下一步怎麼做？",
+        "执行完了，看看结果，下一步怎么做？",
+    )
+}
+fn timed_out() -> &'static str {
+    t!(
+        "The command is still running after 2 minutes. Look at the output so far",
+        "命令執行了 2 分鐘還沒結束，先看看目前的輸出",
+        "命令执行了 2 分钟还没结束，先看看目前的输出",
+    )
+}
 /// How often a running command is looked at
 const RUN_POLL: Duration = Duration::from_millis(500);
 /// How long the screen must stay the same before a command counts as
@@ -73,7 +91,6 @@ const AI_TIMEOUT: Duration = Duration::from_secs(180);
 const SHELLS: &[&str] = &[
     "bash", "sh", "zsh", "fish", "nu", "pwsh", "powershell", "cmd",
 ];
-const PLACEHOLDER: &str = "問 AI…  Enter 傳送，Shift+Enter 換行";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum AiItem {
@@ -169,6 +186,9 @@ struct Answer {
     commands: Vec<Command>,
     #[serde(default)]
     error: Option<String>,
+    /// "setup" when the AI isn't set up yet
+    #[serde(default)]
+    code: Option<String>,
 }
 
 /// A place in the text of the conversation: a message, its text (part 0)
@@ -687,7 +707,6 @@ enum Row {
         at: LineAt,
     },
     CardTop,
-    CardBottom,
     CardDesc { text: String, danger: bool },
     CardCode { text: String, at: LineAt },
     CardActions { msg: usize, cmd: usize },
@@ -728,19 +747,17 @@ impl crate::TermWindow {
         )?);
 
         // ---- The header
-        let title = Element::new(&kit.font, ElementContent::Text("AI 助手".to_string()))
-            .display(DisplayType::Block)
-            .min_height(Some(Dimension::Pixels(header_height)))
-            .padding(BoxDimension {
-                left: Dimension::Pixels(margin + kit.px(4.)),
-                top: Dimension::Pixels(((header_height - cell_height) / 2.).floor()),
-                ..BoxDimension::default()
-            })
-            .colors(text_color(colors.bright));
-        out.push(kit.layout(
+        let small = kit.small();
+        let title_left = area.min_x() + kit.px(16.);
+        let title = tf!("Sees the terminal in {}", "能看到 {} 的終端內容", "能看到 {} 的终端内容", self.file_sidebar.context.place());
+        out.push(small.text(
             self,
             &title,
-            euclid::rect(area.min_x(), area.min_y(), area.width() / 2., header_height),
+            colors.dim,
+            title_left,
+            area.min_y(),
+            area.max_x() - margin - kit.px(26.) - kit.px(8.) - title_left,
+            header_height,
         )?);
         let button = kit.px(26.);
         out.push(kit.layout(
@@ -748,8 +765,8 @@ impl crate::TermWindow {
             &kit.button(
                 NEW_CHAT,
                 button,
-                kit.px(15.),
-                colors.dim,
+                kit.px(16.),
+                colors.icon,
                 false,
                 SidebarItem::Ai(AiItem::NewChat),
             ),
@@ -764,10 +781,12 @@ impl crate::TermWindow {
         // ---- The input box, at the bottom
         let ai = &self.file_sidebar.ai;
         let box_width = area.width() - 2. * margin;
-        let pad_x = kit.px(9.);
-        let pad_y = kit.px(6.);
+        // A card: the text, and under it a line with the hint and the
+        // button
+        let pad_x = kit.px(12.);
+        let pad_y = kit.px(9.);
         let send = kit.px(26.);
-        let text_width = (box_width - 2. * pad_x - send - kit.px(6.)).max(kit.px(40.));
+        let text_width = (box_width - 2. * pad_x).max(kit.px(40.));
         let (shown, caret) = ai.input.shown();
         let input_selection = ai.input.shown_selection();
         let composing = ai.input.composing.is_some();
@@ -779,18 +798,19 @@ impl crate::TermWindow {
             .unwrap_or(0);
         let visible = wrapped.lines.len().clamp(1, MAX_INPUT_LINES);
         let first_line = (caret_line + 1).saturating_sub(visible);
-        let box_height = (visible as f32 * line + 2. * pad_y).max(send + 2. * kit.px(4.));
+        let text_height = visible.max(2) as f32 * line;
+        let box_height = pad_y + text_height + send + kit.px(8.);
         let box_rect = euclid::rect(
             area.min_x() + margin,
             area.max_y() - margin - box_height,
             box_width,
             box_height,
         );
-        let input_bg = super::mix(colors.bg, colors.text, 0.05);
+        let input_bg = colors.hover;
         let border = if self.file_sidebar_ai_focused() {
             colors.accent
         } else {
-            colors.edge
+            input_bg
         };
         // Rounded corners are filled with the border color, so the outline
         // is a rounded box in its color with the box inside it
@@ -810,11 +830,11 @@ impl crate::TermWindow {
             element.border_corners = Some(super::rounded_corners(Dimension::Pixels(radius)));
             element
         };
-        out.push(kit.layout(self, &rounded_box(&box_rect, border, kit.px(7.)), box_rect)?);
+        out.push(kit.layout(self, &rounded_box(&box_rect, border, kit.px(10.)), box_rect)?);
         let inner = box_rect.inflate(-1., -1.);
         out.push(kit.layout(
             self,
-            &rounded_box(&inner, input_bg, kit.px(6.)).item_type(item(AiItem::Input)),
+            &rounded_box(&inner, input_bg, kit.px(9.)).item_type(item(AiItem::Input)),
             inner,
         )?);
 
@@ -824,7 +844,7 @@ impl crate::TermWindow {
         let mut input_lines = vec![];
         if shown.is_empty() {
             let mut placeholder =
-                Element::new(&kit.font, ElementContent::Text(PLACEHOLDER.to_string()))
+                Element::new(&kit.font, ElementContent::Text(t!("Ask AI", "問 AI", "问 AI").to_string()))
                     .max_width(Some(Dimension::Pixels(text_width)))
                     .colors(text_color(colors.dim));
             placeholder.ellipsis = true;
@@ -887,28 +907,47 @@ impl crate::TermWindow {
         if let (true, Some(rect)) = (self.file_sidebar_ai_focused(), caret_rect) {
             out.push(kit.layout(self, &kit.block(&rect, colors.bright, None), rect)?);
         }
+        // ---- The line under the text: filled in while there is something
+        // to send, or to stop
+        let send_rect = euclid::rect(
+            box_rect.max_x() - kit.px(8.) - send,
+            box_rect.max_y() - kit.px(8.) - send,
+            send,
+            send,
+        );
+        out.push(small.text(
+            self,
+            t!("Shift+Enter for a new line", "Shift+Enter 換行", "Shift+Enter 换行"),
+            colors.dim,
+            text_left,
+            send_rect.min_y(),
+            send_rect.min_x() - kit.px(8.) - text_left,
+            send,
+        )?);
+        let lit = ai.busy() || !ai.input.text.trim().is_empty();
+        let (send_bg, send_fg) = if lit {
+            (colors.accent, colors.accent_text)
+        } else {
+            (colors.selected, colors.dim)
+        };
         out.push(kit.layout(
             self,
-            &kit.button(
-                if ai.busy() { STOP } else { SEND },
-                send,
-                kit.px(14.),
-                if ai.busy() || !ai.input.text.trim().is_empty() {
-                    colors.accent
-                } else {
-                    colors.dim
-                },
-                false,
-                SidebarItem::Ai(AiItem::Send),
-            ),
+            &rounded_box(&send_rect, send_bg, kit.px(super::RADIUS))
+                .item_type(item(AiItem::Send)),
+            send_rect,
+        )?);
+        let glyph = kit.px(14.);
+        out.push(kit.layout(
+            self,
+            &kit.icon(if ai.busy() { STOP } else { SEND }, glyph, send_fg),
             euclid::rect(
-                box_rect.max_x() - kit.px(4.) - send,
-                box_rect.max_y() - kit.px(4.) - send,
-                send,
-                send,
+                send_rect.min_x() + ((send - glyph) / 2.).round(),
+                send_rect.min_y() + ((send - glyph) / 2.).round(),
+                glyph,
+                glyph,
             ),
         )?);
-        let mut list_bottom = box_rect.min_y() - kit.px(6.);
+        let mut list_bottom = box_rect.min_y() - kit.px(8.);
 
         // ---- The follow-up button, above the input box
         if ai.follow_up && !ai.busy() {
@@ -916,7 +955,7 @@ impl crate::TermWindow {
             let chip = self.ai_text_button(
                 kit,
                 REFRESH,
-                "看看執行結果",
+                t!("Check the output", "看看執行結果", "看看执行结果"),
                 colors.accent,
                 chip_height,
                 AiItem::FollowUp,
@@ -936,7 +975,7 @@ impl crate::TermWindow {
             let chip = self.ai_text_button(
                 kit,
                 SETTINGS,
-                "開啟 AI 設定",
+                t!("Open AI settings", "開啟 AI 設定", "打开 AI 设置"),
                 colors.accent,
                 chip_height,
                 AiItem::OpenSettings,
@@ -955,7 +994,7 @@ impl crate::TermWindow {
         let list_top = area.min_y() + header_height;
         let list_height = (list_bottom - list_top).max(0.);
         let card_width = box_width;
-        let card_pad = kit.px(10.);
+        let card_pad = kit.px(12.);
         let rows = self.ai_rows(
             kit,
             code_kit,
@@ -966,12 +1005,12 @@ impl crate::TermWindow {
         let height_of = |row: &Row| match row {
             Row::Space(h) => *h,
             Row::User { top, bottom, .. } => {
-                line + if *top { kit.px(4.) } else { 0. } + if *bottom { kit.px(4.) } else { 0. }
+                line + if *top { kit.px(6.) } else { 0. } + if *bottom { kit.px(6.) } else { 0. }
             }
             Row::Text { .. } | Row::CardDesc { .. } | Row::Thinking | Row::Running => line,
-            Row::CardTop | Row::CardBottom => kit.px(6.),
+            Row::CardTop => kit.px(8.),
             Row::CardCode { .. } => code_line,
-            Row::CardActions { .. } => line + kit.px(8.),
+            Row::CardActions { .. } => kit.px(28.) + kit.px(6.) + kit.px(10.),
         };
         // The last first row that still fills the panel
         let mut max_first = rows.len();
@@ -1005,28 +1044,40 @@ impl crate::TermWindow {
         let mut chat_lines = vec![];
 
         if rows.is_empty() {
-            let mut hint = Element::new(
-                &kit.font,
-                ElementContent::Text("問問怎麼做；它會看左邊終端的輸出".to_string()),
-            )
-            .max_width(Some(Dimension::Pixels(area.width() - 2. * margin)))
-            .colors(text_color(colors.dim));
-            hint.ellipsis = true;
-            out.push(kit.layout(
+            out.push(kit.text(
                 self,
-                &hint,
-                euclid::rect(
-                    area.min_x() + margin + kit.px(4.),
-                    list_top + kit.px(4.),
-                    area.width() - 2. * margin,
-                    line,
-                ),
+                t!("Ask how to do something in the terminal", "問問怎麼做，給出的命令可以直接執行", "问问怎么做，给出的命令可以直接执行"),
+                colors.dim,
+                title_left,
+                list_top + kit.px(4.),
+                area.max_x() - margin - title_left,
+                line,
             )?);
         }
 
         let left = area.min_x() + margin;
-        let card_bg = super::mix(colors.bg, colors.text, 0.07);
-        let bubble_bg = colors.selected;
+        let card_bg = colors.hover;
+        let bubble_bg = colors.hover;
+        // The first and the last row of a command's card, with its corners.
+        // A block is never lower than a line of text: the first one ends
+        // under the row after it, and the last is the row of buttons, as
+        // one of its own would reach out of the card
+        let card_end = |rect: &RectF, top: bool| {
+            let mut c = ElementColors {
+                border: BorderColor::default(),
+                bg: card_bg.into(),
+                text: colors.text.into(),
+            };
+            super::border_follows_bg(&mut c);
+            let mut block = kit
+                .block(rect, card_bg, None)
+                .border(BoxDimension::new(Dimension::Pixels(1.)))
+                .min_width(Some(Dimension::Pixels(rect.width() - 2.)))
+                .min_height(Some(Dimension::Pixels((rect.height() - 2.).max(0.))))
+                .colors(c);
+            block.border_corners = corners(kit, top, !top);
+            block
+        };
         let mut y = list_top;
         for row in rows.iter().skip(first) {
             let h = height_of(row);
@@ -1086,8 +1137,8 @@ impl crate::TermWindow {
                             .colors(c);
                     }
                     out.push(kit.layout(self, &block, bubble_rect)?);
-                    let ty = y + if *top { kit.px(4.) } else { 0. };
-                    let tx = rect.max_x() - bubble + kit.px(10.);
+                    let ty = y + if *top { kit.px(6.) } else { 0. };
+                    let tx = rect.max_x() - bubble + kit.px(12.);
                     if let Some(sel) = text_line(at, tx, ty, line) {
                         out.push(kit.layout(self, &kit.block(&sel, colors.selection, None), sel)?);
                     }
@@ -1104,7 +1155,7 @@ impl crate::TermWindow {
                     )?);
                 }
                 Row::Text { text, color, at } => {
-                    if let Some(sel) = text_line(at, left + kit.px(2.), y, line) {
+                    if let Some(sel) = text_line(at, left + kit.px(4.), y, line) {
                         out.push(kit.layout(self, &kit.block(&sel, colors.selection, None), sel)?);
                     }
                     out.push(kit.layout(
@@ -1112,28 +1163,15 @@ impl crate::TermWindow {
                         &Element::new(&kit.font, ElementContent::Text(text.clone()))
                             .colors(text_color(*color)),
                         euclid::rect(
-                            left + kit.px(2.),
+                            left + kit.px(4.),
                             y + ((line - cell_height) / 2.).floor(),
                             card_width + kit.px(8.),
                             line,
                         ),
                     )?);
                 }
-                Row::CardTop | Row::CardBottom => {
-                    let mut block = kit.block(&rect, card_bg, None);
-                    block.border_corners = corners(kit, matches!(row, Row::CardTop), matches!(row, Row::CardBottom));
-                    let mut c = ElementColors {
-                        border: BorderColor::default(),
-                        bg: card_bg.into(),
-                        text: colors.text.into(),
-                    };
-                    super::border_follows_bg(&mut c);
-                    block = block
-                        .border(BoxDimension::new(Dimension::Pixels(1.)))
-                        .min_width(Some(Dimension::Pixels(rect.width() - 2.)))
-                        .min_height(Some(Dimension::Pixels((h - 2.).max(0.))))
-                        .colors(c);
-                    out.push(kit.layout(self, &block, rect)?);
+                Row::CardTop => {
+                    out.push(kit.layout(self, &card_end(&rect, true), rect)?);
                 }
                 Row::CardDesc { text, danger } => {
                     out.push(kit.layout(self, &kit.block(&rect, card_bg, None), rect)?);
@@ -1142,24 +1180,19 @@ impl crate::TermWindow {
                         let icon = kit.px(14.);
                         out.push(kit.layout(
                             self,
-                            &kit.icon(WARNING, icon, colors.ansi[9]),
+                            &kit.icon(WARNING, icon, colors.danger),
                             euclid::rect(x, y + ((h - icon) / 2.).floor(), icon, icon),
                         )?);
                         x += icon + kit.px(5.);
                     }
-                    let mut desc = Element::new(&kit.font, ElementContent::Text(text.clone()))
-                        .max_width(Some(Dimension::Pixels(rect.max_x() - card_pad - x)))
-                        .colors(text_color(if *danger { colors.ansi[9] } else { colors.dim }));
-                    desc.ellipsis = true;
-                    out.push(kit.layout(
+                    out.push(small.text(
                         self,
-                        &desc,
-                        euclid::rect(
-                            x,
-                            y + ((line - cell_height) / 2.).floor(),
-                            rect.max_x() - card_pad - x + kit.px(4.),
-                            line,
-                        ),
+                        text,
+                        if *danger { colors.danger } else { colors.icon },
+                        x,
+                        y,
+                        rect.max_x() - card_pad - x,
+                        h,
                     )?);
                 }
                 Row::CardCode { text, at } => {
@@ -1180,16 +1213,9 @@ impl crate::TermWindow {
                     )?);
                 }
                 Row::CardActions { msg, cmd } => {
-                    out.push(kit.layout(self, &kit.block(&rect, card_bg, None), rect)?);
-                    let button_height = line + kit.px(2.);
-                    let by = y + ((h - button_height) / 2.).floor();
-                    // The buttons are as wide as their icon, label and padding,
-                    // so that the label fits at any font size
-                    let button_width = |label: &str| {
-                        (kit.px(14.) + kit.px(6.) + measure(&kit.font, &window, label)
-                            + kit.px(6.) + kit.px(8.) + 2. + kit.px(4.))
-                        .ceil()
-                    };
+                    out.push(kit.layout(self, &card_end(&rect, false), rect)?);
+                    let button_height = kit.px(28.);
+                    let by = y + h - kit.px(10.) - button_height;
                     // Run, or fill in a command with a placeholder; a
                     // dangerous one asks for a second click
                     let (needs_input, danger) = self
@@ -1197,42 +1223,37 @@ impl crate::TermWindow {
                         .map(|c| (has_placeholder(&c.cmd), c.danger))
                         .unwrap_or((false, false));
                     let armed = self.file_sidebar.ai.armed == Some((*msg, *cmd));
-                    let (icon, label, color, which) = if needs_input {
-                        (TERMINAL, "填入終端", colors.accent, AiItem::Fill(*msg, *cmd))
-                    } else if danger {
-                        (
-                            RUN,
-                            if armed { "再點一次執行" } else { "執行" },
-                            colors.ansi[9],
-                            AiItem::Run(*msg, *cmd),
-                        )
+                    let (label, which) = if needs_input {
+                        (t!("Insert", "填入終端", "填入终端"), AiItem::Fill(*msg, *cmd))
+                    } else if danger && armed {
+                        (t!("Click again to run", "再點一次執行", "再点一次执行"), AiItem::Run(*msg, *cmd))
                     } else {
-                        (RUN, "執行", colors.accent, AiItem::Run(*msg, *cmd))
+                        (t!("Run", "執行", "执行"), AiItem::Run(*msg, *cmd))
                     };
-                    let fill = self.ai_text_button(kit, icon, label, color, button_height, which);
-                    let fill_width = button_width(label);
-                    out.push(kit.layout(
-                        self,
-                        &fill,
-                        euclid::rect(left + card_pad - kit.px(6.), by, fill_width, button_height),
-                    )?);
-                    let copy = self.ai_text_button(
+                    let w = self.sidebar_measure(kit, label) + kit.px(24.) + 2.;
+                    let main = self.sidebar_button(
                         kit,
-                        COPY,
-                        "複製",
-                        colors.dim,
+                        label,
+                        needs_input || !danger,
+                        danger,
                         button_height,
-                        AiItem::Copy(*msg, *cmd),
+                        w,
+                        item(which),
+                    );
+                    let bx = left + card_pad;
+                    out.push(kit.layout(self, &main, kit.pill_rect(bx, by, w, button_height))?);
+                    let copy_label = t!("Copy", "複製", "复制");
+                    let copy_w = self.sidebar_measure(kit, copy_label) + kit.px(24.) + 2.;
+                    let copy = self.sidebar_text_button(
+                        &kit.on_hover(),
+                        copy_label,
+                        button_height,
+                        item(AiItem::Copy(*msg, *cmd)),
                     );
                     out.push(kit.layout(
                         self,
                         &copy,
-                        euclid::rect(
-                            left + card_pad - kit.px(6.) + fill_width + kit.px(2.),
-                            by,
-                            button_width("複製"),
-                            button_height,
-                        ),
+                        kit.pill_rect(bx + w + kit.px(4.), by, copy_w, button_height),
                     )?);
                 }
                 Row::Running => {
@@ -1252,7 +1273,7 @@ impl crate::TermWindow {
                     let text_width = (left + card_width - text_left).max(0.);
                     let mut text = Element::new(
                         &kit.font,
-                        ElementContent::Text(format!("{secs} 秒  正在執行 {cmd}")),
+                        ElementContent::Text(tf!("{secs} s  Running {cmd}", "{secs} 秒  正在執行 {cmd}", "{secs} 秒  正在执行 {cmd}")),
                     )
                     .max_width(Some(Dimension::Pixels(text_width)))
                     .colors(text_color(colors.dim));
@@ -1277,10 +1298,11 @@ impl crate::TermWindow {
                         .unwrap_or_default();
                     let dots = 1 + (elapsed.as_millis() / 400 % 3) as usize;
                     let text = format!(
-                        "思考中{}{}",
+                        "{}{}{}",
+                        t!("Thinking", "思考中", "思考中"),
                         "·".repeat(dots),
                         if elapsed.as_secs() >= 2 {
-                            format!("  {} 秒", elapsed.as_secs())
+                            tf!("  {} s", "  {} 秒", "  {} 秒", elapsed.as_secs())
                         } else {
                             String::new()
                         }
@@ -1360,7 +1382,7 @@ impl crate::TermWindow {
             .colors(colors)
             .hover_colors(Some(hover))
             .item_type(item(which));
-        element.border_corners = Some(super::rounded_corners(Dimension::Pixels(kit.px(5.))));
+        element.border_corners = Some(super::rounded_corners(Dimension::Pixels(kit.px(super::RADIUS))));
         element
     }
 
@@ -1382,7 +1404,7 @@ impl crate::TermWindow {
             }
             match message.role {
                 Role::User => {
-                    let bubble_pad = kit.px(10.);
+                    let bubble_pad = kit.px(12.);
                     let wrapped = wrap(
                         &kit.font,
                         window,
@@ -1413,12 +1435,12 @@ impl crate::TermWindow {
                 }
                 Role::Assistant | Role::Error => {
                     let color = if message.role == Role::Error {
-                        colors.ansi[9]
+                        colors.danger
                     } else {
                         colors.text
                     };
                     if !message.text.is_empty() {
-                        let wrapped = wrap(&kit.font, window, &message.text, width - kit.px(4.));
+                        let wrapped = wrap(&kit.font, window, &message.text, width - kit.px(8.));
                         for l in wrapped.lines {
                             rows.push(Row::Text {
                                 text: message.text[l.start..l.end].to_string(),
@@ -1434,16 +1456,6 @@ impl crate::TermWindow {
                     for (c, command) in message.commands.iter().enumerate() {
                         rows.push(Row::Space(kit.px(6.)));
                         rows.push(Row::CardTop);
-                        if !command.desc.is_empty() || command.danger {
-                            rows.push(Row::CardDesc {
-                                text: if command.desc.is_empty() {
-                                    "會改動資料，執行前看清楚".to_string()
-                                } else {
-                                    command.desc.clone()
-                                },
-                                danger: command.danger,
-                            });
-                        }
                         let wrapped = wrap(&code_kit.font, window, &command.cmd, card_text_width);
                         for l in wrapped.lines {
                             rows.push(Row::CardCode {
@@ -1455,8 +1467,17 @@ impl crate::TermWindow {
                                 },
                             });
                         }
+                        if !command.desc.is_empty() || command.danger {
+                            rows.push(Row::CardDesc {
+                                text: if command.desc.is_empty() {
+                                    t!("Changes data: check it before running", "會改動資料，執行前看清楚", "会改动数据，执行前看清楚").to_string()
+                                } else {
+                                    command.desc.clone()
+                                },
+                                danger: command.danger,
+                            });
+                        }
                         rows.push(Row::CardActions { msg: m, cmd: c });
-                        rows.push(Row::CardBottom);
                     }
                 }
             }
@@ -1528,7 +1549,7 @@ impl crate::TermWindow {
                             ai.pending = None;
                             ai.messages.push(Message {
                                 role: Role::Error,
-                                text: "已停止".to_string(),
+                                text: t!("Stopped", "已停止", "已停止").to_string(),
                                 commands: vec![],
                             });
                         } else {
@@ -1540,7 +1561,7 @@ impl crate::TermWindow {
                         self.file_sidebar.ai = AiView::new();
                         self.file_sidebar.ai.focused = focused;
                     }
-                    AiItem::FollowUp => self.ai_ask(FOLLOW_UP.to_string(), None),
+                    AiItem::FollowUp => self.ai_ask(follow_up().to_string(), None),
                     AiItem::OpenSettings => {
                         self.file_sidebar.ai.needs_setup = false;
                         self.show_file_sidebar_view(super::SidebarView::Settings, false);
@@ -1975,6 +1996,7 @@ impl crate::TermWindow {
             let request = serde_json::json!({
                 "query": query,
                 "messages": history,
+                "lang": config::ui_language().tag(),
                 "filled": filled,
                 "ran": ran,
                 "ctx": ctx,
@@ -2013,15 +2035,16 @@ impl crate::TermWindow {
                     .collect(),
             },
             Err(err) => {
-                ai.needs_setup = is_missing_key(&err);
+                let setup = setup_hint(&err);
+                ai.needs_setup = setup.is_some();
                 Message {
                     role: Role::Error,
-                    text: if ai.needs_setup {
-                        err
+                    text: if let Some(hint) = setup {
+                        hint.to_string()
                     } else if let Some(hint) = err.strip_prefix(NO_PYTHON_MARK) {
                         hint.to_string()
                     } else {
-                        format!("出錯了：{err}")
+                        tf!("Something went wrong: {err}", "出錯了：{err}", "出错了：{err}")
                     },
                     commands: vec![],
                 }
@@ -2196,7 +2219,7 @@ impl crate::TermWindow {
                 && self.file_sidebar.view == super::SidebarView::Ai;
             if shown && !self.file_sidebar.ai.is_pending() {
                 self.ai_ask(
-                    if done { AUTO_FOLLOW_UP } else { TIMED_OUT }.to_string(),
+                    if done { auto_follow_up() } else { timed_out() }.to_string(),
                     Some(pane_id),
                 );
             } else {
@@ -2358,7 +2381,7 @@ fn corners(kit: &Kit, top: bool, bottom: bool) -> Option<Corners> {
     if !top && !bottom {
         return None;
     }
-    let radius = Dimension::Pixels(kit.px(7.));
+    let radius = Dimension::Pixels(kit.px(8.));
     let corner = |poly| SizedPoly {
         width: radius,
         height: radius,
@@ -2434,10 +2457,18 @@ fn fallback_context(pane: &Arc<dyn Pane>) -> serde_json::Value {
 /// Put before an error that is already a whole sentence for the user
 const NO_PYTHON_MARK: &str = "\u{1}";
 
-/// The AI backend (load_config of snip_ai.py) says the AI isn't set up
-/// yet: no API key, model or address
-fn is_missing_key(err: &str) -> bool {
-    err.contains("還沒有") && (err.contains("API Key") || err.contains("開啟設定"))
+/// Put before what the AI backend says when the AI isn't set up yet, with
+/// no API key, model or address (`"code": "setup"`, from load_config of
+/// snip_ai.py)
+const SETUP_MARK: &str = "\u{2}";
+
+/// What to tell the user when that is what went wrong. A snip_ai.py of
+/// one's own from before there was a code is told by its text
+fn setup_hint(err: &str) -> Option<&str> {
+    err.strip_prefix(SETUP_MARK).or_else(|| {
+        let old = err.contains("還沒有") || err.contains("还没有");
+        (old && err.contains("API Key")).then_some(err)
+    })
 }
 
 /// The AI program: file_sidebar_ai_command, or snip_ai.py run by Python 3.
@@ -2452,10 +2483,10 @@ fn ai_command_line(config: &config::ConfigHandle) -> Result<Vec<String>, String>
         own
     } else {
         config::builtin::builtin_file("snip_ai.py")
-            .map_err(|e| format!("放不下 AI 指令碼：{e:#}"))?
+            .map_err(|e| tf!("Cannot write the AI script: {e:#}", "放不下 AI 指令碼：{e:#}", "写不了 AI 脚本：{e:#}"))?
     };
     let python = config::builtin::python()
-        .ok_or_else(|| format!("{NO_PYTHON_MARK}{}", config::builtin::python_missing_hint()))?;
+        .ok_or_else(|| format!("{NO_PYTHON_MARK}{}", config::builtin::python_missing_hint(config.ui_language)))?;
     Ok(vec![
         python.to_string_lossy().to_string(),
         "-I".to_string(),
@@ -2522,10 +2553,11 @@ fn run_ai_command(
         std::process::id(),
         id
     ));
-    std::fs::write(&path, request.to_string()).map_err(|e| format!("寫不了 {}：{e}", path.display()))?;
+    std::fs::write(&path, request.to_string())
+        .map_err(|e| tf!("Cannot write {}: {e}", "寫不了 {}：{e}", "写不了 {}：{e}", path.display()))?;
     let (program, args) = command
         .split_first()
-        .ok_or_else(|| "file_sidebar_ai_command 是空的".to_string())?;
+        .ok_or_else(|| t!("file_sidebar_ai_command is empty", "file_sidebar_ai_command 是空的", "file_sidebar_ai_command 是空的").to_string())?;
     let mut cmd = std::process::Command::new(program);
     cmd.args(args)
         .arg("--req")
@@ -2541,13 +2573,15 @@ fn run_ai_command(
     }
     let output = wait_cancellable(cmd, &cancel);
     std::fs::remove_file(&path).ok();
-    let output = output.map_err(|e| format!("執行不了 {program}：{e}"))?;
+    let output = output.map_err(|e| tf!("Cannot run {program}: {e}", "執行不了 {program}：{e}", "运行不了 {program}：{e}"))?;
     let output = match output {
         Some(output) => output,
-        None if cancel.load(Ordering::Relaxed) => return Err("已停止".to_string()),
+        None if cancel.load(Ordering::Relaxed) => return Err(t!("Stopped", "已停止", "已停止").to_string()),
         None => {
-            return Err(format!(
+            return Err(tf!(
+                "{program} had no answer after {} seconds and was stopped",
                 "{program} {} 秒還沒有回答，已經結束它",
+                "{program} {} 秒还没有回答，已经结束它",
                 AI_TIMEOUT.as_secs()
             ))
         }
@@ -2556,7 +2590,16 @@ fn run_ai_command(
     let last = stdout.lines().rev().find(|l| l.trim_start().starts_with('{'));
     match last.map(serde_json::from_str::<Answer>) {
         Some(Ok(answer)) if answer.ok => Ok(answer),
-        Some(Ok(answer)) => Err(answer.error.unwrap_or_else(|| "沒有回答".to_string())),
+        Some(Ok(answer)) => {
+            let error = answer
+                .error
+                .unwrap_or_else(|| t!("No answer", "沒有回答", "没有回答").to_string());
+            Err(if answer.code.as_deref() == Some("setup") {
+                format!("{SETUP_MARK}{error}")
+            } else {
+                error
+            })
+        }
         _ => {
             let stderr = String::from_utf8_lossy(&output.stderr);
             let tail: String = stderr
@@ -2569,7 +2612,7 @@ fn run_ai_command(
                 .collect::<Vec<_>>()
                 .join("\n");
             Err(if tail.trim().is_empty() {
-                format!("{program} 沒有輸出結果（退出碼 {:?}）", output.status.code())
+                tf!("{program} printed no result (exit code {:?})", "{program} 沒有輸出結果（退出碼 {:?}）", "{program} 没有输出结果（退出码 {:?}）", output.status.code())
             } else {
                 tail
             })

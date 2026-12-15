@@ -469,15 +469,15 @@ enum Entity {
 /// The system's font for user interface text, with the main font's
 /// fallbacks after it for whatever it lacks
 fn ui_text_style(config: &ConfigHandle) -> TextStyle {
-    let families: &[&str] = if cfg!(windows) {
-        &["Segoe UI", "Microsoft JhengHei UI", "Microsoft YaHei UI"]
+    let latin = if cfg!(windows) {
+        "Segoe UI"
     } else if cfg!(target_os = "macos") {
-        &["Helvetica Neue", "PingFang TC", "PingFang SC"]
+        "Helvetica Neue"
     } else {
-        &["Roboto", "Noto Sans CJK TC", "Noto Sans CJK SC"]
+        "Roboto"
     };
-    let mut fonts: Vec<FontAttributes> =
-        families.iter().map(|f| FontAttributes::new(f)).collect();
+    let mut fonts = vec![FontAttributes::new(latin)];
+    fonts.extend(cjk_families(config).iter().map(|f| FontAttributes::new(f)));
     for font in &config.font.font {
         let mut font = font.clone();
         font.is_fallback = true;
@@ -489,19 +489,29 @@ fn ui_text_style(config: &ConfigHandle) -> TextStyle {
     }
 }
 
+/// The system's fonts for Chinese: the one of the interface's language
+/// first, the other one for what it doesn't have
+fn cjk_families(config: &ConfigHandle) -> [&'static str; 2] {
+    let [tc, sc] = if cfg!(windows) {
+        ["Microsoft JhengHei UI", "Microsoft YaHei UI"]
+    } else if cfg!(target_os = "macos") {
+        ["PingFang TC", "PingFang SC"]
+    } else {
+        ["Noto Sans CJK TC", "Noto Sans CJK SC"]
+    };
+    if config.ui_language == config::UiLanguage::SimplifiedChinese {
+        [sc, tc]
+    } else {
+        [tc, sc]
+    }
+}
+
 /// The main font for commands in the sidebar, with the system's font for
 /// Chinese after it: fonts made for one entity don't look for fallbacks
 /// on the fly as the terminal does
 fn code_text_style(config: &ConfigHandle) -> TextStyle {
-    let cjk: &[&str] = if cfg!(windows) {
-        &["Microsoft JhengHei UI", "Microsoft YaHei UI"]
-    } else if cfg!(target_os = "macos") {
-        &["PingFang TC", "PingFang SC"]
-    } else {
-        &["Noto Sans CJK TC", "Noto Sans CJK SC"]
-    };
     let mut fonts = config.font.font.clone();
-    for family in cjk {
+    for family in cjk_families(config).iter() {
         let mut font = FontAttributes::new(family);
         font.is_fallback = true;
         fonts.push(font);

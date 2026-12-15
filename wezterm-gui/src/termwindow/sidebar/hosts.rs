@@ -8,13 +8,13 @@
 
 use super::form::{FieldKind, Form, FormField};
 use super::icons::*;
-use super::list::{matches, Badge, FormItem, ListItem, ListSpec, ListState, Row};
+use super::list::{matches, FormItem, ListItem, ListSpec, ListState, Row};
 use super::store::{self, Host};
 use super::{Focus, Kit, SidebarItem};
 use crate::spawn::SpawnWhere;
 use crate::termwindow::box_model::ComputedElement;
 use config::keyassignment::{SpawnCommand, SpawnTabDomain};
-use config::TermConfig;
+use config::{t, tf, TermConfig};
 use mux::pane::{CachePolicy, Pane, PaneId};
 use mux::tab::{SplitDirection, SplitRequest, SplitSize};
 use std::collections::HashMap;
@@ -24,14 +24,22 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, RectF, WindowOps};
 
+/// The systems of hosts; the first one, not known, is named by os_label
 const OSES: &[(&str, &str)] = &[
-    ("", "未知"),
+    ("", ""),
     ("debian", "Debian"),
     ("ubuntu", "Ubuntu"),
     ("alpine", "Alpine"),
     ("osx", "macOS"),
     ("windows", "Windows"),
 ];
+fn os_label(label: &'static str) -> &'static str {
+    if label.is_empty() {
+        t!("Unknown", "未知", "未知")
+    } else {
+        label
+    }
+}
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 /// How long the password is waited for
 const LOGIN_WAIT: Duration = Duration::from_secs(40);
@@ -241,21 +249,6 @@ fn activate_pane(pane_id: PaneId) -> bool {
 }
 
 /// The OS badge: a letter on a color of the palette
-fn os_badge(os: &str, ansi: &[window::color::LinearRgba]) -> Badge {
-    let (letter, color) = match os {
-        "debian" => ("D", 1),
-        "ubuntu" => ("U", 3),
-        "alpine" => ("A", 4),
-        "osx" | "macos" => ("M", 7),
-        "windows" => ("W", 6),
-        _ => ("", 8),
-    };
-    Badge {
-        letter: letter.to_string(),
-        color: ansi[color],
-    }
-}
-
 fn target(host: &Host) -> String {
     let mut s = if host.user.is_empty() {
         host.address.clone()
@@ -464,8 +457,7 @@ impl crate::TermWindow {
                 title: group.clone(),
                 count: items.len(),
                 open,
-                badge: (live > 0).then(|| (format!("● {live} 已連線"), colors.ansi[10])),
-                dim: false,
+                note: String::new(),
             });
             if !open {
                 continue;
@@ -478,12 +470,12 @@ impl crate::TermWindow {
                     .collect();
                 let is_current = current.map_or(false, |c| panes.contains(&c));
                 let tag = if is_current {
-                    Some(("當前".to_string(), colors.accent))
+                    Some((t!("Here", "當前", "当前").to_string(), colors.accent))
                 } else if let Some(p) = panes.first() {
                     Some((
                         match pane_place(*p) {
-                            Some((w, tab)) if w == my_window => format!("● 標籤 {tab}"),
-                            _ => "● 已連線".to_string(),
+                            Some((w, tab)) if w == my_window => tf!("● Tab {tab}", "● 標籤 {tab}", "● 标签 {tab}"),
+                            _ => t!("● Connected", "● 已連線", "● 已连接").to_string(),
                         },
                         colors.ansi[10],
                     ))
@@ -494,11 +486,9 @@ impl crate::TermWindow {
                     id: h.id.clone(),
                     title: h.name.clone(),
                     sub: target(h),
-                    badge: Some(os_badge(&h.os, &colors.ansi)),
                     tag,
                     actions: vec![(CONNECT, 1), (SPLIT, 2), (TERMINAL, 3), (EDIT, 4)],
                     selected: view.list.selected.as_deref() == Some(h.id.as_str()),
-                    current: is_current,
                 });
             }
         }
@@ -517,16 +507,15 @@ impl crate::TermWindow {
         let list = std::mem::take(&mut self.file_sidebar.hosts.list);
         let form = self.file_sidebar.hosts.form.clone();
         let spec = ListSpec {
-            title: "主機",
             header_buttons: vec![(ADD, 1, form.as_ref().map_or(false, |f| f.editing.is_none()))],
-            search_placeholder: "搜尋名稱、地址、使用者、分組",
+            hint: t!("Double-click to connect or go to its tab", "雙擊連線，已連上的會跳過去", "双击连接，已连上的会跳过去").to_string(),
+            search_placeholder: t!("Search hosts", "搜尋主機", "搜索主机"),
             search_focused: focus == Some(Focus::Search),
             empty: if list.search.text.trim().is_empty() {
-                "還沒有主機，點右上角的 + 新增"
+                t!("No hosts yet. Add one with + above", "還沒有主機，點右上角的 + 新增", "还没有主机，点右上角的 + 添加")
             } else {
-                "沒有找到"
+                t!("Nothing found", "沒有找到", "没有找到")
             },
-            footer: "雙擊連線（新標籤）  已連上的雙擊跳過去",
             item,
         };
         let built = self.build_list(kit, area, &spec, &list, form.is_some());
@@ -601,12 +590,12 @@ impl crate::TermWindow {
         let password = host.password.clone();
         let passphrase = host.key_passphrase.clone();
         let verb = match how {
-            How::NewTab => "新標籤",
-            How::Split => "分屏",
-            How::Here => "當前窗格",
+            How::NewTab => t!("new tab", "新標籤", "新标签"),
+            How::Split => t!("split", "分屏", "分屏"),
+            How::Here => t!("this pane", "當前窗格", "当前窗格"),
         };
         self.file_sidebar.hosts.list.message =
-            Some((format!("正在連線 {}（{verb}）", host.name), false));
+            Some((tf!("Connecting to {} ({verb})", "正在連線 {}（{verb}）", "正在连接 {}（{verb}）", host.name), false));
         self.file_sidebar_blur();
 
         if how == How::Here {
@@ -672,7 +661,7 @@ impl crate::TermWindow {
                 }
                 Err(err) => {
                     log::error!("connecting to {}: {err:#}", host.name);
-                    let message = format!("連線 {} 失敗：{err:#}", host.name);
+                    let message = tf!("Cannot connect to {}: {err:#}", "連線 {} 失敗：{err:#}", "连接 {} 失败：{err:#}", host.name);
                     if let Some(window) = window {
                         window.notify(crate::termwindow::TermWindowNotif::Apply(Box::new(
                             move |term_window| {
@@ -693,9 +682,9 @@ impl crate::TermWindow {
     fn host_form(&mut self, id: Option<&str>) {
         let editing = id.and_then(|id| self.host(id));
         let title = if editing.is_some() {
-            "編輯主機"
+            t!("Edit host", "編輯主機", "编辑主机")
         } else {
-            "新增主機"
+            t!("New host", "新增主機", "添加主机")
         };
         let h = editing.clone().unwrap_or_else(|| {
             // A new host goes into the group of the selected one
@@ -716,21 +705,21 @@ impl crate::TermWindow {
             }
         });
         let os = OSES.iter().position(|(o, _)| *o == h.os).unwrap_or(0);
-        let labels: Vec<&str> = OSES.iter().map(|(_, l)| *l).collect();
+        let labels: Vec<&str> = OSES.iter().map(|(_, l)| os_label(l)).collect();
         let form = Form::new(
             title,
             editing.map(|h| h.id),
             vec![
-                FormField::text("名稱", &h.name, ""),
-                FormField::text("分組", &h.group, "新名字就是新分組"),
-                FormField::text("地址", &h.address, "IP 或域名"),
-                FormField::text("埠", &h.port.to_string(), ""),
-                FormField::text("使用者", &h.user, ""),
-                FormField::secret("密碼", &h.password, "連線時自動填"),
-                FormField::text("私鑰檔案", &h.key_file, "相對資料目錄，如 keys/xxx"),
-                FormField::secret("私鑰口令", &h.key_passphrase, "沒有就空著"),
-                FormField::choice("系統", &labels, os, ""),
-                FormField::text("本地轉發", &h.forwards.join(" "), "如 8080:127.0.0.1:80，空格隔開"),
+                FormField::text(t!("Name", "名稱", "名称"), &h.name, ""),
+                FormField::text(t!("Group", "分組", "分组"), &h.group, t!("New or existing", "新名字就是新分組", "新名字就是新分组")),
+                FormField::text(t!("Address", "地址", "地址"), &h.address, t!("IP or domain", "IP 或域名", "IP 或域名")),
+                FormField::text(t!("Port", "連接埠", "端口"), &h.port.to_string(), ""),
+                FormField::text(t!("User", "使用者", "用户"), &h.user, ""),
+                FormField::secret(t!("Password", "密碼", "密码"), &h.password, t!("Filled in when connecting", "連線時自動填", "连接时自动填")),
+                FormField::text(t!("Key file", "私鑰檔案", "私钥文件"), &h.key_file, t!("e.g. keys/web", "例如 keys/web", "例如 keys/web")),
+                FormField::secret(t!("Passphrase", "私鑰口令", "私钥口令"), &h.key_passphrase, t!("Empty if it has none", "沒有就空著", "没有就留空")),
+                FormField::choice(t!("System", "系統", "系统"), &labels, os, ""),
+                FormField::text(t!("Forward", "本地轉發", "本地转发"), &h.forwards.join(" "), "8080:127.0.0.1:80"),
             ],
         );
         self.file_sidebar.hosts.form = Some(form);
@@ -745,7 +734,7 @@ impl crate::TermWindow {
         };
         let name = form.text(0).trim().to_string();
         let group = match form.text(1).trim() {
-            "" => "未分組".to_string(),
+            "" => t!("Ungrouped", "未分組", "未分组").to_string(),
             g => g.to_string(),
         };
         let address = form.text(2).trim().to_string();
@@ -756,11 +745,11 @@ impl crate::TermWindow {
             port_text.parse::<u16>().ok().filter(|p| *p > 0)
         };
         let error = if name.is_empty() {
-            Some("名稱不能空".to_string())
+            Some(t!("Enter a name", "名稱不能空", "名称不能为空").to_string())
         } else if address.is_empty() {
-            Some("地址不能空".to_string())
+            Some(t!("Enter an address", "地址不能空", "地址不能为空").to_string())
         } else if port.is_none() {
-            Some(format!("埠不對：{port_text}"))
+            Some(tf!("Not a port: {port_text}", "埠不對：{port_text}", "端口不对：{port_text}"))
         } else {
             None
         };
@@ -807,7 +796,7 @@ impl crate::TermWindow {
                 let view = &mut self.file_sidebar.hosts;
                 view.form = None;
                 view.list.reveal(&id, &saved_group);
-                view.list.message = Some((format!("已儲存：{name}"), false));
+                view.list.message = Some((tf!("Saved {name}", "已儲存：{name}", "已保存：{name}"), false));
                 self.file_sidebar.focus = None;
             }
             Err(err) => {
@@ -837,7 +826,7 @@ impl crate::TermWindow {
                 let view = &mut self.file_sidebar.hosts;
                 view.form = None;
                 view.list.selected = None;
-                view.list.message = Some((format!("已刪除：{name}"), false));
+                view.list.message = Some((tf!("Deleted {name}", "已刪除：{name}", "已删除：{name}"), false));
                 self.file_sidebar.focus = None;
             }
             Err(err) => {
