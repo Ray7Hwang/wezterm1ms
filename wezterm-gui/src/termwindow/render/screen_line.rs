@@ -148,6 +148,7 @@ impl crate::TermWindow {
                 window_is_transparent: params.window_is_transparent,
                 reverse_video: params.dims.reverse_video,
                 shape_key: &params.shape_key,
+                default_fg_override: params.default_fg_override,
             };
 
             let (shaped, invalidate_on_hover) = self.build_line_element_shape(params)?;
@@ -202,13 +203,16 @@ impl crate::TermWindow {
             let bg_is_default = attrs.background() == ColorAttribute::Default;
             let bg_color = params.palette.resolve_bg(attrs.background()).to_linear();
 
-            let fg_color = resolve_fg_color_attr(
-                &attrs,
-                attrs.foreground(),
-                &params.palette,
-                &params.config,
-                &Default::default(),
-            );
+            let fg_color = match (attrs.foreground(), params.default_fg_override) {
+                (ColorAttribute::Default, Some(fg)) => fg,
+                _ => resolve_fg_color_attr(
+                    &attrs,
+                    attrs.foreground(),
+                    &params.palette,
+                    &params.config,
+                    &Default::default(),
+                ),
+            };
 
             let (bg_color, bg_is_default) = {
                 let mut fg = fg_color;
@@ -799,13 +803,16 @@ impl crate::TermWindow {
                 let bg_is_default = attrs.background() == ColorAttribute::Default;
                 let bg_color = params.palette.resolve_bg(attrs.background()).to_linear();
 
-                let fg_color = resolve_fg_color_attr(
-                    &attrs,
-                    attrs.foreground(),
-                    &params.palette,
-                    &params.config,
-                    style,
-                );
+                let fg_color = match (attrs.foreground(), params.default_fg_override) {
+                    (ColorAttribute::Default, Some(fg)) => fg,
+                    _ => resolve_fg_color_attr(
+                        &attrs,
+                        attrs.foreground(),
+                        &params.palette,
+                        &params.config,
+                        style,
+                    ),
+                };
                 let (fg_color, bg_color, bg_is_default) = {
                     let mut fg = fg_color;
                     let mut bg = bg_color;

@@ -10,15 +10,75 @@ use ::window::bitmaps::TextureRect;
 use ::window::DeadKeyStatus;
 use anyhow::Context;
 use config::VisualBellTarget;
-use mux::pane::{PaneId, WithPaneLines};
+use mux::pane::{Pane, PaneId, WithPaneLines};
 use mux::renderable::{RenderableDimensions, StableCursorPosition};
 use mux::tab::PositionedPane;
 use ordered_float::NotNan;
+use std::ops::Range;
+use std::sync::Arc;
 use std::time::Instant;
 use wezterm_dynamic::Value;
 use wezterm_term::color::{ColorAttribute, ColorPalette};
 use wezterm_term::{Line, StableRowIndex};
 use window::color::LinearRgba;
+
+/// The rows where Claude Code takes input, under its output on the screen:
+/// everything below the second to last row that is a full-width line of
+/// `─`. Claude Code draws such a line above and below its prompt box, and
+/// one above its question box and another above the last answer in it
+/// ("Chat about this"), so these rows are the prompt box and the status
+/// lines under it, or the whole question box. The last of the two lines
+/// has to be near the last row with anything on it (in a short session the
+/// prompt box is halfway down an otherwise empty screen), so that such
+/// lines up in the output of a command do not count.
+fn claude_code_input_rows(
+    pane: &Arc<dyn Pane>,
+    dims: &RenderableDimensions,
+) -> Option<Range<StableRowIndex>> {
+    const LAST_LINE_WITHIN: usize = 15;
+    if dims.viewport_rows == 0 || dims.cols < 20 {
+        return None;
+    }
+    let screen = dims.physical_top..dims.physical_top + dims.viewport_rows as StableRowIndex;
+    let (first, lines) = pane.get_lines(screen.clone());
+    let mut found = vec![];
+    let mut last_used = None;
+    for (idx, line) in lines.iter().enumerate().rev() {
+        if last_used.is_none() {
+            if is_blank(line) {
+                continue;
+            }
+            last_used = Some(idx);
+        }
+        if found.is_empty() && last_used.unwrap_or(idx) - idx >= LAST_LINE_WITHIN {
+            return None;
+        }
+        if is_full_width_rule(line, dims.cols) {
+            found.push(idx);
+            if found.len() == 2 {
+                return Some(first + idx as StableRowIndex + 1..screen.end);
+            }
+        }
+    }
+    None
+}
+
+fn is_blank(line: &Line) -> bool {
+    line.visible_cells().all(|cell| matches!(cell.str(), " " | ""))
+}
+
+/// A row of `─` across (nearly) the whole width, with nothing else but spaces
+fn is_full_width_rule(line: &Line, cols: usize) -> bool {
+    let mut dashes = 0;
+    for cell in line.visible_cells() {
+        match cell.str() {
+            "─" => dashes += 1,
+            " " | "" => {}
+            _ => return false,
+        }
+    }
+    dashes * 10 >= cols * 9
+}
 
 impl crate::TermWindow {
     fn paint_pane_box_model(&mut self, pos: &PositionedPane) -> anyhow::Result<()> {
@@ -107,12 +167,13 @@ impl crate::TermWindow {
 
         let cell_width = self.render_metrics.cell_size.width as f32;
         let cell_height = self.render_metrics.cell_size.height as f32;
+        let area = self.content_area();
         let background_rect = {
             // We want to fill out to the edges of the splits
             let (x, width_delta) = if pos.left == 0 {
                 (
-                    0.,
-                    padding_left + border.left.get() as f32 + (cell_width / 2.0),
+                    area.min_x(),
+                    padding_left + border.left.get() as f32 - area.min_x() + (cell_width / 2.0),
                 )
             } else {
                 (
@@ -124,8 +185,8 @@ impl crate::TermWindow {
 
             let (y, height_delta) = if pos.top == 0 {
                 (
-                    (top_pixel_y - padding_top),
-                    padding_top + (cell_height / 2.0),
+                    area.min_y(),
+                    top_pixel_y - area.min_y() + (cell_height / 2.0),
                 )
             } else {
                 (
@@ -138,13 +199,13 @@ impl crate::TermWindow {
                 y,
                 // Go all the way to the right edge if we're right-most
                 if pos.left + pos.width >= self.terminal_size.cols as usize {
-                    self.dimensions.pixel_width as f32 - x
+                    area.max_x() - x
                 } else {
                     (pos.width as f32 * cell_width) + width_delta
                 },
                 // Go all the way to the bottom if we're bottom-most
                 if pos.top + pos.height >= self.terminal_size.rows as usize {
-                    self.dimensions.pixel_height as f32 - y
+                    area.max_y() - y
                 } else {
                     (pos.height as f32 * cell_height) + height_delta as f32
                 },
@@ -227,7 +288,8 @@ impl crate::TermWindow {
         // changes to ScrollHit, mouse positioning, PositionedPane
         // and tab size calculation.
         if pos.is_active && self.show_scroll_bar {
-            let thumb_y_offset = top_bar_height as usize + border.top.get();
+            let insets = self.content_card_insets(self.dimensions.dpi);
+            let thumb_y_offset = top_bar_height as usize + border.top.get() + insets.top;
 
             let min_height = self.min_scroll_bar_height();
 
@@ -235,7 +297,10 @@ impl crate::TermWindow {
                 &*pos.pane,
                 current_viewport,
                 self.dimensions.pixel_height.saturating_sub(
-                    thumb_y_offset + border.bottom.get() + bottom_bar_height as usize,
+                    thumb_y_offset
+                        + border.bottom.get()
+                        + bottom_bar_height as usize
+                        + insets.bottom,
                 ),
                 min_height as usize,
             );
@@ -247,7 +312,14 @@ impl crate::TermWindow {
             let config = &self.config;
             let padding = self.effective_right_padding(&config) as f32;
 
-            let thumb_x = self.dimensions.pixel_width - padding as usize - border.right.get();
+            let thumb_x = self.dimensions.pixel_width
+                - padding as usize
+                - border.right.get()
+                - insets.right
+                - self.file_sidebar_reserved_width(
+                    self.dimensions.dpi,
+                    self.dimensions.pixel_width,
+                );
 
             // Register the scroll bar location
             self.ui_items.push(UIItem {
@@ -311,6 +383,14 @@ impl crate::TermWindow {
             pos.pane
                 .apply_hyperlinks(stable_range.clone(), &self.config.hyperlink_rules);
 
+            // Only looked for when the color scheme sets claude_code_input_fg
+            let claude_code_input = config
+                .resolved_palette
+                .claude_code_input_fg
+                .and_then(|fg| {
+                    claude_code_input_rows(&pos.pane, &dims).map(|rows| (rows, fg.to_linear()))
+                });
+
             struct LineRender<'a, 'b> {
                 term_window: &'a mut crate::TermWindow,
                 selrange: Option<SelectionRange>,
@@ -333,6 +413,7 @@ impl crate::TermWindow {
                 white_space: TextureRect,
                 filled_box: TextureRect,
                 window_is_transparent: bool,
+                claude_code_input: Option<(Range<StableRowIndex>, LinearRgba)>,
                 layers: &'a mut TripleLayerQuadAllocator<'b>,
                 error: Option<anyhow::Error>,
             }
@@ -363,6 +444,7 @@ impl crate::TermWindow {
                 white_space,
                 filled_box,
                 window_is_transparent,
+                claude_code_input,
                 layers,
                 error: None,
             };
@@ -375,6 +457,10 @@ impl crate::TermWindow {
                     line: &&mut Line,
                 ) -> anyhow::Result<()> {
                     let stable_row = stable_top + line_idx as StableRowIndex;
+                    let default_fg_override = self
+                        .claude_code_input
+                        .as_ref()
+                        .and_then(|(rows, fg)| rows.contains(&stable_row).then_some(*fg));
                     let selrange = self
                         .selrange
                         .map_or(0..0, |sel| sel.cols_for_row(stable_row, self.rectangular));
@@ -440,6 +526,7 @@ impl crate::TermWindow {
                         left_pixel_x: NotNan::new(self.left_pixel_x).unwrap(),
                         phys_line_idx: line_idx,
                         reverse_video: self.dims.reverse_video,
+                        claude_code_input: default_fg_override.is_some(),
                     };
 
                     if let Some(cached_quad) =
@@ -484,6 +571,7 @@ impl crate::TermWindow {
                         } else {
                             None
                         },
+                        claude_code_input: default_fg_override.is_some(),
                     };
 
                     let render_result = self
@@ -523,6 +611,7 @@ impl crate::TermWindow {
                                 render_metrics: self.term_window.render_metrics,
                                 shape_key: Some(shape_key),
                                 password_input,
+                                default_fg_override,
                             },
                             &mut TripleLayerQuadAllocator::Heap(&mut buf),
                         )

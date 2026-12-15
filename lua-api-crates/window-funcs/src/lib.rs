@@ -92,11 +92,22 @@ pub fn register(lua: &Lua) -> anyhow::Result<()> {
     window_mod.set(
         "get_appearance",
         lua.create_function(|_, _: ()| {
+            // The configuration is loaded again on another thread when
+            // its file changes, where there is no Connection to ask:
+            // the appearance last seen on the gui thread then (261204)
+            static LAST: std::sync::Mutex<Option<Appearance>> = std::sync::Mutex::new(None);
             Ok(match Connection::get() {
-                Some(conn) => conn.get_appearance().to_string(),
+                Some(conn) => {
+                    let appearance = conn.get_appearance();
+                    *LAST.lock().unwrap() = Some(appearance);
+                    appearance.to_string()
+                }
                 None => {
-                    // Gui hasn't started yet, assume light
-                    Appearance::Light.to_string()
+                    // Or the gui hasn't started yet: assume light
+                    LAST.lock()
+                        .unwrap()
+                        .unwrap_or(Appearance::Light)
+                        .to_string()
                 }
             })
         })?,

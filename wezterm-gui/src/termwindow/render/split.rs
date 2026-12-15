@@ -28,16 +28,32 @@ impl crate::TermWindow {
         let pos_y = split.top as f32 * cell_height + first_row_offset + padding_top;
         let pos_x = split.left as f32 * cell_width + padding_left + border.left.get() as f32;
 
+        // On a card, a line that ends at its edge rather than at another
+        // line goes all the way to it
+        let card = (super::card::card_gap(&self.config, self.dimensions.dpi) > 0)
+            .then(|| self.content_area());
+        let thickness = if card.is_some() {
+            1.
+        } else {
+            self.render_metrics.underline_height as f32
+        };
+
         if split.direction == SplitDirection::Horizontal {
+            let x = (pos_x + (cell_width / 2.0)).round();
+            let mut top = pos_y - (cell_height / 2.0);
+            let mut bottom = top + (1. + split.size as f32) * cell_height;
+            if let Some(card) = &card {
+                if split.top == 0 {
+                    top = card.min_y();
+                }
+                if split.top + split.size >= self.terminal_size.rows {
+                    bottom = card.max_y();
+                }
+            }
             self.filled_rectangle(
                 layers,
                 2,
-                euclid::rect(
-                    pos_x + (cell_width / 2.0),
-                    pos_y - (cell_height / 2.0),
-                    self.render_metrics.underline_height as f32,
-                    (1. + split.size as f32) * cell_height,
-                ),
+                euclid::rect(x, top, thickness, bottom - top),
                 foreground,
             )?;
             self.ui_items.push(UIItem {
@@ -52,15 +68,21 @@ impl crate::TermWindow {
                 item_type: UIItemType::Split(split.clone()),
             });
         } else {
+            let y = (pos_y + (cell_height / 2.0)).round();
+            let mut left = pos_x - (cell_width / 2.0);
+            let mut right = left + (1.0 + split.size as f32) * cell_width;
+            if let Some(card) = &card {
+                if split.left == 0 {
+                    left = card.min_x();
+                }
+                if split.left + split.size >= self.terminal_size.cols {
+                    right = card.max_x();
+                }
+            }
             self.filled_rectangle(
                 layers,
                 2,
-                euclid::rect(
-                    pos_x - (cell_width / 2.0),
-                    pos_y + (cell_height / 2.0),
-                    (1.0 + split.size as f32) * cell_width,
-                    self.render_metrics.underline_height as f32,
-                ),
+                euclid::rect(left, y, right - left, thickness),
                 foreground,
             )?;
             self.ui_items.push(UIItem {

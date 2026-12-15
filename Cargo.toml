@@ -27,6 +27,19 @@ exclude = [
 opt-level = 3
 # debug = 2
 
+# What gets installed and shipped: about a quarter smaller than release
+# (the single file executable on Windows went from 85.6 to 62.1 MB),
+# without making scrolling measurably slower. A full build takes about
+# 20 minutes and any change to the code about 10, as all of it is
+# optimized as one, which is why release stays as it is for day to day
+# builds.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+strip = true
+opt-level = "s"
+
 [profile.dev]
 # https://jakedeichert.com/blog/reducing-rust-incremental-compilation-times-on-macos-by-70-percent/
 # Disabled because it breaks builds on Windows

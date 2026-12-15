@@ -46,6 +46,8 @@ mod quad;
 mod renderstate;
 mod resize_increment_calculator;
 mod scripting;
+#[cfg(windows)]
+mod selfextract;
 mod scrollbar;
 mod selection;
 mod shapecache;
@@ -541,6 +543,8 @@ impl Publish {
         new_tab: bool,
     ) -> anyhow::Result<bool> {
         if let Publish::TryPathOrPublish(gui_sock) = &self {
+            #[cfg(windows)]
+            let gui_pid = gui_sock_pid(gui_sock);
             let dom = config::UnixDomain {
                 socket_path: Some(gui_sock.clone()),
                 no_serve_automatically: true,
@@ -599,6 +603,9 @@ impl Publish {
                             None
                         };
 
+                        #[cfg(windows)]
+                        let_gui_take_foreground(gui_pid);
+
                         client
                             .spawn_v2(codec::SpawnV2 {
                                 domain,
@@ -645,6 +652,35 @@ impl Publish {
         } else {
             Ok(false)
         }
+    }
+}
+
+/// The running GUI listens on `gui-sock-<pid>`, see async_run_terminal_gui
+#[cfg(windows)]
+fn gui_sock_pid(gui_sock: &std::path::Path) -> Option<u32> {
+    gui_sock
+        .file_name()?
+        .to_str()?
+        .strip_prefix("gui-sock-")?
+        .parse()
+        .ok()
+}
+
+/// The window that we ask the running GUI for is created by a process in
+/// the background, which Windows doesn't allow to take the foreground: it
+/// would open behind the window that the user just clicked in. We were just
+/// started by the user, from the start menu or explorer, so we may pass our
+/// permission to take the foreground on.
+#[cfg(windows)]
+fn let_gui_take_foreground(gui_pid: Option<u32>) {
+    use winapi::um::winuser::{AllowSetForegroundWindow, ASFW_ANY};
+    let pid = gui_pid.unwrap_or(ASFW_ANY);
+    if unsafe { AllowSetForegroundWindow(pid) } == 0 {
+        log::info!(
+            "The new window may open behind other windows: \
+             AllowSetForegroundWindow({pid}): {}",
+            std::io::Error::last_os_error()
+        );
     }
 }
 
@@ -829,6 +865,16 @@ fn terminate_with_error(err: anyhow::Error) -> ! {
 fn main() {
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
+
+    #[cfg(windows)]
+    if let Some(code) = selfextract::early_main() {
+        std::process::exit(code);
+    }
+
+    // Started by the restart of the settings (wezterm.spawn_replacement):
+    // let the process being replaced quit first, or this one would hand its
+    // window over to it
+    config::builtin::wait_for_replaced_process(std::time::Duration::from_secs(30));
 
     config::designate_this_as_the_main_thread();
     config::assign_error_callback(mux::connui::show_configuration_error_message);
@@ -1209,12 +1255,18 @@ fn run() -> anyhow::Result<()> {
     stats::Stats::init()?;
     let _saver = umask::UmaskSaver::new();
 
+    // The first start, with no wezterm.lua anywhere: write ~/.wezterm.lua,
+    // the font size and anything else one wants to change go in there (261214)
+    config::builtin::write_first_config(opts.config_file.is_some() || opts.skip_config);
+
     config::common_init(
         opts.config_file.as_ref(),
         &opts.config_override,
         opts.skip_config,
     )?;
     let config = config::configuration();
+    #[cfg(windows)]
+    selfextract::prepare_runtime(&config);
     if let Some(value) = &config.default_ssh_auth_sock {
         std::env::set_var("SSH_AUTH_SOCK", value);
     }

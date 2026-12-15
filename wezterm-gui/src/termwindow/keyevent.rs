@@ -285,6 +285,26 @@ impl super::TermWindow {
                 }
             }
 
+            // After the leader key, the next key is for the key table, not
+            // a character for the box
+            if only_key_bindings == OnlyKeyBindings::No
+                && self.file_sidebar_has_keyboard()
+                && !self.leader_is_active()
+            {
+                match self.win_key_code_to_termwiz_key_code(keycode) {
+                    Key::Code(term_key) => {
+                        if self.file_sidebar_key(&term_key, raw_modifiers, context) {
+                            return true;
+                        }
+                    }
+                    Key::Composed(s) => {
+                        self.file_sidebar_composed(&s);
+                        return true;
+                    }
+                    Key::None => {}
+                }
+            }
+
             if let Some((entry, table_name)) = self.lookup_key(
                 pane,
                 &keycode,
@@ -323,6 +343,14 @@ impl super::TermWindow {
                     return true;
                 }
             }
+        }
+
+        // Nothing goes to the terminal while the sidebar's input box has
+        // the keyboard, nor the key up of the Escape that gave it back
+        if only_key_bindings == OnlyKeyBindings::No
+            && (self.file_sidebar_has_keyboard() || (!is_down && self.file_sidebar_eat_key_up()))
+        {
+            return true;
         }
 
         // While the leader modifier is active, only registered
@@ -428,6 +456,17 @@ impl super::TermWindow {
     }
 
     pub fn raw_key_event_impl(&mut self, key: RawKeyEvent, context: &dyn WindowOps) {
+        if self.tab_drag_key_event(&key, context) {
+            key.set_handled();
+            return;
+        }
+
+        // Pasting and editing keys go to the sidebar's input box while it
+        // has the keyboard, before key assignments like Ctrl+V take them
+        if self.file_sidebar_wants_raw(&key) {
+            return;
+        }
+
         // The leader key is a kind of modal modifier key.
         // It is allowed to be active for up to the leader timeout duration,
         // after which it auto-deactivates.

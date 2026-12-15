@@ -43,6 +43,18 @@ pub async fn spawn_command_internal(
     src_window_id: Option<MuxWindowId>,
     term_config: Arc<TermConfig>,
 ) -> anyhow::Result<()> {
+    spawn_command_pane(spawn, spawn_where, size, src_window_id, term_config).await?;
+    Ok(())
+}
+
+/// Spawns as spawn_command_internal does, and gives the new pane
+pub async fn spawn_command_pane(
+    spawn: SpawnCommand,
+    spawn_where: SpawnWhere,
+    size: TerminalSize,
+    src_window_id: Option<MuxWindowId>,
+    term_config: Arc<TermConfig>,
+) -> anyhow::Result<Arc<dyn mux::pane::Pane>> {
     let mux = Mux::get();
     let activity = Activity::new();
 
@@ -92,7 +104,7 @@ pub async fn spawn_command_internal(
 
     let workspace = mux.active_workspace().clone();
 
-    match spawn_where {
+    let new_pane = match spawn_where {
         SpawnWhere::SplitPane(direction) => {
             let src_window_id = match src_window_id {
                 Some(id) => id,
@@ -118,6 +130,7 @@ pub async fn spawn_command_internal(
                     .await
                     .context("split_pane")?;
                 pane.set_config(term_config);
+                pane
             } else {
                 bail!("there is no active tab while splitting pane!?");
             }
@@ -146,10 +159,11 @@ pub async fn spawn_command_internal(
             if Some(window_id) == src_window_id {
                 pane.set_config(term_config);
             }
+            pane
         }
     };
 
     drop(activity);
 
-    Ok(())
+    Ok(new_pane)
 }
