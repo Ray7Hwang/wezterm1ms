@@ -135,7 +135,12 @@ pub fn show_rename_tab_overlay(
 ) -> anyhow::Result<()> {
     term.no_grab_mouse_in_raw_mode();
     term.render(&[Change::Text(
-        "重新命名標籤：Enter 確定，Esc 取消；清空後確定，恢復自動標題\r\n".to_string(),
+        config::t!(
+            "Rename the tab: Enter to save, Esc to cancel; leave it empty for the automatic title\r\n",
+            "重新命名標籤：Enter 確定，Esc 取消；清空後確定，恢復自動標題\r\n",
+            "重命名标签：Enter 确定，Esc 取消；清空后确定，恢复自动标题\r\n",
+        )
+        .to_string(),
     )])?;
 
     let mut host = RenameHost {

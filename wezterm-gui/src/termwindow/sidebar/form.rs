@@ -9,7 +9,7 @@ use super::list::{FormItem, ListItem};
 use super::{Kit, SidebarItem};
 use crate::termwindow::box_model::*;
 use crate::termwindow::UIItemType;
-use config::Dimension;
+use config::{t, Dimension};
 use std::hash::{Hash, Hasher};
 use window::color::LinearRgba;
 use window::RectF;
@@ -28,6 +28,11 @@ pub(super) struct FormField {
 }
 
 impl FormField {
+    /// Whether its label goes above it: it takes the whole width
+    fn above(&self) -> bool {
+        matches!(&self.kind, FieldKind::Text(text) if text.multiline)
+    }
+
     pub fn text(label: &str, value: &str, hint: &str) -> Self {
         Self {
             label: label.to_string(),
@@ -188,11 +193,23 @@ impl crate::TermWindow {
         };
         let colors = kit.colors.clone();
         let cell_height = kit.cell_height();
-        let margin = kit.px(14.);
+        let small = kit.small();
+        let margin = kit.px(16.);
+        let left = area.min_x() + margin;
         let width = area.width() - 2. * margin;
         let line = (cell_height + kit.px(5.)).round();
-        let label_height = (cell_height + kit.px(6.)).round();
-        let one_line = (cell_height + kit.px(12.)).round();
+        let label_height = (cell_height + kit.px(8.)).round();
+        // As in the settings: a row takes one line, its name on the left,
+        // the names in one column
+        let one_line = kit.px(30.).max(cell_height + kit.px(10.)).round();
+        let row_height = kit.px(36.).max(one_line + kit.px(4.)).round();
+        let name_w = form
+            .fields
+            .iter()
+            .filter(|f| !f.above())
+            .map(|f| self.sidebar_measure(kit, &f.label))
+            .fold(0., f32::max);
+        let name_w = (name_w + kit.px(16.)).clamp(kit.px(56.), width * 0.4);
         let fi = |f: FormItem| UIItemType::Sidebar(item(ListItem::Form(f)));
         let mut out = vec![];
         let mut caret = None;
@@ -210,59 +227,50 @@ impl crate::TermWindow {
 
         // The title
         if visible(y, label_height) {
-            out.push(kit.layout(
-                self,
-                &Element::new(&kit.font, ElementContent::Text(form.title.clone()))
-                    .colors(text_colors(colors.bright)),
-                euclid::rect(area.min_x() + margin, y + kit.px(2.), width, label_height),
-            )?);
+            out.push(kit.text(self, &form.title, colors.bright, left, y, width, label_height)?);
         }
-        y += label_height + kit.px(4.);
+        y += label_height + kit.px(2.);
 
         for (idx, field) in form.fields.iter().enumerate() {
-            // The label, and the hint after it, dim
-            if visible(y, label_height) {
-                let label_w = self.sidebar_measure(kit, &field.label);
-                out.push(kit.layout(
-                    self,
-                    &Element::new(&kit.font, ElementContent::Text(field.label.clone()))
-                        .colors(text_colors(colors.text)),
-                    euclid::rect(area.min_x() + margin, y, label_w + kit.px(4.), label_height),
-                )?);
-                if !field.hint.is_empty() {
-                    let hint_w = (width - label_w - kit.px(10.)).max(0.);
-                    let mut hint = Element::new(&kit.font, ElementContent::Text(field.hint.clone()))
-                        .max_width(Some(Dimension::Pixels(hint_w)))
-                        .colors(text_colors(colors.dim));
-                    hint.ellipsis = true;
-                    out.push(kit.layout(
+            if field.above() {
+                // The label, and the hint after it in small print
+                if visible(y, label_height) {
+                    let label_w = self.sidebar_measure(kit, &field.label);
+                    out.push(kit.text(self, &field.label, colors.icon, left, y, label_w, label_height)?);
+                    let x = left + label_w + kit.px(10.);
+                    out.push(small.text(
                         self,
-                        &hint,
-                        euclid::rect(
-                            area.min_x() + margin + label_w + kit.px(8.),
-                            y,
-                            hint_w + kit.px(4.),
-                            label_height,
-                        ),
+                        &field.hint,
+                        colors.dim,
+                        x,
+                        y,
+                        left + width - x,
+                        label_height,
                     )?);
                 }
+                y += label_height;
+            } else if visible(y, row_height) {
+                let room = name_w - kit.px(8.);
+                out.push(kit.text(self, &field.label, colors.icon, left, y, room, row_height)?);
             }
-            y += label_height;
             match &field.kind {
                 FieldKind::Text(text) => {
-                    let lines = field_lines(kit, &window, text, width - kit.px(16.), 4, 12);
-                    let h = if text.multiline {
-                        (lines as f32 * line + kit.px(10.)).round()
+                    let lines = field_lines(kit, &window, text, width - kit.px(20.), 4, 12);
+                    let (rect, h) = if text.multiline {
+                        let h = (lines as f32 * line + kit.px(10.)).round();
+                        (euclid::rect(left, y, width, h), h + kit.px(6.))
                     } else {
-                        one_line
+                        let top = y + ((row_height - one_line) / 2.).round();
+                        let rect = euclid::rect(left + name_w, top, width - name_w, one_line);
+                        (rect, row_height)
                     };
-                    if visible(y, h) {
+                    if visible(rect.min_y(), rect.height()) {
                         let drawn = self.draw_field(
                             kit,
-                            euclid::rect(area.min_x() + margin, y, width, h),
+                            rect,
                             text,
                             focus == Some(idx),
-                            "",
+                            if field.above() { "" } else { &field.hint },
                             item(ListItem::Form(FormItem::Field(idx))),
                             0.,
                         )?;
@@ -271,16 +279,18 @@ impl crate::TermWindow {
                             caret = drawn.caret;
                         }
                     }
-                    y += h + kit.px(8.);
+                    y += h;
                 }
                 FieldKind::Choice { options, value } => {
                     // Chips that wrap onto more lines
                     let chip_h = (cell_height + kit.px(8.)).round();
-                    let mut x = area.min_x() + margin;
+                    let start = left + name_w;
+                    let mut x = start;
+                    y += ((row_height - chip_h) / 2.).round();
                     for (o, label) in options.iter().enumerate() {
                         let w = self.sidebar_measure(kit, label) + kit.px(16.) + 2.;
-                        if x + w > area.max_x() - margin && x > area.min_x() + margin {
-                            x = area.min_x() + margin;
+                        if x + w > area.max_x() - margin && x > start {
+                            x = start;
                             y += chip_h + kit.px(4.);
                         }
                         if visible(y, chip_h) {
@@ -296,7 +306,7 @@ impl crate::TermWindow {
                         }
                         x += w + kit.px(4.);
                     }
-                    y += chip_h + kit.px(10.);
+                    y += chip_h + kit.px(6.);
                 }
             }
         }
@@ -309,7 +319,7 @@ impl crate::TermWindow {
                     out.push(kit.layout(
                         self,
                         &Element::new(&kit.font, ElementContent::Text(error[l.start..l.end].to_string()))
-                            .colors(text_colors(colors.ansi[9])),
+                            .colors(text_colors(colors.danger)),
                         euclid::rect(area.min_x() + margin, y, width + kit.px(4.), line),
                     )?);
                 }
@@ -319,42 +329,42 @@ impl crate::TermWindow {
         }
 
         // The buttons
-        let button_h = (cell_height + kit.px(12.)).round();
+        y += kit.px(8.);
+        let button_h = kit.px(28.).max(cell_height + kit.px(8.)).round();
         let mut buttons: Vec<(String, bool, FormItem)> = vec![
-            ("儲存".to_string(), true, FormItem::Save),
-            ("取消".to_string(), false, FormItem::Cancel),
+            (t!("Save", "儲存", "保存").to_string(), true, FormItem::Save),
+            (t!("Cancel", "取消", "取消").to_string(), false, FormItem::Cancel),
         ];
         if form.editing.is_some() {
             buttons.push((
                 if form.armed_delete {
-                    "再點一次刪除".to_string()
+                    t!("Click again to delete", "再點一次刪除", "再点一次删除").to_string()
                 } else {
-                    "刪除".to_string()
+                    t!("Delete", "刪除", "删除").to_string()
                 },
                 false,
                 FormItem::Delete,
             ));
         }
-        let mut x = area.min_x() + margin;
+        let mut x = left;
         for (label, primary, which) in buttons {
             let w = self.sidebar_measure(kit, &label) + kit.px(24.) + 2.;
+            let delete = which == FormItem::Delete;
+            if delete {
+                // Away from the others, at the right end
+                x = x.max(left + width - w);
+            }
             if visible(y, button_h) {
-                let danger = which == FormItem::Delete;
-                let element = self.sidebar_button(kit, &label, primary, danger && form.armed_delete, button_h, w, fi(which));
+                let element = if primary || (delete && form.armed_delete) {
+                    self.sidebar_button(kit, &label, primary, delete, button_h, w, fi(which))
+                } else {
+                    self.sidebar_text_button(kit, &label, button_h, fi(which))
+                };
                 out.push(kit.layout(self, &element, kit.pill_rect(x, y, w, button_h))?);
             }
-            x += w + kit.px(6.);
+            x += w + kit.px(4.);
         }
-        y += button_h + kit.px(6.);
-        let hint = "Tab 下一項   Enter 儲存（命令框裡 Ctrl+Enter）   Esc 鍵盤還給終端";
-        if visible(y, line) {
-            let mut element = Element::new(&kit.font, ElementContent::Text(hint.to_string()))
-                .max_width(Some(Dimension::Pixels(width)))
-                .colors(text_colors(colors.dim));
-            element.ellipsis = true;
-            out.push(kit.layout(self, &element, euclid::rect(area.min_x() + margin, y, width + kit.px(4.), line))?);
-        }
-        y += line;
+        y += button_h + kit.px(10.);
 
         let content = y + form.scroll - area.min_y();
         let max_scroll = (content - area.height()).max(0.);
@@ -378,12 +388,10 @@ impl crate::TermWindow {
         item: UIItemType,
     ) -> Element {
         let colors = &kit.colors;
-        // White of the palette on a filled one: the tab bar's bright text
-        // may be a color, like the green of Termius Dark
         let (bg, fg) = if on {
-            super::filled(colors, colors.accent, 0.45)
+            (colors.selected, colors.bright)
         } else {
-            (super::mix(colors.bg, colors.text, 0.08), colors.text)
+            (colors.hover, colors.icon)
         };
         self.sidebar_pill(kit, label, bg, fg, height, kit.px(8.), item)
     }
@@ -402,6 +410,7 @@ impl crate::TermWindow {
         item: UIItemType,
     ) -> Element {
         let cell_height = kit.cell_height();
+        let top = ((height - 2. - cell_height) / 2.).round().max(0.);
         let mut c = ElementColors {
             border: BorderColor::default(),
             bg: bg.into(),
@@ -409,25 +418,24 @@ impl crate::TermWindow {
         };
         let mut hover = ElementColors {
             border: BorderColor::default(),
-            bg: super::mix(bg, kit.colors.ansi[15], 0.1).into(),
+            bg: super::mix(bg, kit.colors.text, 0.1).into(),
             text: fg.into(),
         };
         super::border_follows_bg(&mut c);
         super::border_follows_bg(&mut hover);
         let mut element = Element::new(&kit.font, ElementContent::Text(label.to_string()))
             .display(DisplayType::Block)
-            .min_height(Some(Dimension::Pixels(height - 2.)))
             .border(BoxDimension::new(Dimension::Pixels(1.)))
             .padding(BoxDimension {
                 left: Dimension::Pixels(pad),
                 right: Dimension::Pixels(pad),
-                top: Dimension::Pixels(((height - 2. - cell_height) / 2.).floor().max(0.)),
-                ..BoxDimension::default()
+                top: Dimension::Pixels(top),
+                bottom: Dimension::Pixels((height - 2. - cell_height - top).max(0.)),
             })
             .colors(c)
             .hover_colors(Some(hover))
             .item_type(item);
-        element.border_corners = Some(super::rounded_corners(Dimension::Pixels(kit.px(5.))));
+        element.border_corners = Some(super::rounded_corners(Dimension::Pixels(kit.px(super::RADIUS))));
         element
     }
 
@@ -446,13 +454,66 @@ impl crate::TermWindow {
         item: UIItemType,
     ) -> Element {
         let colors = &kit.colors;
-        let (bg, fg) = if danger {
-            super::filled(colors, colors.ansi[1], 1.0)
-        } else if primary {
-            super::filled(colors, colors.accent, 0.55)
+        let (bg, fg) = if primary {
+            (colors.accent, colors.accent_text)
+        } else if danger {
+            (colors.selected, colors.danger)
         } else {
-            (super::mix(colors.bg, colors.text, 0.1), colors.text)
+            (colors.selected, colors.text)
         };
         self.sidebar_pill(kit, label, bg, fg, height, kit.px(12.), item)
+    }
+
+    /// An option of a few that stand side by side in one box, as wide as
+    /// a chip
+    pub(super) fn sidebar_segment(
+        &self,
+        kit: &Kit,
+        label: &str,
+        on: bool,
+        height: f32,
+        item: UIItemType,
+    ) -> Element {
+        let colors = &kit.colors;
+        let (bg, fg) = if on {
+            (colors.selected, colors.bright)
+        } else {
+            (LinearRgba::TRANSPARENT, colors.icon)
+        };
+        let mut hover = ElementColors {
+            border: BorderColor::default(),
+            bg: bg.into(),
+            text: colors.bright.into(),
+        };
+        super::border_follows_bg(&mut hover);
+        self.sidebar_pill(kit, label, bg, fg, height, kit.px(8.), item)
+            .hover_colors(Some(hover))
+    }
+
+    /// A button that is a label alone until the mouse is over it
+    pub(super) fn sidebar_text_button(
+        &self,
+        kit: &Kit,
+        label: &str,
+        height: f32,
+        item: UIItemType,
+    ) -> Element {
+        let colors = &kit.colors;
+        let mut hover = ElementColors {
+            border: BorderColor::default(),
+            bg: colors.hover.into(),
+            text: colors.bright.into(),
+        };
+        super::border_follows_bg(&mut hover);
+        self.sidebar_pill(
+            kit,
+            label,
+            LinearRgba::TRANSPARENT,
+            colors.icon,
+            height,
+            kit.px(12.),
+            item,
+        )
+        .hover_colors(Some(hover))
     }
 }

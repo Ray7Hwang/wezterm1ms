@@ -1,66 +1,74 @@
 # wezterm1ms
 
-**中文** | [English](README.en.md)
+**English** | [繁體中文](README.zh-TW.md) | [简体中文](README.zh-CN.md)
 
-基於 [WezTerm](https://github.com/wezterm/wezterm) 的改良版，支援 Windows 與 macOS。完整保留原版功能與設定，以下僅列出我們額外加入的改進。
+An improved build of [WezTerm](https://github.com/wezterm/wezterm) for Windows and macOS. Everything the original does, and all of its settings, still work; this page only lists what we added.
 
-## 安裝
+![wezterm1ms](docs/screenshots/wezterm1ms.png)
 
-| 系統 | 支援 | 不支援 |
+## Install
+
+| System | Supported | Not supported |
 |---|---|---|
-| Windows | x64，Windows 10 1809 以上 | ARM |
-| macOS | Apple 晶片（M 系列），macOS 11 以上 | Intel |
+| Windows | x64, Windows 10 1809 or later | ARM |
+| macOS | Apple silicon (M series), macOS 11 or later | Intel |
 
-只提供以上兩種版本，沒有 Linux 版。
+These are the only two builds; there is none for Linux.
 
-### Windows（x64）
+### Windows (x64)
 
-到 [Releases](https://github.com/Ray7Hwang/wezterm1ms/releases/latest) 下載，二選一：
+Download one of these from [Releases](https://github.com/Ray7Hwang/wezterm1ms/releases/latest):
 
-- **[WezTerm-windows-x64-setup.exe](https://github.com/Ray7Hwang/wezterm1ms/releases/latest/download/WezTerm-windows-x64-setup.exe)**：安裝檔，附開始選單、右鍵選單和 `wezterm` 指令
-- **[wezterm-gui.exe](https://github.com/Ray7Hwang/wezterm1ms/releases/latest/download/wezterm-gui.exe)**：免安裝，點兩下即可使用（檔名請勿更改）
+- **[WezTerm-windows-x64-setup.exe](https://github.com/Ray7Hwang/wezterm1ms/releases/latest/download/WezTerm-windows-x64-setup.exe)**: the installer, with a Start menu entry, an "Open WezTerm here" context menu and the `wezterm` command
+- **[wezterm-gui.exe](https://github.com/Ray7Hwang/wezterm1ms/releases/latest/download/wezterm-gui.exe)**: portable, just double-click it (keep the file name)
 
-程式沒有購買數位簽章憑證，首次開啟若出現「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」。
+The program has no paid code signing certificate. If "Windows protected your PC" shows up the first time, click "More info", then "Run anyway".
 
-### macOS（Apple 晶片）
+### macOS (Apple silicon)
 
-打開系統內建的「終端機」，貼上這一行：
+Open the Terminal app that comes with macOS and paste this line:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Ray7Hwang/wezterm1ms/custom/install-macos.sh | bash
 ```
 
-- **升級**：先結束 WezTerm，再執行一次同一行
-- 請用上面的指令安裝，不要用瀏覽器下載：App 沒有經過 Apple 公證，瀏覽器下載的會被 macOS 擋下。已經被擋的，執行 `xattr -dr com.apple.quarantine /Applications/WezTerm.app`
-- 指令稿會核對 SHA-256；想先看內容，見 [install-macos.sh](install-macos.sh)
+- **To upgrade**, quit WezTerm and run the same line again
+- Please use the command instead of downloading with a browser: the app is not notarized by Apple, so macOS blocks a copy that came from a browser. If yours is already blocked, run `xattr -dr com.apple.quarantine /Applications/WezTerm.app`
+- The script verifies the SHA-256 of the download. To read it first, see [install-macos.sh](install-macos.sh)
 
-裝過原版 WezTerm 的會直接被取代，`~/.wezterm.lua` 不會更動。所有版本都由 [GitHub Actions](.github/workflows/wezterm1ms-release.yml) 從這裡的原始碼自動編譯。
+An official WezTerm that is already installed gets replaced; your `~/.wezterm.lua` is left alone. Every release is built from this source by [GitHub Actions](.github/workflows/wezterm1ms-release.yml).
 
-## 分頁像瀏覽器一樣好用
+## Tabs that work like a browser's
 
-- 拖曳分頁排序；拖出成為新視窗，拖進其他視窗即可合併，多螢幕與 Retina 混用也不會跑位
-- 分頁採用卡片樣式，平分標籤列寬度，標題過長自動加上「…」
-- 右鍵分頁提供專屬選單，會依分頁內容動態變化（例如 Claude Code 分頁可直接複製工作階段恢復指令）
-- 關閉鈕需雙擊才關閉，避免誤觸；程式可透過 OSC 7501 回報狀態，分頁上直接顯示圖示
+- Drag to reorder; drag a tab out for a new window, or into another window to merge, also across mixed regular and Retina screens
+- Tabs are cards that share the width of the tab bar; long titles are shortened with "…"
+- Tabs have their own context menu, which depends on what runs in them (a Claude Code tab can copy the command that resumes its session, for example)
+- The close button takes a double click, so no tab is closed by accident; programs can report their state with OSC 7501, shown as an icon on the tab
 
-## 右側邊欄
+## A quieter look
 
-- **檔案**：目前分頁所在資料夾的檔案樹，附帶 Git 狀態
-- **AI**：支援任何 OpenAI 相容服務，聊天內容可選取複製，指令卡片一鍵執行
-- **指令庫、主機、設定**：常用指令隨點隨用，SSH 主機一覽無遺，設定可直接在介面中修改
+- The terminal and the sidebar are two cards on one calm background, with thin lines and a single accent color
+- Eight themes, each light and dark: Pine (the default), Graphite, Neutral, Indigo, Termius, Tokyo Night, GitHub and Catppuccin, switched in the settings
+- The interface is in English, Traditional Chinese (繁體中文) or Simplified Chinese (简体中文); English is the default, the others are in Settings → Appearance → Language
 
-## 開箱即用
+## Sidebar on the right
 
-- 內建 CJK 等寬字型（Maple Mono NF），中英文等寬對齊，無需另外安裝字型
-- 首次開啟自動產生 `~/.wezterm.lua`，預設字級 13，深淺色隨系統自動切換
-- Claude Code 的輸入框與選擇題具備獨立配色，視覺更清晰
+- **Files**: the file tree of the current tab's folder, with Git status
+- **AI**: works with any OpenAI-compatible service; chats can be selected and copied, and command cards run with one click
+- **Commands, hosts, settings**: your frequent commands one click away, a list of SSH hosts, and settings you change right in the window
 
-## Windows 特別最佳化
+## Ready to use
 
-- 單一執行檔，複製過去即可執行
-- 預設使用 ANGLE 繪圖，關閉視窗即釋放記憶體，整體更省資源
-- 新視窗於滑鼠位置開啟、支援最小視窗尺寸，中文輸入法候選框不再亂跳
+- Maple Mono NF CN is built in, with Chinese and Latin characters aligned; no font to install
+- The first start creates `~/.wezterm.lua`, with font size 13 and colors that follow the light or dark mode of the system
+- Claude Code's input box and multiple-choice questions have their own colors, so they are easier to read
+
+## On Windows
+
+- A single exe: copy it over and it runs
+- Draws with ANGLE by default and gives memory back when a window is closed, so it uses less overall
+- New windows open at the mouse pointer and have a minimum size, and the candidate list of Chinese input methods no longer jumps around
 
 ---
 
-原版文件：<https://wezterm.org/>　授權：MIT（見 [LICENSE.md](LICENSE.md)）
+Original documentation: <https://wezterm.org/> · License: MIT (see [LICENSE.md](LICENSE.md))

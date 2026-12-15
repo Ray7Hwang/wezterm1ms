@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "groups": [
+    { "name": "Everyday", "env": [] },
+    { "name": "Git", "env": [] },
+    { "name": "macOS", "env": ["macos"] },
+    { "name": "Windows (Git Bash)", "env": ["gitbash"] },
+    { "name": "PowerShell", "env": ["pwsh"] },
+    { "name": "Linux server", "env": ["linux"] },
+    { "name": "Docker", "env": ["linux", "macos", "gitbash"] },
+    { "name": "Network", "env": ["linux", "macos", "gitbash"] }
+  ],
+  "snippets": [
+    { "id": "starter-01", "group": "Everyday", "name": "List files, hidden ones too", "cmd": "ls -la", "run": true },
+    { "id": "starter-02", "group": "Everyday", "name": "Size of what is in this folder", "cmd": "du -sh * | sort -h", "run": true },
+    { "id": "starter-03", "group": "Everyday", "name": "Find files", "cmd": "find . -name '<name>'" },
+    { "id": "starter-04", "group": "Everyday", "name": "Search in files", "cmd": "grep -rn '<text>' ." },
+    { "id": "starter-05", "group": "Everyday", "name": "Follow the end of a file", "cmd": "tail -f <file>" },
+    { "id": "starter-06", "group": "Everyday", "name": "Recent commands", "cmd": "history | tail -30", "run": true },
+
+    { "id": "starter-10", "group": "Git", "name": "What has changed", "cmd": "git status -sb", "run": true },
+    { "id": "starter-11", "group": "Git", "name": "Recent commits", "cmd": "git log --oneline --graph -20", "run": true },
+    { "id": "starter-12", "group": "Git", "name": "Show the changes", "cmd": "git diff", "run": true },
+    { "id": "starter-13", "group": "Git", "name": "Commit everything", "cmd": "git add -A && git commit -m '<message>'" },
+    { "id": "starter-14", "group": "Git", "name": "Pull", "cmd": "git pull --rebase", "run": true },
+    { "id": "starter-15", "group": "Git", "name": "New branch", "cmd": "git switch -c <branch>" },
+    { "id": "starter-16", "group": "Git", "name": "Stash the changes", "cmd": "git stash push -m '<message>'" },
+    { "id": "starter-17", "group": "Git", "name": "Discard the changes to a file", "cmd": "git restore <file>" },
+
+    { "id": "starter-20", "group": "macOS", "name": "What uses a port", "cmd": "lsof -nP -iTCP:<port> -sTCP:LISTEN" },
+    { "id": "starter-21", "group": "macOS", "name": "Top 10 by memory", "cmd": "ps aux -m | head -11", "run": true },
+    { "id": "starter-22", "group": "macOS", "name": "Open this folder in Finder", "cmd": "open .", "run": true },
+    { "id": "starter-23", "group": "macOS", "name": "Clipboard to a file", "cmd": "pbpaste > <file>" },
+    { "id": "starter-24", "group": "macOS", "name": "Update Homebrew", "cmd": "brew update && brew upgrade", "run": true },
+    { "id": "starter-25", "group": "macOS", "name": "System log, last 10 minutes", "cmd": "log show --last 10m --style compact | tail -50", "run": true },
+
+    { "id": "starter-30", "group": "Windows (Git Bash)", "name": "What uses a port", "cmd": "netstat -ano | grep ':<port>'" },
+    { "id": "starter-31", "group": "Windows (Git Bash)", "name": "End a program by name", "cmd": "taskkill //F //IM <program>.exe" },
+    { "id": "starter-32", "group": "Windows (Git Bash)", "name": "Open this folder in Explorer", "cmd": "explorer .", "run": true },
+    { "id": "starter-33", "group": "Windows (Git Bash)", "name": "IP of this computer", "cmd": "ipconfig | grep -i ipv4", "run": true },
+    { "id": "starter-34", "group": "Windows (Git Bash)", "name": "This path, the Windows way", "cmd": "cygpath -w \"$PWD\"", "run": true },
+
+    { "id": "starter-40", "group": "PowerShell", "name": "What uses a port", "cmd": "Get-NetTCPConnection -LocalPort <port> | Select-Object LocalPort,OwningProcess" },
+    { "id": "starter-41", "group": "PowerShell", "name": "Top 10 by memory", "cmd": "Get-Process | Sort-Object WS -Descending | Select-Object -First 10 Name,Id,@{n='MB';e={[int]($_.WS/1MB)}}", "run": true },
+    { "id": "starter-42", "group": "PowerShell", "name": "Open this folder in Explorer", "cmd": "explorer .", "run": true },
+    { "id": "starter-43", "group": "PowerShell", "name": "Show PATH", "cmd": "$env:Path -split ';'", "run": true },
+
+    { "id": "starter-50", "group": "Linux server", "name": "System and kernel version", "cmd": "cat /etc/os-release; uname -a", "run": true },
+    { "id": "starter-51", "group": "Linux server", "name": "Disk space", "cmd": "df -h", "run": true },
+    { "id": "starter-52", "group": "Linux server", "name": "Memory", "cmd": "free -h", "run": true },
+    { "id": "starter-53", "group": "Linux server", "name": "Top 10 by CPU and memory", "cmd": "ps aux --sort=-%mem | head -11", "run": true },
+    { "id": "starter-54", "group": "Linux server", "name": "Listening ports", "cmd": "ss -tlnp", "run": true },
+    { "id": "starter-55", "group": "Linux server", "name": "Status of a service", "cmd": "systemctl status <service>" },
+    { "id": "starter-56", "group": "Linux server", "name": "Follow the log of a service", "cmd": "journalctl -u <service> -f" },
+    { "id": "starter-57", "group": "Linux server", "name": "The 20 largest folders", "cmd": "du -h --max-depth=2 / 2>/dev/null | sort -hr | head -20", "run": true },
+
+    { "id": "starter-60", "group": "Docker", "name": "Running containers", "cmd": "docker ps", "run": true },
+    { "id": "starter-61", "group": "Docker", "name": "Follow the log of a container", "cmd": "docker logs -f --tail 100 <container>" },
+    { "id": "starter-62", "group": "Docker", "name": "Shell in a container", "cmd": "docker exec -it <container> sh" },
+    { "id": "starter-63", "group": "Docker", "name": "CPU and memory used", "cmd": "docker stats --no-stream", "run": true },
+    { "id": "starter-64", "group": "Docker", "name": "Start compose", "cmd": "docker compose up -d", "run": true },
+
+    { "id": "starter-70", "group": "Network", "name": "Public IP", "cmd": "curl -s https://ifconfig.me; echo", "run": true },
+    { "id": "starter-71", "group": "Network", "name": "Headers of a URL", "cmd": "curl -sI <url>" },
+    { "id": "starter-72", "group": "Network", "name": "Is a port open", "cmd": "nc -vz <address> <port>" },
+    { "id": "starter-73", "group": "Network", "name": "Copy a file to a server", "cmd": "scp <file> <user>@<address>:<folder>" }
+  ]
+}

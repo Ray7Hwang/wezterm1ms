@@ -46,8 +46,8 @@ model keeps one window, one renderer, and the tab bar's fonts and colors.
 | `form.rs` | The form that adds and edits a command or a host, in the place of the rows; chips and text buttons |
 | `snippets.rs` | The commands view |
 | `hosts.rs` | The hosts view: ssh in a new tab, a split or the pane itself, typing the password when ssh asks, which panes are connected to which host |
-| `settings.rs` | The settings view: draws what the Lua config's `sidebar-settings` event returns; a box is saved when it is left, a `models` row is a searchable list of chips two lines high |
-| `icons.rs` | All icons, Fluent UI System Icons converted to `Poly` paths (generated) |
+| `settings.rs` | The settings view: draws what the Lua config's `sidebar-settings` event returns, one line for each row with its name on the left (the kinds are in the comment at its top); a box is saved when it is left, a `models` row is a searchable list two lines high |
+| `icons.rs` | All icons: Fluent UI System Icons converted to `Poly` paths (generated), and the two of the tab bar's sidebar button, drawn by hand |
 | `tabmenu.rs` | The menu of a tab (right click on a tab), a modal drawn with the sidebar's `Kit`; see "The menu of a tab" |
 
 Where the rest of `wezterm-gui` calls into it:
@@ -65,7 +65,7 @@ Where the rest of `wezterm-gui` calls into it:
 | `termwindow/resize.rs` | `file_sidebar_reserved_width()` comes off the width before the terminal's columns are worked out |
 | `termwindow/mouseevent.rs` | Events over a `UIItemType::Sidebar` area go to `mouse_event_file_sidebar()`, not to the pane |
 | `termwindow/keyevent.rs` | The two stages of a sidebar text field, see "Keyboard" |
-| `termwindow/render/fancy_tab_bar.rs` | The tab bar's sidebar button, in the accent color while the sidebar shows; `invalidate_fancy_tab_bar()` also drops the sidebar's cache |
+| `termwindow/render/fancy_tab_bar.rs` | The tab bar's sidebar button (`TAB_SIDEBAR`, `TAB_SIDEBAR_OPEN` while the sidebar shows), drawn with the lines of the window buttons next to it; `invalidate_fancy_tab_bar()` also drops the sidebar's cache |
 | `config/src/config.rs` | The `file_sidebar*` options and `Config::sidebar_font_size()` |
 | `wezterm-font/src/lib.rs` | `Entity::Sidebar` and `Entity::SidebarCode`, the sidebar's two fonts |
 | `window/src/os/windows/shell.rs` | Drag and drop of files to other programs, showing a file in Explorer |
@@ -91,10 +91,19 @@ view shown: a click on a field sets it; showing another view, `Escape`, a
 click elsewhere in the sidebar or on the terminal clears it. The forms
 stay open when the keyboard goes.
 
+## Languages
+
+Every text is in the three languages of `ui_language`, side by side where
+it is used: `t!("Save", "儲存", "保存")` for a fixed text and `tf!` for a
+format (`config/src/i18n.rs`), `T(en, tw, cn)` in the built-in Lua config
+and in `snip_ai.py`. A new text needs all three. English is the longest:
+look at it first when something has to fit. The commands a new store starts
+with are in `config/src/builtin/snippets.<language>.json`, with the same
+ids, order and groups in each (a test checks that).
+
 ## Geometry and size
 
-- Sizes in the code are pixels at 96 dpi (strip 40, rows 26, icons 16 and
-  so on) and go through `Kit::px()`, which multiplies by `ui_scale()`:
+- Sizes in the code are pixels at 96 dpi (strip 46, icons 16 and so on) and go through `Kit::px()`, which multiplies by `ui_scale()`:
   `dpi / 96 * sqrt(font size / 9.5)`, clamped to 0.8..1.6. The square root
   makes the frame grow more slowly than the text. 9.5 is the font size the
   numbers were made for.
@@ -107,6 +116,24 @@ stay open when the keyboard goes.
   terminal's columns, so the terminal never goes under the sidebar.
 - `file_sidebar_geometry()` gives the rectangles of the strip and the panel
   for this frame.
+- With `content_card_gap`, the panel is a card beside the terminal's and
+  the strip lies on the color of the tab bar. `render/card.rs` paints the
+  frame of both, after the panes: the gap, the corners and the outline.
+  The panel's left edge is dragged in the gap between the cards.
+
+## Colors and type
+
+- `Colors` holds every color of the sidebar and the menu. They come from
+  `ui_colors`; those not given are mixed from the tab bar's colors, so any
+  color scheme works. Nothing else in the sidebar names a color.
+- The accent is for what is on and for the one main button. Second
+  buttons are plain (`sidebar_text_button()`), icons are gray.
+- Three kinds of text: the sidebar's font, small print (`Kit::small()`,
+  `file_sidebar_small_scale` of it: titles of groups, hints, what comes
+  second in a row) and commands (`Kit::code()`).
+- A border of `box_model` lies outside `min_height`, and so does the
+  padding: the height of a button is its padding plus its line of text.
+  See `sidebar_pill()`. A block is never lower than a line of text.
 
 ## Drawing
 
@@ -329,7 +356,8 @@ box.
 
 A right click on a tab opens it; upstream opened the tab navigator there,
 which the menu's last group still offers. It is a `Modal`, as the command
-palette is, drawn with the sidebar's `Kit`, colors and icons.
+palette is, drawn with the sidebar's `Kit`, colors and icons. The groups
+have no titles, only a thin line between them.
 
 - What the tab holds decides its first group (`tab_menu_info()`), in this
   order: ssh (`ssh` in the foreground, or a pane the hosts view

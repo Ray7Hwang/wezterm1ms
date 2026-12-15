@@ -15,6 +15,7 @@
 //! * small questions about the machine the Lua configuration can't answer by
 //!   itself without starting a process: where a working Python 3 is, and
 //!   which build of Windows this is.
+use crate::UiLanguage;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -75,7 +76,9 @@ pub fn write_first_config(named_or_skipped: bool) -> Option<PathBuf> {
 /// The helper files: (name, contents)
 const FILES: &[(&str, &str)] = &[
     ("snip_ai.py", include_str!("builtin/snip_ai.py")),
-    ("snippets.json", include_str!("builtin/snippets.json")),
+    ("snippets.en.json", include_str!("builtin/snippets.en.json")),
+    ("snippets.zh-TW.json", include_str!("builtin/snippets.zh-TW.json")),
+    ("snippets.zh-CN.json", include_str!("builtin/snippets.zh-CN.json")),
     ("ai_defaults.json", include_str!("builtin/ai_defaults.json")),
 ];
 
@@ -91,6 +94,11 @@ pub fn builtin_dir() -> PathBuf {
 /// The contents of a helper file, if there is one by that name
 pub fn builtin_file_contents(name: &str) -> Option<&'static str> {
     FILES.iter().find(|(n, _)| *n == name).map(|(_, text)| *text)
+}
+
+/// The starter library of commands in a language
+pub fn starter_snippets(lang: UiLanguage) -> &'static str {
+    builtin_file_contents(&format!("snippets.{}.json", lang.tag())).unwrap_or("")
 }
 
 /// The path of a helper file, written out first if it isn't there or
@@ -297,16 +305,52 @@ fn find_python() -> Option<PathBuf> {
     runs_python3(&p).then_some(p)
 }
 
-/// What to tell someone who has no Python 3, so the AI can work
-pub fn python_missing_hint() -> &'static str {
+/// What to tell someone who has no Python 3, so the AI can work. The
+/// language is an argument as the configuration asks while it is loaded
+pub fn python_missing_hint(lang: UiLanguage) -> &'static str {
+    use UiLanguage::*;
     if cfg!(windows) {
-        "AI 助手要用 Python 3（3.8 或更新）。到 https://www.python.org/downloads/ 下載安裝，\
-         安裝時勾選“Add python.exe to PATH”，裝好後重開 WezTerm。"
+        match lang {
+            English => {
+                "The AI needs Python 3.8 or later. Install it from https://www.python.org/downloads/ \
+                 with “Add python.exe to PATH” ticked, then reopen WezTerm."
+            }
+            TraditionalChinese => {
+                "AI 助手要用 Python 3（3.8 或更新）。到 https://www.python.org/downloads/ 下載安裝，\
+                 安裝時勾選“Add python.exe to PATH”，裝好後重開 WezTerm。"
+            }
+            SimplifiedChinese => {
+                "AI 助手要用 Python 3（3.8 或更新）。到 https://www.python.org/downloads/ 下载安装，\
+                 安装时勾选“Add python.exe to PATH”，装好后重开 WezTerm。"
+            }
+        }
     } else if cfg!(target_os = "macos") {
-        "AI 助手要用 Python 3。在終端裡執行 xcode-select --install 裝蘋果的命令列工具（自帶 Python 3），\
-         或者用 Homebrew 執行 brew install python，裝好後重開 WezTerm。"
+        match lang {
+            English => {
+                "The AI needs Python 3. Run xcode-select --install in a terminal (Apple's command line \
+                 tools include it), or brew install python with Homebrew, then reopen WezTerm."
+            }
+            TraditionalChinese => {
+                "AI 助手要用 Python 3。在終端裡執行 xcode-select --install 裝蘋果的命令列工具（自帶 Python 3），\
+                 或者用 Homebrew 執行 brew install python，裝好後重開 WezTerm。"
+            }
+            SimplifiedChinese => {
+                "AI 助手要用 Python 3。在终端里运行 xcode-select --install 安装苹果的命令行工具（自带 Python 3），\
+                 或者用 Homebrew 运行 brew install python，装好后重开 WezTerm。"
+            }
+        }
     } else {
-        "AI 助手要用 Python 3，請用系統的包管理器安裝 python3，裝好後重開 WezTerm。"
+        match lang {
+            English => {
+                "The AI needs Python 3. Install python3 with your package manager, then reopen WezTerm."
+            }
+            TraditionalChinese => {
+                "AI 助手要用 Python 3，請用系統的包管理器安裝 python3，裝好後重開 WezTerm。"
+            }
+            SimplifiedChinese => {
+                "AI 助手要用 Python 3，请用系统的包管理器安装 python3，装好后重开 WezTerm。"
+            }
+        }
     }
 }
 
@@ -429,9 +473,24 @@ mod test {
     fn the_builtin_files_are_there() {
         assert!(DEFAULT_CONFIG.contains("return config"));
         assert!(builtin_file_contents("snip_ai.py").unwrap().contains("def main"));
-        let starter: serde_json::Value =
-            serde_json::from_str(builtin_file_contents("snippets.json").unwrap()).unwrap();
-        assert!(starter["snippets"].as_array().unwrap().len() > 10);
+        // The same commands in every language
+        let starter = |lang| -> Vec<(String, String)> {
+            let json: serde_json::Value = serde_json::from_str(starter_snippets(lang)).unwrap();
+            let groups = json["groups"].as_array().unwrap();
+            json["snippets"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    let group = groups.iter().position(|g| g["name"] == s["group"]).unwrap();
+                    (s["id"].to_string(), format!("{group} {}", s["run"]))
+                })
+                .collect()
+        };
+        let english = starter(UiLanguage::English);
+        assert!(english.len() > 10);
+        assert_eq!(english, starter(UiLanguage::TraditionalChinese));
+        assert_eq!(english, starter(UiLanguage::SimplifiedChinese));
         let ai: serde_json::Value =
             serde_json::from_str(builtin_file_contents("ai_defaults.json").unwrap()).unwrap();
         for key in ["base_url", "model", "analyze_model", "api_key"] {

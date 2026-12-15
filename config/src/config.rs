@@ -1,7 +1,7 @@
 use crate::background::{BackgroundLayer, Gradient};
 use crate::bell::{AudibleBell, EasingFunction, VisualBell};
 use crate::color::{
-    ColorSchemeFile, HsbTransform, Palette, SrgbaTuple, TabBarStyle, WindowFrameConfig,
+    ColorSchemeFile, HsbTransform, Palette, SrgbaTuple, TabBarStyle, UiColors, WindowFrameConfig,
 };
 use crate::daemon::DaemonOptions;
 use crate::exec_domain::ExecDomain;
@@ -627,6 +627,11 @@ pub struct Config {
     #[dynamic(default = "default_sidebar_small_scale")]
     pub file_sidebar_small_scale: f64,
 
+    /// The language of the sidebar, the settings and the menu of a tab:
+    /// "en" (the default), "zh-TW" or "zh-CN"
+    #[dynamic(default)]
+    pub ui_language: crate::UiLanguage,
+
     /// The colors of the sidebar, the menus and the cards; those not given
     /// are mixed from the tab bar's
     #[dynamic(default)]
@@ -1228,7 +1233,7 @@ impl Config {
                 Ok(loaded) => return loaded,
                 Err(err) => {
                     log::error!("the built-in configuration failed: {err:#}");
-                    builtin_error = Some(format!("內建配置出錯，先用最基本的設定：{err:#}"));
+                    builtin_error = Some(format!("The built-in configuration failed, so the plain defaults are used: {err:#}"));
                 }
             }
         }
