@@ -100,15 +100,47 @@ jobs:
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
           cat > ../notes.md <<NOTES
-          - **Windows（x64）**：下載 \`WezTerm-windows-x64-setup.exe\` 安裝；不想安裝就下載 \`wezterm-gui.exe\`，點兩下即可使用（檔名請勿更改）。
-            Run the installer, or get the portable \`wezterm-gui.exe\` and double-click it (keep the file name).
-          - **macOS（Apple 晶片 / Apple silicon）**：在「終端機」執行下面這行。
-            Run this in the Terminal app:
+          ## English
+
+          - **Windows (x64)**: run \`WezTerm-windows-x64-setup.exe\`, or get the portable \`wezterm-gui.exe\` and double-click it (keep the file name). If "Windows protected your PC" shows up, click "More info", then "Run anyway".
+          - **macOS (Apple silicon)**: run this in the Terminal app. Do not download the .tar.gz with a browser: macOS blocks the app then.
 
           \`\`\`bash
           curl -fsSL https://raw.githubusercontent.com/$GH_REPO/custom/install-macos.sh | bash
           \`\`\`
 
-          原始碼 / Source: $GITHUB_SHA
+          To upgrade, quit WezTerm and install again the same way. Your \`~/.wezterm.lua\` is kept.
+
+          The interface is in English, 繁體中文 or 简体中文: gear at the bottom of the sidebar → Appearance → Language.
+
+          ## 繁體中文
+
+          - **Windows (x64)**: 執行 \`WezTerm-windows-x64-setup.exe\` 安裝；不想安裝就下載 \`wezterm-gui.exe\`，點兩下即可使用（檔名請勿更改）。若出現「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」。
+          - **macOS (Apple silicon)**: 在「終端機」執行下面這行。不要用瀏覽器下載 .tar.gz，會被 macOS 擋下。
+
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/$GH_REPO/custom/install-macos.sh | bash
+          \`\`\`
+
+          升級：先結束 WezTerm，再用同樣的方法裝一次，\`~/.wezterm.lua\` 不會更動。
+
+          界面預設是英文，從舊版升級後也會變成英文。要換成繁體中文：側邊欄最下面的齒輪（設定）→ Appearance → Language。
+
+          ## 简体中文
+
+          - **Windows (x64)**: 运行 \`WezTerm-windows-x64-setup.exe\` 安装；不想安装就下载 \`wezterm-gui.exe\`，双击即可使用（请不要改文件名）。如果出现“Windows 已保护你的电脑”，点“更多信息”→“仍要运行”。
+          - **macOS (Apple silicon)**: 在“终端”里运行下面这行。不要用浏览器下载 .tar.gz，会被 macOS 拦下。
+
+          \`\`\`bash
+          curl -fsSL https://raw.githubusercontent.com/$GH_REPO/custom/install-macos.sh | bash
+          \`\`\`
+
+          升级：先退出 WezTerm，再用同样的方法装一次，\`~/.wezterm.lua\` 不会改动。
+
+          界面默认是英文，从旧版升级后也会变成英文。要换成简体中文：侧边栏最下面的齿轮（设置）→ Appearance → Language。
+
+          ---
+
+          Built by GitHub Actions from $GITHUB_SHA. Checksums: \`SHA256SUMS.txt\`.
           NOTES
           gh release create "$TAG" --verify-tag --latest --title "wezterm1ms $TAG" --notes-file ../notes.md -- *
