@@ -36,7 +36,7 @@ curl -fsSL https://raw.githubusercontent.com/Ray7Hwang/wezterm1ms/custom/install
 - 请用上面的命令安装，不要用浏览器下载：App 没有经过 Apple 公证，浏览器下载的会被 macOS 拦下。已经被拦的，运行 `xattr -dr com.apple.quarantine /Applications/WezTerm.app`
 - 脚本会核对 SHA-256；想先看内容，见 [install-macos.sh](install-macos.sh)
 
-装过原版 WezTerm 的会直接被替换，`~/.wezterm.lua` 不会改动。所有版本都由 [GitHub Actions](.github/workflows/wezterm1ms-release.yml) 从这里的源代码自动编译。
+装过原版 WezTerm 的会直接被替换，`~/.wezterm.lua` 不会改动。各版本都由 [GitHub Actions](.github/workflows/wezterm1ms-release.yml) 从这里的源代码自动编译；只有第一版 v20261215 的 macOS App 是在我们自己的 Mac 上编译的。
 
 ## 标签像浏览器一样好用
 
