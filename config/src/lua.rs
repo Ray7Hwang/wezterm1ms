@@ -379,6 +379,15 @@ end
             "windows_build",
             lua.create_function(|_, ()| Ok(crate::builtin::windows_build()))?,
         )?;
+        // Installed system fonts (macOS via CoreText; empty list elsewhere).
+        // Pass `true` to re-scan instead of using the process cache.
+        wezterm_mod.set(
+            "system_fonts",
+            lua.create_function(|lua, refresh: Option<bool>| {
+                let fonts = crate::builtin::system_fonts(refresh.unwrap_or(false));
+                to_lua(lua, fonts)
+            })?,
+        )?;
         // Starts this program again, to take over when this process quits
         wezterm_mod.set(
             "spawn_replacement",

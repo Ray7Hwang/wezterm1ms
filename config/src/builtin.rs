@@ -15,8 +15,10 @@
 //! * small questions about the machine the Lua configuration can't answer by
 //!   itself without starting a process: where a working Python 3 is, and
 //!   which build of Windows this is.
+use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use wezterm_dynamic::ToDynamic;
 
 /// The name to `require` the built-in configuration by
 pub const DEFAULT_CONFIG_MODULE: &str = "wezterm_default";
@@ -344,6 +346,195 @@ pub fn windows_build() -> Option<u32> {
     None
 }
 
+/// Information about an installed system font family, exposed to Lua via
+/// `wezterm.system_fonts(refresh)`.
+#[derive(Debug, Clone, Serialize, ToDynamic, PartialEq, Eq)]
+pub struct SystemFont {
+    /// Family name to pass to `wezterm.font(...)`, e.g. `"Hack"` or `"PingFang SC"`.
+    pub family: String,
+    /// Localized display name (e.g. `"苹方-简"`), or the same as `family`.
+    pub localized_name: String,
+    /// Whether the font family is reported as monospace by the system.
+    pub monospace: bool,
+    /// Whether the font family advertises Chinese (`zh*`) language support.
+    pub chinese: bool,
+    /// Whether the font file lives outside `/System/` (e.g. `~/Library/Fonts` or `/Library/Fonts`).
+    pub user_installed: bool,
+}
+
+/// Enumerates installed system fonts (macOS via CoreText; empty on other platforms).
+/// Results are cached for the lifetime of the process unless `refresh` is true.
+pub fn system_fonts(refresh: bool) -> Vec<SystemFont> {
+    static CACHE: OnceLock<Mutex<Option<Vec<SystemFont>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if !refresh {
+        if let Ok(guard) = cache.lock() {
+            if let Some(fonts) = guard.as_ref() {
+                return fonts.clone();
+            }
+        }
+    }
+    let fonts = enumerate_system_fonts();
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some(fonts.clone());
+    }
+    fonts
+}
+
+#[cfg(target_os = "macos")]
+fn enumerate_system_fonts() -> Vec<SystemFont> {
+    use core_foundation::array::{CFArray, CFArrayGetCount, CFArrayGetValueAtIndex};
+    use core_foundation::base::{CFType, CFTypeRef, TCFType};
+    use core_foundation::dictionary::CFDictionary;
+    use core_foundation::number::CFNumber;
+    use core_foundation::string::{CFString, CFStringRef};
+    use core_text::font::{new_from_descriptor, CTFontRef};
+    use core_text::font_collection::create_for_all_families;
+    use core_text::font_descriptor::{
+        kCTFontFamilyNameAttribute, kCTFontLanguagesAttribute, kCTFontSymbolicTrait,
+        kCTFontTraitsAttribute, CTFontDescriptor, CTFontDescriptorCopyAttribute,
+        CTFontDescriptorCopyLocalizedAttribute, CTFontSymbolicTraits, SymbolicTraitAccessors,
+    };
+    use std::collections::BTreeMap;
+
+    #[link(name = "CoreText", kind = "framework")]
+    extern "C" {
+        fn CTFontCopyAttribute(font: CTFontRef, attribute: CFStringRef) -> CFTypeRef;
+    }
+
+    fn copy_string_attr(desc: &CTFontDescriptor, attr: CFStringRef) -> Option<String> {
+        unsafe {
+            let ptr = CTFontDescriptorCopyAttribute(desc.as_concrete_TypeRef(), attr);
+            if ptr.is_null() {
+                return None;
+            }
+            let val = CFType::wrap_under_create_rule(ptr);
+            val.downcast::<CFString>().map(|s| s.to_string())
+        }
+    }
+
+    fn copy_localized_family(desc: &CTFontDescriptor) -> Option<String> {
+        unsafe {
+            let ptr = CTFontDescriptorCopyLocalizedAttribute(
+                desc.as_concrete_TypeRef(),
+                kCTFontFamilyNameAttribute,
+                std::ptr::null_mut(),
+            );
+            if ptr.is_null() {
+                return None;
+            }
+            let val = CFType::wrap_under_create_rule(ptr);
+            val.downcast::<CFString>().map(|s| s.to_string())
+        }
+    }
+
+    fn is_monospace_desc(desc: &CTFontDescriptor) -> bool {
+        unsafe {
+            let ptr = CTFontDescriptorCopyAttribute(
+                desc.as_concrete_TypeRef(),
+                kCTFontTraitsAttribute,
+            );
+            if ptr.is_null() {
+                return false;
+            }
+            let val = CFType::wrap_under_create_rule(ptr);
+            let Some(dict) = val.downcast::<CFDictionary>() else {
+                return false;
+            };
+            let Some(raw) = dict.find(kCTFontSymbolicTrait as *const _) else {
+                return false;
+            };
+            let trait_val = CFType::wrap_under_get_rule(*raw);
+            let Some(num) = trait_val.downcast::<CFNumber>() else {
+                return false;
+            };
+            num.to_i64()
+                .map(|n| (n as CTFontSymbolicTraits).is_monospace())
+                .unwrap_or(false)
+        }
+    }
+
+    fn supports_chinese_desc(desc: &CTFontDescriptor) -> bool {
+        let font = new_from_descriptor(desc, 0.0);
+        unsafe {
+            let ptr = CTFontCopyAttribute(font.as_concrete_TypeRef(), kCTFontLanguagesAttribute);
+            if ptr.is_null() {
+                return false;
+            }
+            let val = CFType::wrap_under_create_rule(ptr);
+            let Some(arr) = val.downcast::<CFArray>() else {
+                return false;
+            };
+            let arr_ref = arr.as_concrete_TypeRef();
+            let count = CFArrayGetCount(arr_ref);
+            for i in 0..count {
+                let item = CFArrayGetValueAtIndex(arr_ref, i);
+                if item.is_null() {
+                    continue;
+                }
+                let item_val = CFType::wrap_under_get_rule(item);
+                if let Some(lang) = item_val.downcast::<CFString>() {
+                    let s = lang.to_string();
+                    if s.len() >= 2 && s[..2].eq_ignore_ascii_case("zh") {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
+    }
+
+    let collection = create_for_all_families();
+    let Some(descriptors) = collection.get_descriptors() else {
+        return Vec::new();
+    };
+
+    let mut by_family: BTreeMap<String, SystemFont> = BTreeMap::new();
+    for descriptor in descriptors.iter() {
+        let Some(family) = copy_string_attr(&descriptor, unsafe { kCTFontFamilyNameAttribute })
+        else {
+            continue;
+        };
+        if family.is_empty() || family.starts_with('.') {
+            continue;
+        }
+        let Some(path) = descriptor.font_path() else {
+            continue;
+        };
+        if !path.is_file() {
+            continue;
+        }
+        let monospace = is_monospace_desc(&descriptor);
+        let user_installed = !path.starts_with("/System/");
+
+        if let Some(existing) = by_family.get_mut(&family) {
+            existing.monospace |= monospace;
+            existing.user_installed |= user_installed;
+        } else {
+            let localized_name =
+                copy_localized_family(&descriptor).unwrap_or_else(|| family.clone());
+            let chinese = supports_chinese_desc(&descriptor);
+            by_family.insert(
+                family.clone(),
+                SystemFont {
+                    family,
+                    localized_name,
+                    monospace,
+                    chinese,
+                    user_installed,
+                },
+            );
+        }
+    }
+
+    by_family.into_values().collect()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn enumerate_system_fonts() -> Vec<SystemFont> {
+    Vec::new()
+}
+
 /// The environment variable that tells a new GUI process to wait for the
 /// one it replaces to have quit
 pub const RESTART_AFTER_PID: &str = "WEZTERM_RESTART_AFTER_PID";
@@ -449,5 +640,122 @@ mod test {
         assert!(USER_CONFIG.contains("\nconfig.font_size = 13\n"));
         assert!(DEFAULT_CONFIG.contains("\nlocal DEFAULT_FONT_SIZE = 13\n"));
         assert!(USER_CONFIG.ends_with("\nreturn config\n"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_system_fonts_enumerates_and_classifies() {
+        let fonts = system_fonts(true);
+        assert!(!fonts.is_empty(), "expected macOS system fonts");
+        assert!(
+            fonts.iter().all(|f| !f.family.is_empty() && !f.family.starts_with('.')),
+            "hidden or empty family names must be filtered out"
+        );
+        // Sorted and unique by family name
+        for pair in fonts.windows(2) {
+            assert!(pair[0].family < pair[1].family);
+        }
+        // PingFang SC should be detected as a Chinese system font on macOS
+        let pingfang = fonts.iter().find(|f| f.family == "PingFang SC");
+        assert!(
+            pingfang.map(|f| f.chinese).unwrap_or(false),
+            "expected PingFang SC to be detected as a Chinese font"
+        );
+        // Menlo is always installed on macOS and should be flagged monospace
+        let menlo = fonts.iter().find(|f| f.family == "Menlo");
+        assert!(
+            menlo.map(|f| f.monospace).unwrap_or(false),
+            "expected Menlo to be detected as monospace"
+        );
+        // Cached call matches
+        assert_eq!(system_fonts(false), fonts);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_builtin_config_uses_system_fonts_and_pingfang() {
+        let prev_theme_file = std::env::var_os("WEZTERM_THEME_FILE");
+        let missing_theme = std::env::temp_dir().join(format!(
+            "wezterm_nonexistent_theme_{}.json",
+            std::process::id()
+        ));
+        std::env::set_var("WEZTERM_THEME_FILE", &missing_theme);
+
+        let lua = crate::lua::make_lua_context(Path::new("/tmp/wezterm_test.lua")).unwrap();
+        // Stub GUI-only modules registered by wezterm-gui so the full
+        // built-in configuration can be evaluated inside the `config` crate tests.
+        lua.load(
+            r#"
+local wezterm = require 'wezterm'
+wezterm.target_triple = 'aarch64-apple-darwin'
+wezterm.GLOBAL = wezterm.GLOBAL or {}
+wezterm.procinfo = wezterm.procinfo or { pid = function() return 1 end }
+wezterm.nerdfonts = wezterm.nerdfonts or setmetatable({}, { __index = function(_, k) return k end })
+wezterm.json_parse = wezterm.json_parse or function() return {} end
+wezterm.json_encode = wezterm.json_encode or function() return '{}' end
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let eval_res: mlua::Result<mlua::Value> = lua
+            .load(DEFAULT_CONFIG)
+            .set_name("=builtin:wezterm_default.lua")
+            .eval();
+
+        match prev_theme_file {
+            Some(v) => std::env::set_var("WEZTERM_THEME_FILE", v),
+            None => std::env::remove_var("WEZTERM_THEME_FILE"),
+        }
+
+        let val = eval_res.expect("default config should evaluate cleanly");
+        let tbl = match val {
+            mlua::Value::Table(t) => t,
+            other => panic!("expected config table, got {:?}", other),
+        };
+        let extract_families = |font_tbl: mlua::Table| -> Vec<String> {
+            let font_list: mlua::Table = font_tbl.get("font").expect("font list should exist");
+            font_list
+                .sequence_values::<mlua::Table>()
+                .map(|r| r.unwrap().get::<_, String>("family").unwrap())
+                .collect()
+        };
+        let families = extract_families(tbl.get("font").expect("config.font should exist"));
+        let window_frame: mlua::Table = tbl
+            .get("window_frame")
+            .expect("config.window_frame should exist");
+        let frame_families =
+            extract_families(window_frame.get("font").expect("window_frame.font should exist"));
+        let sys = system_fonts(false);
+        let has_hack = sys.iter().any(|f| f.family == "Hack");
+        for (label, list) in [("terminal", &families), ("window_frame", &frame_families)] {
+            if has_hack {
+                assert_eq!(
+                    list.first().map(String::as_str),
+                    Some("Hack"),
+                    "expected Hack as primary English font for {} when installed, got {:?}",
+                    label,
+                    list
+                );
+            }
+            assert!(
+                list.iter().any(|f| f == "PingFang SC"),
+                "expected PingFang SC in {} fallback chain, got {:?}",
+                label,
+                list
+            );
+            let zh_idx = list.iter().position(|f| f == "PingFang SC").unwrap();
+            assert!(
+                zh_idx > 0,
+                "English font must precede PingFang SC in {}: {:?}",
+                label,
+                list
+            );
+        }
+        // Also verify wezterm.system_fonts() returns Lua tables with expected fields
+        let lua_fonts: mlua::Table = lua
+            .load("return require('wezterm').system_fonts()")
+            .eval()
+            .expect("wezterm.system_fonts() should succeed");
+        assert!(lua_fonts.raw_len() > 0, "expected non-empty Lua system_fonts table");
     }
 }

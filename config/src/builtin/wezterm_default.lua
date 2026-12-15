@@ -65,14 +65,16 @@ end
 -- =================================================
 -- 0. 设置页存的偏好（~/.wezterm-theme.json）
 -- =================================================
--- { "theme": "termius", "mode": "system", "opacity": true }
+-- { "theme": "termius", "mode": "system", "opacity": true, "font_en": "auto", "font_zh": "auto" }
 --   theme      主题，见第 3 节 THEMES 的 id
 --   mode       system 跟随系统的深色/浅色，dark 一直深色，light 一直浅色
 --   opacity    窗口半透明（Windows 11 的云母效果、macOS 的毛玻璃）
+--   font_en    macOS 英文字体：auto（优先系统 Hack）、bundled（内置 Maple Mono NF CN）或系统字体族名
+--   font_zh    macOS 中文字体：auto（优先系统苹方 PingFang SC）、bundled 或系统字体族名
 -- 文件不存在或写错时用下面的默认值。WEZTERM_THEME_FILE 给测试换文件，不动真的偏好。
 -- 261213 以前字号也存在这里（font_size），261214 起改写在配置文件里（见下面），这里的旧值不再读
 local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
-local DEFAULT_PREFS = { theme = 'termius', mode = 'system', opacity = true }
+local DEFAULT_PREFS = { theme = 'termius', mode = 'system', opacity = true, font_en = 'auto', font_zh = 'auto' }
 
 local function read_prefs()
   local prefs = {}
@@ -510,12 +512,146 @@ local MAPLE_FEATURES = {
   'cv61=0', 'cv62=0', 'cv63=0', 'cv64=0', 'cv65=0', 'cv98=0', 'cv99=0',
   'ss01=0', 'ss02=0', 'ss03=0', 'ss04=0', 'ss05=0', 'ss06=0', 'ss07=0', 'ss08=0',
 }
-config.font = wezterm.font_with_fallback {
-  { family = BUNDLED_MAPLE, harfbuzz_features = MAPLE_FEATURES },
-  { family = 'JetBrains Mono', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } },
-  'Symbols Nerd Font Mono',
-  IS_MAC and 'PingFang SC' or 'Microsoft YaHei UI',
+
+-- macOS 系统字体获取与默认搭配：
+-- 英文优先使用系统已安装的 Hack（无中文字形），再由 fallback 走到苹方（PingFang SC），
+-- 实现“英文 Hack + 中文苹方”；未安装 Hack 时回退到 Menlo / Monaco，最后才回退内置 Maple Mono。
+local MAC_EN_PREFERRED = {
+  'Hack', 'Hack Nerd Font Mono', 'Hack Nerd Font',
+  'Menlo', 'Monaco', 'SF Mono', 'Courier New', 'PT Mono',
 }
+local MAC_ZH_PREFERRED = {
+  'PingFang SC', 'Hiragino Sans GB', 'STHeiti', 'Heiti SC',
+  'PingFang TC', 'PingFang HK', 'Songti SC', 'Kaiti SC',
+  'Microsoft YaHei', 'Lantinghei SC',
+}
+
+local function load_mac_system_fonts(refresh)
+  if not IS_MAC then
+    return {}, {}
+  end
+  local list = builtin_fn('system_fonts')(refresh and true or false)
+  if type(list) ~= 'table' then
+    list = {}
+  end
+  local by_family = {}
+  for _, info in ipairs(list) do
+    if type(info) == 'table' and type(info.family) == 'string' and info.family ~= '' then
+      by_family[info.family] = info
+    end
+  end
+  return list, by_family
+end
+
+local function resolve_mac_en_font(pref, sys_list, sys_map)
+  if pref == 'bundled' then
+    return BUNDLED_MAPLE
+  end
+  if pref and pref ~= '' and pref ~= 'auto' and sys_map[pref] then
+    return pref
+  end
+  for _, family in ipairs(MAC_EN_PREFERRED) do
+    if sys_map[family] then
+      return family
+    end
+  end
+  for _, info in ipairs(sys_list) do
+    if info.monospace and not info.chinese then
+      return info.family
+    end
+  end
+  return BUNDLED_MAPLE
+end
+
+local function resolve_mac_zh_font(pref, sys_list, sys_map)
+  if pref == 'bundled' then
+    return BUNDLED_MAPLE
+  end
+  if pref and pref ~= '' and pref ~= 'auto' and sys_map[pref] then
+    return pref
+  end
+  for _, family in ipairs(MAC_ZH_PREFERRED) do
+    if sys_map[family] then
+      return family
+    end
+  end
+  for _, info in ipairs(sys_list) do
+    if info.chinese then
+      return info.family
+    end
+  end
+  return 'PingFang SC'
+end
+
+local MAC_SYS_FONTS, MAC_SYS_FONT_MAP = load_mac_system_fonts(false)
+local ACTIVE_EN_FONT = IS_MAC and resolve_mac_en_font(PREFS.font_en, MAC_SYS_FONTS, MAC_SYS_FONT_MAP) or BUNDLED_MAPLE
+local ACTIVE_ZH_FONT = IS_MAC and resolve_mac_zh_font(PREFS.font_zh, MAC_SYS_FONTS, MAC_SYS_FONT_MAP) or 'Microsoft YaHei UI'
+
+local function build_terminal_font()
+  if not IS_MAC or ACTIVE_EN_FONT == BUNDLED_MAPLE then
+    local list = {
+      { family = BUNDLED_MAPLE, harfbuzz_features = MAPLE_FEATURES },
+      { family = 'JetBrains Mono', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } },
+      'Symbols Nerd Font Mono',
+    }
+    if ACTIVE_ZH_FONT ~= BUNDLED_MAPLE then
+      table.insert(list, ACTIVE_ZH_FONT)
+    end
+    if IS_MAC then
+      table.insert(list, 'Apple Symbols')
+    end
+    return wezterm.font_with_fallback(list)
+  end
+  -- macOS 系统字体搭配：先英文字体（如 Hack），再 Nerd Font 图标，再中文字体（如 PingFang SC）
+  local list = {
+    ACTIVE_EN_FONT,
+    'Symbols Nerd Font Mono',
+  }
+  if ACTIVE_ZH_FONT and ACTIVE_ZH_FONT ~= ACTIVE_EN_FONT then
+    if ACTIVE_ZH_FONT == BUNDLED_MAPLE then
+      table.insert(list, { family = BUNDLED_MAPLE, harfbuzz_features = MAPLE_FEATURES })
+    else
+      table.insert(list, ACTIVE_ZH_FONT)
+    end
+  end
+  table.insert(list, { family = 'JetBrains Mono', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } })
+  table.insert(list, 'Apple Symbols')
+  return wezterm.font_with_fallback(list)
+end
+
+local function build_window_frame_font()
+  if not IS_MAC or ACTIVE_EN_FONT == BUNDLED_MAPLE then
+    local list = {
+      { family = BUNDLED_MAPLE, weight = 'Regular', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } },
+      { family = 'JetBrains Mono', weight = 'Regular' },
+      -- WezTerm 自带的图标字体，必须排在中文字体前面：有的中文字体（如 HarmonyOS Sans SC）在私有区码位上
+      -- 有自己的字形，会把 Nerd Font 的终端图标画成别的符号
+      'Symbols Nerd Font Mono',
+    }
+    if ACTIVE_ZH_FONT ~= BUNDLED_MAPLE then
+      table.insert(list, ACTIVE_ZH_FONT)
+    end
+    -- 单色符号字体排最后，只补前面几个都没有的字符（如 Claude Code 的 ✳），避免被彩色 emoji 字体画成绿色
+    table.insert(list, IS_MAC and 'Apple Symbols' or 'Segoe UI Symbol')
+    return wezterm.font_with_fallback(list)
+  end
+  local list = {
+    { family = ACTIVE_EN_FONT, weight = 'Regular' },
+    'Symbols Nerd Font Mono',
+  }
+  if ACTIVE_ZH_FONT and ACTIVE_ZH_FONT ~= ACTIVE_EN_FONT then
+    if ACTIVE_ZH_FONT == BUNDLED_MAPLE then
+      table.insert(list, { family = BUNDLED_MAPLE, weight = 'Regular', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } })
+    else
+      table.insert(list, { family = ACTIVE_ZH_FONT, weight = 'Regular' })
+    end
+  end
+  table.insert(list, { family = 'JetBrains Mono', weight = 'Regular' })
+  table.insert(list, 'Apple Symbols')
+  return wezterm.font_with_fallback(list)
+end
+
+config.font = build_terminal_font()
 -- 字号见第 0 节末尾：配置文件那一行写的，没有就是 13；命令面板（Ctrl+Shift+P）、
 -- 字符选择（Ctrl+Shift+U）原来是 14、18，也统一成 13（261214）
 config.font_size = file_font_size() or DEFAULT_FONT_SIZE
@@ -2446,6 +2582,121 @@ local function settings_state(window)
       options = { { label = '开', value = 'on' }, { label = '关', value = 'off' } },
       note = IS_WIN and '窗口后面透出一点桌面颜色（Windows 11 的云母效果）' or '窗口后面透出一点模糊的桌面（毛玻璃）' })
   end
+  if IS_MAC then
+    local sys_list, sys_map = load_mac_system_fonts(false)
+    local cur_en = resolve_mac_en_font(prefs.font_en, sys_list, sys_map)
+    local cur_zh = resolve_mac_zh_font(prefs.font_zh, sys_list, sys_map)
+    local function font_display(family)
+      if family == BUNDLED_MAPLE then
+        return 'Maple Mono NF CN（内置）'
+      end
+      local info = sys_map[family]
+      if info and info.localized_name and info.localized_name ~= '' and info.localized_name ~= family then
+        return info.localized_name .. '（' .. family .. '）'
+      end
+      return family
+    end
+    local function font_chip_label(family)
+      local info = sys_map[family]
+      if info and info.localized_name and info.localized_name ~= '' then
+        return info.localized_name
+      end
+      return family
+    end
+
+    -- 英文字体选项：自动（优先 Hack）+ 内置 Maple + macOS 已安装的等宽字体
+    local en_opts = {
+      { label = '自动（优先 Hack）', value = 'auto' },
+      { label = 'Maple Mono（内置）', value = 'bundled' },
+    }
+    local en_seen = { auto = true, bundled = true }
+    local function add_en(family)
+      if not family or en_seen[family] or not sys_map[family] then return end
+      en_seen[family] = true
+      table.insert(en_opts, { label = font_chip_label(family), value = family })
+    end
+    for _, family in ipairs(MAC_EN_PREFERRED) do
+      add_en(family)
+    end
+    for _, info in ipairs(sys_list) do
+      if info.monospace and not info.chinese and info.user_installed then
+        add_en(info.family)
+      end
+    end
+    for _, info in ipairs(sys_list) do
+      if info.monospace and not info.chinese then
+        add_en(info.family)
+      end
+    end
+    if prefs.font_en ~= 'auto' and prefs.font_en ~= 'bundled' and sys_map[prefs.font_en] then
+      add_en(prefs.font_en)
+    end
+    local en_value = (prefs.font_en == 'auto' or prefs.font_en == 'bundled' or sys_map[prefs.font_en])
+      and prefs.font_en or 'auto'
+    local en_note = en_value == 'auto'
+      and ('当前自动选用：' .. font_display(cur_en) .. '（共检测到 ' .. #sys_list .. ' 个 macOS 系统字体）')
+      or ('当前使用：' .. font_display(cur_en) .. '；纯英文等宽字体会把中文交给下面的中文字体渲染')
+    table.insert(looks, {
+      kind = 'choice',
+      label = '英文字体（macOS 系统字体）',
+      op = 'font_en',
+      value = en_value,
+      options = en_opts,
+      note = en_note,
+    })
+
+    -- 中文字体选项：自动（优先苹方）+ 内置 Maple + 常用/用户安装中文字体（可展开全部）
+    local zh_opts = {
+      { label = '自动（优先苹方）', value = 'auto' },
+      { label = 'Maple Mono（内置）', value = 'bundled' },
+    }
+    local zh_seen = { auto = true, bundled = true }
+    local function add_zh(family)
+      if not family or zh_seen[family] or not sys_map[family] then return end
+      zh_seen[family] = true
+      table.insert(zh_opts, { label = font_chip_label(family), value = family })
+    end
+    for _, family in ipairs(MAC_ZH_PREFERRED) do
+      add_zh(family)
+    end
+    local total_zh = 0
+    for _, info in ipairs(sys_list) do
+      if info.chinese then
+        total_zh = total_zh + 1
+        if info.user_installed or wezterm.GLOBAL.show_all_zh_fonts then
+          add_zh(info.family)
+        end
+      end
+    end
+    if prefs.font_zh ~= 'auto' and prefs.font_zh ~= 'bundled' and sys_map[prefs.font_zh] then
+      add_zh(prefs.font_zh)
+    end
+    local zh_value = (prefs.font_zh == 'auto' or prefs.font_zh == 'bundled' or sys_map[prefs.font_zh])
+      and prefs.font_zh or 'auto'
+    local zh_note
+    if cur_en == BUNDLED_MAPLE then
+      zh_note = '当前英文字体是内置 Maple Mono（自带中文），要让中文使用苹方请将英文字体选为 Hack 等纯英文字体'
+    else
+      zh_note = '当前使用：' .. font_display(cur_zh) .. '，与英文字体 ' .. font_display(cur_en) .. ' 搭配'
+    end
+    table.insert(looks, {
+      kind = 'choice',
+      label = '中文字体（macOS 系统字体）',
+      op = 'font_zh',
+      value = zh_value,
+      options = zh_opts,
+      note = zh_note,
+    })
+
+    local font_buttons = { { text = '重新扫描系统字体', op = 'refresh_fonts' } }
+    local shown_zh = #zh_opts - 2
+    if wezterm.GLOBAL.show_all_zh_fonts then
+      table.insert(font_buttons, { text = '收起中文字体', op = 'toggle_all_zh_fonts' })
+    elseif total_zh > shown_zh then
+      table.insert(font_buttons, { text = '展开全部中文字体 (' .. total_zh .. ')', op = 'toggle_all_zh_fonts' })
+    end
+    table.insert(looks, { kind = 'buttons', label = '', buttons = font_buttons })
+  end
   table.insert(sections, { title = '外观', rows = looks })
 
   local s, err
@@ -2605,6 +2856,44 @@ wezterm.on('sidebar-settings', function(window, pane, request)
       local ok, e = save_pref('opacity', on)
       done(ok, ok and (on and '已打开半透明' or '已关掉半透明') or ('没换成：' .. tostring(e)))
     end
+  elseif op == 'font_en' then
+    if IS_MAC and value ~= '' and value ~= prefs.font_en then
+      local _, sys_map = load_mac_system_fonts(false)
+      if value == 'auto' or value == 'bundled' or sys_map[value] then
+        local ok, e = save_pref('font_en', value)
+        local label = value == 'auto' and '自动（优先 Hack）'
+          or (value == 'bundled' and 'Maple Mono（内置）' or value)
+        done(ok, ok and ('英文字体已换成 ' .. label) or ('没换成：' .. tostring(e)))
+      else
+        done(false, '系统里找不到字体：' .. value)
+      end
+    end
+  elseif op == 'font_zh' then
+    if IS_MAC and value ~= '' and value ~= prefs.font_zh then
+      local _, sys_map = load_mac_system_fonts(false)
+      if value == 'auto' or value == 'bundled' or sys_map[value] then
+        local ok, e = save_pref('font_zh', value)
+        local label = value == 'auto' and '自动（优先苹方）'
+          or (value == 'bundled' and 'Maple Mono（内置）'
+            or (sys_map[value] and sys_map[value].localized_name or value))
+        done(ok, ok and ('中文字体已换成 ' .. label) or ('没换成：' .. tostring(e)))
+      else
+        done(false, '系统里找不到字体：' .. value)
+      end
+    end
+  elseif op == 'refresh_fonts' then
+    if IS_MAC then
+      local sys_list = load_mac_system_fonts(true)
+      local mono_n, zh_n = 0, 0
+      for _, info in ipairs(sys_list) do
+        if info.monospace then mono_n = mono_n + 1 end
+        if info.chinese then zh_n = zh_n + 1 end
+      end
+      done(true, '已扫描 macOS 系统字体：共 ' .. #sys_list .. ' 个（等宽 ' .. mono_n .. ' 个、中文 ' .. zh_n .. ' 个）')
+    end
+  elseif op == 'toggle_all_zh_fonts' then
+    wezterm.GLOBAL.show_all_zh_fonts = not wezterm.GLOBAL.show_all_zh_fonts
+    done(true, '')
   elseif op == 'make_config' then
     local path = wezterm.home_dir .. '/.wezterm.lua'
     local template = builtin_fn('user_config_template')()
@@ -2932,17 +3221,7 @@ config.mouse_bindings = {
 local TAB_BAR_BG = UI.bar
 config.window_frame = {
   font_size = DEFAULT_FONT_SIZE,
-  font = wezterm.font_with_fallback {
-    { family = BUNDLED_MAPLE, weight = 'Regular', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } },
-    { family = 'JetBrains Mono', weight = 'Regular' },
-    -- WezTerm 自带的图标字体，必须排在中文字体前面：有的中文字体（如 HarmonyOS Sans SC）在私有区码位上
-    -- 有自己的字形，会把 Nerd Font 的终端图标画成别的符号
-    'Symbols Nerd Font Mono',
-    IS_MAC and 'PingFang SC' or 'Microsoft YaHei UI',   -- 中文标题和终端里用同一套中文字体
-    -- Windows 自带的单色符号字体，排最后，只补前面几个都没有的字符（261128）：标签前面 Claude Code 的 ✳
-    -- 前面三个都没有，不补的话 WezTerm 拿自带的彩色 emoji 字体画成绿色，状态颜色就看不出来了
-    IS_MAC and 'Apple Symbols' or 'Segoe UI Symbol',
-  },
+  font = build_window_frame_font(),
   active_titlebar_bg = TAB_BAR_BG,
   inactive_titlebar_bg = TAB_BAR_BG,
   active_titlebar_fg = UI.title_fg,
