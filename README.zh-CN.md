@@ -43,7 +43,7 @@ curl -fsSL https://raw.githubusercontent.com/Ray7Hwang/wezterm1ms/custom/install
 - 拖动标签排序；拖出去成为新窗口，拖进别的窗口就合并，多屏幕和 Retina 混用也不会错位
 - 标签是卡片样式，平分标签栏宽度，标题太长自动加上“…”
 - 右键标签有专属菜单，随标签内容变化（例如 Claude Code 标签可以直接复制恢复会话的命令）
-- 关闭按钮要双击才关闭，避免误触；程序可以通过 OSC 7501 报告状态，标签上直接显示图标
+- 关闭按钮要双击才关闭，避免误触；程序可以通过 OSC 7501 报告状态（Claude Code、Codex、pi、agy 都支持），标签上直接显示图标
 
 ## 简洁的界面
 

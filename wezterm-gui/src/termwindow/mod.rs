@@ -483,6 +483,9 @@ pub struct TermWindow {
     last_status_call: Instant,
     /// A tab bar redraw for an animated tab icon is already scheduled
     tab_bar_animation_pending: bool,
+    /// A check for programs that quit without clearing their OSC 7501
+    /// status is already scheduled
+    program_exit_check_pending: bool,
     cursor_blink_state: RefCell<ColorEase>,
     blink_state: RefCell<ColorEase>,
     rapid_blink_state: RefCell<ColorEase>,
@@ -823,6 +826,7 @@ impl TermWindow {
             )),
             last_status_call: Instant::now(),
             tab_bar_animation_pending: false,
+            program_exit_check_pending: false,
             cursor_blink_state: RefCell::new(ColorEase::new(
                 config.cursor_blink_rate,
                 config.cursor_blink_ease_in,
@@ -2181,6 +2185,7 @@ impl TermWindow {
         }
         self.schedule_next_status_update();
         self.schedule_tab_bar_animation();
+        self.schedule_program_exit_check();
     }
 
     /// While a program in one of this window's tabs is working or waiting
@@ -2215,6 +2220,57 @@ impl TermWindow {
             window.notify(TermWindowNotif::Apply(Box::new(|term_window| {
                 term_window.tab_bar_animation_pending = false;
                 term_window.update_title_impl();
+            })));
+        })
+        .detach();
+    }
+
+    /// The panes of this window where a program reported that it is idle,
+    /// working or waiting for the user (OSC 7501)
+    fn panes_with_running_program(&self) -> Vec<Arc<dyn Pane>> {
+        let mux = Mux::get();
+        let Some(window) = mux.get_window(self.mux_window_id) else {
+            return vec![];
+        };
+        let mut panes = vec![];
+        for tab in window.iter_tabs() {
+            for pos in tab.iter_panes_ignoring_zoom() {
+                if matches!(
+                    pos.pane
+                        .copy_user_vars()
+                        .get("program_status")
+                        .map(String::as_str),
+                    Some("idle" | "working" | "blocked")
+                ) {
+                    panes.push(pos.pane);
+                }
+            }
+        }
+        panes
+    }
+
+    /// A program that quits without clearing its OSC 7501 status (agy 1.5
+    /// reports `idle` as it quits; a crash clears nothing) would keep its
+    /// icon on the tab. While a pane in this window has such a status, ask it
+    /// once a second whether its shell is back at the prompt; the pane then
+    /// drops what the program left behind.
+    fn schedule_program_exit_check(&mut self) {
+        const INTERVAL: Duration = Duration::from_secs(1);
+        if self.program_exit_check_pending || self.panes_with_running_program().is_empty() {
+            return;
+        }
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        self.program_exit_check_pending = true;
+        promise::spawn::spawn(async move {
+            Timer::after(INTERVAL).await;
+            window.notify(TermWindowNotif::Apply(Box::new(|term_window| {
+                term_window.program_exit_check_pending = false;
+                for pane in term_window.panes_with_running_program() {
+                    pane.check_program_status_exit();
+                }
+                term_window.schedule_program_exit_check();
             })));
         })
         .detach();
