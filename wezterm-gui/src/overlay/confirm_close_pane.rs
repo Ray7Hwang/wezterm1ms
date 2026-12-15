@@ -1,5 +1,9 @@
+//! The overlays here are started with start_overlay or start_overlay_pane,
+//! which take them down when they end. They don't do it themselves: asked
+//! for again while one is up, a new one replaces it, and this one ending
+//! then must not take the new one down too.
+
 use super::confirm;
-use crate::TermWindow;
 use mux::pane::PaneId;
 use mux::tab::TabId;
 use mux::termwiztermtab::TermWizTerminal;
@@ -10,7 +14,7 @@ pub fn confirm_close_pane(
     pane_id: PaneId,
     mut term: TermWizTerminal,
     mux_window_id: WindowId,
-    window: ::window::Window,
+    _window: ::window::Window,
 ) -> anyhow::Result<()> {
     if confirm::run_confirmation("🛑 Really kill this pane?", &mut term)? {
         promise::spawn::spawn_into_main_thread(async move {
@@ -23,7 +27,6 @@ pub fn confirm_close_pane(
         })
         .detach();
     }
-    TermWindow::schedule_cancel_overlay_for_pane(window, pane_id);
 
     Ok(())
 }
@@ -32,7 +35,7 @@ pub fn confirm_close_tab(
     tab_id: TabId,
     mut term: TermWizTerminal,
     _mux_window_id: WindowId,
-    window: ::window::Window,
+    _window: ::window::Window,
 ) -> anyhow::Result<()> {
     if confirm::run_confirmation(
         "🛑 Really kill this tab and all contained panes?",
@@ -44,7 +47,6 @@ pub fn confirm_close_tab(
         })
         .detach();
     }
-    TermWindow::schedule_cancel_overlay(window, tab_id, None);
 
     Ok(())
 }
@@ -52,8 +54,8 @@ pub fn confirm_close_tab(
 pub fn confirm_close_window(
     mut term: TermWizTerminal,
     mux_window_id: WindowId,
-    window: ::window::Window,
-    tab_id: TabId,
+    _window: ::window::Window,
+    _tab_id: TabId,
 ) -> anyhow::Result<()> {
     if confirm::run_confirmation(
         "🛑 Really kill this window and all contained tabs and panes?",
@@ -65,15 +67,14 @@ pub fn confirm_close_window(
         })
         .detach();
     }
-    TermWindow::schedule_cancel_overlay(window, tab_id, None);
 
     Ok(())
 }
 
 pub fn confirm_quit_program(
     mut term: TermWizTerminal,
-    window: ::window::Window,
-    tab_id: TabId,
+    _window: ::window::Window,
+    _tab_id: TabId,
 ) -> anyhow::Result<()> {
     if confirm::run_confirmation("🛑 Really Quit WezTerm?", &mut term)? {
         promise::spawn::spawn_into_main_thread(async move {
@@ -83,7 +84,6 @@ pub fn confirm_quit_program(
         })
         .detach();
     }
-    TermWindow::schedule_cancel_overlay(window, tab_id, None);
 
     Ok(())
 }

@@ -1394,3 +1394,60 @@ fn test_hyperlinks() {
         Compare::TEXT | Compare::ATTRS,
     );
 }
+
+/// Collects what the terminal writes back to the program
+#[derive(Clone, Default)]
+struct SharedWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn test_program_status() {
+    let out = SharedWriter::default();
+    let mut term = Terminal::new(
+        TerminalSize::default(),
+        Arc::new(TestTermConfig { scrollback: 0 }),
+        "WezTerm",
+        "O_o",
+        Box::new(out.clone()),
+    );
+    let var = |term: &Terminal, name: &str| term.user_vars().get(name).cloned();
+
+    // The query is answered before the DA1 that follows it: programs take a
+    // DA1 reply that comes first as "not supported"
+    term.advance_bytes(b"\x1b]7501;?\x1b\\\x1b[c");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !out.0.lock().unwrap().ends_with(b"c") && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let reply = String::from_utf8(out.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        reply.starts_with("\x1b]7501;?\x1b\\\x1b[?65"),
+        "reply was {:?}",
+        reply
+    );
+
+    term.advance_bytes(b"\x1b]7501;state=blocked:app=claude-code:kind=question:msg=aGk=\x07");
+    assert_eq!(var(&term, "program_status").as_deref(), Some("blocked"));
+    assert_eq!(var(&term, "program_app").as_deref(), Some("claude-code"));
+    assert_eq!(var(&term, "program_kind").as_deref(), Some("question"));
+    assert_eq!(var(&term, "program_msg").as_deref(), Some("hi"));
+
+    // A new shell prompt ends blocked
+    term.advance_bytes(b"\x1b]133;A\x07");
+    assert_eq!(var(&term, "program_status").as_deref(), Some(""));
+    assert_eq!(var(&term, "program_kind").as_deref(), Some(""));
+
+    term.advance_bytes(b"\x1b]7501;state=done:app=pi\x1b\\");
+    assert_eq!(var(&term, "program_status").as_deref(), Some("done"));
+    term.advance_bytes(b"\x1b]7501;state=clear\x1b\\");
+    assert_eq!(var(&term, "program_status").as_deref(), Some(""));
+}

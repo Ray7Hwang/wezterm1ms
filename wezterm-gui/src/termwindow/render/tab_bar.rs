@@ -15,9 +15,18 @@ impl crate::TermWindow {
         self.update_next_frame_time(self.tab_bar.next_progress_frame_due());
 
         if self.config.use_fancy_tab_bar {
-            if self.fancy_tab_bar.is_none() {
+            // Laid out again when the mouse moves onto another tab, see
+            // build_fancy_tab_bar. Where the tabs are doesn't depend on that,
+            // so a second go settles it if the tabs moved meanwhile.
+            for _ in 0..2 {
+                let hovered_tab = self.hovered_inactive_tab();
+                if self.fancy_tab_bar.is_some() && hovered_tab == self.fancy_tab_bar_hovered_tab {
+                    break;
+                }
                 let palette = self.palette().clone();
-                let tab_bar = self.build_fancy_tab_bar(&palette)?;
+                let tab_bar = self.build_fancy_tab_bar(&palette, hovered_tab)?;
+                self.fancy_tab_bar_tabs = super::fancy_tab_bar::tab_bounds(&tab_bar);
+                self.fancy_tab_bar_hovered_tab = hovered_tab;
                 self.fancy_tab_bar.replace(tab_bar);
             }
 
@@ -99,6 +108,7 @@ impl crate::TermWindow {
                 render_metrics: self.render_metrics,
                 shape_key: None,
                 password_input: false,
+                default_fg_override: None,
             },
             layers,
         )?;
@@ -113,7 +123,7 @@ impl crate::TermWindow {
     ) -> anyhow::Result<f32> {
         if config.use_fancy_tab_bar {
             let font = fontconfig.title_font()?;
-            Ok((font.metrics().cell_height.get() as f32 * 1.75).ceil())
+            Ok((font.metrics().cell_height.get() as f32 * config.fancy_tab_bar_height).ceil())
         } else {
             Ok(render_metrics.cell_size.height as f32)
         }

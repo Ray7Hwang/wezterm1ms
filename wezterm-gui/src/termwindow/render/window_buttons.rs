@@ -106,12 +106,20 @@ mod windows {
         }
     }
 
+    /// Takes the button colors of `window_frame`, which upstream only applies
+    /// to the Wayland title bar, so that these buttons can match the rest of
+    /// the tab bar, rather than white glyphs over a translucent white; and the
+    /// red of the Windows 11 close button rather than pure red.
     pub fn window_button_colors(
-        background_lightness: f64,
+        config: &ConfigHandle,
         foreground: config::IntegratedTitleButtonColor,
         window_button: IntegratedTitleButton,
     ) -> WindowButtonColors {
-        let foreground = auto_button_color(background_lightness, foreground);
+        let frame = &config.window_frame;
+        let foreground = match foreground {
+            IntegratedTitleButtonColor::Custom(color) => color.to_linear(),
+            IntegratedTitleButtonColor::Auto => frame.button_fg.to_linear(),
+        };
         let colors = ElementColors {
             border: BorderColor::new(LinearRgba::TRANSPARENT),
             bg: LinearRgba::TRANSPARENT.into(),
@@ -121,14 +129,14 @@ mod windows {
         let hover_colors = if window_button == IntegratedTitleButton::Close {
             ElementColors {
                 border: BorderColor::new(LinearRgba::TRANSPARENT),
-                bg: LinearRgba(1.0, 0.0, 0.0, 1.0).into(),
+                bg: LinearRgba::with_srgba(0xc4, 0x2b, 0x1c, 0xff).into(),
                 text: LinearRgba(1.0, 1.0, 1.0, 1.0).into(),
             }
         } else {
             ElementColors {
                 border: BorderColor::new(LinearRgba::TRANSPARENT),
-                bg: foreground.mul_alpha(0.1).into(),
-                text: foreground.into(),
+                bg: frame.button_hover_bg.to_linear().into(),
+                text: frame.button_hover_fg.to_linear().into(),
             }
         };
 
@@ -336,13 +344,13 @@ pub fn window_button_element(
         l
     };
 
-    let window_button_colors_fn = match style {
-        Style::Windows => self::windows::window_button_colors,
-        Style::Gnome => self::gnome::window_button_colors,
+    let colors = match style {
+        Style::Windows => self::windows::window_button_colors(config, foreground, window_button),
+        Style::Gnome => {
+            self::gnome::window_button_colors(background_lightness, foreground, window_button)
+        }
         Style::MacOsNative => unreachable!(),
     };
-
-    let colors = window_button_colors_fn(background_lightness, foreground, window_button);
 
     let element = element
         .item_type(UIItemType::TabBar(TabBarItem::WindowButton(window_button)))

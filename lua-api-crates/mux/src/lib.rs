@@ -189,7 +189,10 @@ impl CommandBuilderFrag {
             if let Some(cwd) = self.cwd.clone() {
                 builder.cwd(cwd);
             }
-            (Some(builder), None)
+            // Pass the cwd on as well: given none, the mux uses the directory
+            // of the pane that the tab or split is spawned from, and that
+            // replaces the cwd of the builder
+            (Some(builder), self.cwd.clone())
         } else {
             (None, self.cwd.clone())
         }

@@ -1,0 +1,3693 @@
+-- WezTerm 內建配置（出廠配置，261204）
+--
+-- 沒有 ~/.wezterm.lua（也沒有 ~/.config/wezterm/wezterm.lua、程式旁邊的 wezterm.lua）時，程式用這一份：
+-- 第一次裝好開啟就是這個樣子。它是照作者日常在 Windows 上用的配置整理出來的，Windows 和 macOS 共用。
+--
+-- 想改幾項時，不用把整份抄過去：~/.wezterm.lua 裡寫
+--     local wezterm = require 'wezterm'
+--     local config = require 'wezterm_default'   -- 就是這一份
+--     config.font_size = 13                       -- 在下面改自己要的
+--     return config
+-- 261214 起第一次開啟時程式自動寫好這樣一個檔案（模板是旁邊的 wezterm_user.lua），之後用的都是它；
+-- 只有寫不進去、或者使用者把它刪了，才直接用這一份。
+-- 字號只寫在 ~/.wezterm.lua 的 config.font_size 那一行，設定頁改字號也是改那一行（第 0 節）；
+-- 外觀、透明這些在設定頁改，存在 ~/.wezterm-theme.json，不用改配置。
+--
+-- 注意：這份配置也會被 require，最外層（不在事件處理函式里）不能呼叫 wezterm.run_child_process、
+-- wezterm.read_dir 這類要等待的函式，require 等不了它們。
+
+local wezterm = require 'wezterm'
+local act = wezterm.action
+local IS_WIN = wezterm.target_triple:find('windows') ~= nil
+local IS_MAC = wezterm.target_triple:find('apple') ~= nil
+-- 介面文案裡的 Alt 鍵名：macOS 上叫 Option
+local ALT_NAME = IS_MAC and 'Option' or 'Alt'
+local config = wezterm.config_builder and wezterm.config_builder() or {}
+
+local function file_exists(path)
+  local f = path and io.open(path, 'rb')
+  if f then
+    f:close()
+    return true
+  end
+  return false
+end
+
+-- 建目錄（已有就不動）。要等子程序，只能在事件處理函式里調，不能在最外層調
+local function make_dir(path)
+  if pcall(wezterm.read_dir, path) then
+    return true
+  end
+  if IS_WIN then
+    wezterm.run_child_process { 'cmd.exe', '/c', 'mkdir', (path:gsub('/', '\\')) }
+  else
+    wezterm.run_child_process { 'mkdir', '-p', path }
+  end
+  return (pcall(wezterm.read_dir, path))
+end
+
+-- 舊版程式沒有的函式（被別的版本 require 時）：當作沒有
+local function builtin_fn(name)
+  local f = wezterm[name]
+  return type(f) == 'function' and f or function() return nil end
+end
+
+-- Python 3 在哪裡：AI 助手和 Alt+S 問 AI 要用（程式替你找：Windows 跳過微軟商店的空殼，
+-- macOS 不碰沒裝命令列工具時的 /usr/bin/python3）。第一次問時才找，沒有就是 nil
+local function python()
+  local g = wezterm.GLOBAL
+  if g.python_path == nil then
+    g.python_path = builtin_fn('python_path')() or false
+  end
+  return g.python_path or nil
+end
+
+-- =================================================
+-- 0. 設定頁存的偏好（~/.wezterm-theme.json）
+-- =================================================
+-- { "theme": "termius", "mode": "system", "opacity": true }
+--   theme      主題，見第 3 節 THEMES 的 id
+--   mode       system 跟隨系統的深色/淺色，dark 一直深色，light 一直淺色
+--   opacity    視窗半透明（Windows 11 的雲母效果、macOS 的毛玻璃）
+-- 檔案不存在或寫錯時用下面的預設值。WEZTERM_THEME_FILE 給測試換檔案，不動真的偏好。
+-- 261213 以前字號也存在這裡（font_size），261214 起改寫在配置檔案裡（見下面），這裡的舊值不再讀
+local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
+local DEFAULT_PREFS = { theme = 'termius', mode = 'system', opacity = true }
+
+local function read_prefs()
+  local prefs = {}
+  for k, v in pairs(DEFAULT_PREFS) do
+    prefs[k] = v
+  end
+  local f = io.open(THEME_FILE, 'r')
+  if f then
+    local ok, data = pcall(wezterm.json_parse, f:read('*a'))
+    f:close()
+    if ok and type(data) == 'table' then
+      for k, v in pairs(data) do
+        if DEFAULT_PREFS[k] ~= nil and type(v) == type(DEFAULT_PREFS[k]) then
+          prefs[k] = v
+        end
+      end
+    end
+  end
+  -- 261115–261203 的主題 id：termius-dark 現在是 termius 的深色
+  if prefs.theme == 'termius-dark' then
+    prefs.theme = 'termius'
+  end
+  if prefs.mode ~= 'dark' and prefs.mode ~= 'light' then
+    prefs.mode = 'system'
+  end
+  return prefs
+end
+
+local PREFS = read_prefs()
+
+-- 改一項偏好：寫回檔案，重新載入配置，所有視窗一起變
+local function save_pref(key, value)
+  local prefs = read_prefs()
+  prefs[key] = value
+  local f = io.open(THEME_FILE, 'w')
+  if not f then
+    return false, '寫不進 ' .. THEME_FILE
+  end
+  f:write(wezterm.json_encode(prefs))
+  f:close()
+  wezterm.reload_configuration()
+  return true
+end
+
+-- 字號（261214）：出廠一律 13，終端、標籤欄、命令面板都是 13，統一簡單。
+-- macOS 按 72 dpi、Windows 按 96 dpi 換算，同樣的 13 在 macOS 上看著小一圈，這是有意不分平臺的。
+-- 使用者的字號只寫在配置檔案（第一次開啟時自動生成的 ~/.wezterm.lua）裡頂格的一行 config.font_size = 13：
+-- 可以直接改那一行，設定頁改字號也是改那一行。這份配置載入時先把那一行讀出來，
+-- 視窗開多大（第 10 節）按它算；配置檔案接著也會把 config.font_size 設成同一個數。
+local DEFAULT_FONT_SIZE = 13
+local FONT_SIZES = { 11, 12, 13, 14, 15, 16, 18 }
+-- 用的配置檔案。用內建配置時是 ~/.wezterm.lua 本該在的地方，那時還沒有這個檔案
+local CONFIG_FILE = wezterm.config_file or (wezterm.home_dir .. '/.wezterm.lua')
+
+local function read_file(path)
+  local f = path and io.open(path, 'rb')
+  if not f then
+    return nil
+  end
+  local text = f:read('*a')
+  f:close()
+  return text
+end
+
+-- 配置檔案內容裡頂格寫的 config.font_size。返回：那一行寫的數字（只有一行、= 後面是一個數字時才有）、
+-- 頂格寫 config.font_size 的行數（= 後面不是單個數字的也算，例如 IS_MAC and 14 or 13）
+local function font_size_line(text)
+  local size, lines = nil, 0
+  for rest in ('\n' .. text):gmatch('\nconfig%.font_size[ \t]*=[ \t]*([^\r\n]*)') do
+    lines = lines + 1
+    size = tonumber(rest:match('^(%d+%.?%d*)[ \t]*$') or rest:match('^(%d+%.?%d*)[ \t]*%-%-'))
+  end
+  return lines == 1 and size or nil, lines
+end
+
+-- 配置檔案裡現在寫的字號；沒有配置檔案、沒寫或寫法認不出時是 nil
+local function file_font_size()
+  local text = read_file(CONFIG_FILE)
+  return text and (font_size_line(text)) or nil
+end
+
+-- 把字號寫進配置檔案：改那一行；沒有配置檔案就照第一次開啟時的模板建一個；
+-- 檔案裡沒寫字號，就在最後的 return config 前面加一行。寫好後重新載入，所有視窗一起變
+local function save_font_size(size)
+  local value = string.format('%g', size)
+  local function set_line(text)
+    return (('\n' .. text):gsub('\n(config%.font_size[ \t]*=[ \t]*)%d+%.?%d*', function(head)
+      return '\n' .. head .. value
+    end)):sub(2)
+  end
+  local path = CONFIG_FILE
+  local text = read_file(path)
+  local new
+  if not text then
+    local template = builtin_fn('user_config_template')()
+    if not template then
+      return false, '這個版本的程式不能替你建配置檔案'
+    end
+    new = set_line(template)
+  else
+    local current, lines = font_size_line(text)
+    if lines > 1 then
+      return false, path .. ' 裡有不止一行 config.font_size，請直接在檔案裡改'
+    elseif lines == 1 and not current then
+      return false, path .. ' 裡的 config.font_size 不是一個數字，請直接在檔案裡改'
+    elseif lines == 1 then
+      new = set_line(text)
+    else
+      -- 沒寫字號：加在最後一個頂格的 return config 前面，換行符跟著檔案原來的（\r\n 或 \n）
+      local s, at = '\n' .. text, nil
+      local from = 1
+      while true do
+        local i = s:find('\nreturn config', from, true)
+        if not i then break end
+        at, from = i, i + 1
+      end
+      if not at then
+        return false, path .. ' 裡找不到 return config，請自己加一行 config.font_size = ' .. value
+      end
+      local eol = text:find('\r\n', 1, true) and '\r\n' or '\n'
+      -- s 裡第 at 個字元是 return 前面的換行，text 裡 return 從第 at 個字元開始
+      new = text:sub(1, at - 1) .. 'config.font_size = ' .. value .. eol .. text:sub(at)
+    end
+  end
+  -- 二進位制方式寫：Windows 上文字方式會把 \n 都寫成 \r\n
+  local f = io.open(path, 'wb')
+  if not f then
+    return false, '寫不進 ' .. path
+  end
+  f:write(new)
+  f:close()
+  wezterm.reload_configuration()
+  return true
+end
+
+-- AI 服務（261215）：存在配置檔案（~/.wezterm.lua）裡“AI 服務”那一段，跟字號一樣，使用者自己的設定都在自己的
+-- 配置檔案裡，升級程式不丟、換電腦帶著走。可以有好幾家（都是 OpenAI 相容介面），ai_service 是現在用的那家：
+--   -- >>> AI 服務 ...
+--   local ai_service = 'OpenAI'
+--   local ai_services = {
+--     { name = 'OpenAI', base_url = 'https://api.openai.com/v1', model = 'gpt-5.6-luna', api_key = 'sk-…' },
+--   }
+--   -- <<< AI 服務
+-- 這兩個 local 設定本身不用：設定頁（這裡）和 AI 指令碼 snip_ai.py 讀這一段的文字。snip_ai.py 只認這種
+-- 一家一行、值用引號括起來的寫法，手改時照這個樣子。設定頁改了哪項就把整段重寫一遍
+local AI_BLOCK_BEGIN = '-- >>> AI 服務'
+local AI_BLOCK_END = '-- <<< AI 服務'
+-- 出廠附帶的兩家，沒有 key；第一次開啟設定時寫進設定檔，之後可以改、刪、再加別家
+local AI_PRESETS = {
+  { name = 'OpenAI', base_url = 'https://api.openai.com/v1', model = 'gpt-5.6-luna', api_key = '' },
+  { name = 'OpenRouter', base_url = 'https://openrouter.ai/api/v1', model = 'anthropic/claude-sonnet-4', api_key = '' },
+}
+
+local function copy_service(s)
+  return { name = s.name or '', base_url = s.base_url or '', model = s.model or '', api_key = s.api_key or '' }
+end
+
+-- 配置檔案裡的那一段：返回 (現在用的那家的名字, 各家)；沒有這一段時是 nil
+local function read_ai_services()
+  local text = read_file(CONFIG_FILE)
+  if not text then
+    return nil
+  end
+  local from = text:find(AI_BLOCK_BEGIN, 1, true)
+  local to = from and text:find(AI_BLOCK_END, from, true)
+  if not to then
+    return nil
+  end
+  local chunk = text:sub(from, to - 1) .. '\nreturn ai_service, ai_services'
+  local fn = load(chunk, '=AI 服務', 't', {})
+  local ok, active, list = pcall(fn or error)
+  if not ok or type(list) ~= 'table' then
+    return nil
+  end
+  local services = {}
+  for _, s in ipairs(list) do
+    if type(s) == 'table' and type(s.name) == 'string' and s.name ~= '' then
+      table.insert(services, copy_service(s))
+    end
+  end
+  return tostring(active or ''), services
+end
+
+local function lua_quote(s)
+  return "'" .. tostring(s):gsub('\\', '\\\\'):gsub("'", "\\'"):gsub('\r', '\\r'):gsub('\n', '\\n') .. "'"
+end
+
+-- 把那一段寫回配置檔案：有就整段換掉，沒有就加在最後一個 return config 前面；沒有配置檔案就照模板建一個
+local function write_ai_services(active, services)
+  local path = CONFIG_FILE
+  local text = read_file(path)
+  if not text then
+    text = builtin_fn('user_config_template')()
+    if not text then
+      return false, '這個版本的程式不能替你建配置檔案'
+    end
+  end
+  local eol = text:find('\r\n', 1, true) and '\r\n' or '\n'
+  local lines = {
+    AI_BLOCK_BEGIN .. '（設定頁自動維護這一段；也可以手改，一家一行，都是 OpenAI 相容介面）',
+    '-- ai_service：現在用哪家（下面的 name）；api_key 只存在這裡，別把這個檔案發給別人',
+    'local ai_service = ' .. lua_quote(active),
+    'local ai_services = {',
+  }
+  for _, s in ipairs(services) do
+    table.insert(lines, string.format('  { name = %s, base_url = %s, model = %s, api_key = %s },',
+      lua_quote(s.name), lua_quote(s.base_url), lua_quote(s.model), lua_quote(s.api_key)))
+  end
+  table.insert(lines, '}')
+  table.insert(lines, AI_BLOCK_END)
+  local block = table.concat(lines, eol)
+  local new
+  local from = text:find(AI_BLOCK_BEGIN, 1, true)
+  local to = from and text:find(AI_BLOCK_END, from, true)
+  if to then
+    new = text:sub(1, from - 1) .. block .. text:sub(to + #AI_BLOCK_END)
+  else
+    local s, at, pos = '\n' .. text, nil, 1
+    while true do
+      local i = s:find('\nreturn config', pos, true)
+      if not i then break end
+      at, pos = i, i + 1
+    end
+    if not at then
+      return false, path .. ' 裡找不到 return config，沒法寫進 AI 服務'
+    end
+    new = text:sub(1, at - 1) .. block .. eol .. eol .. text:sub(at)
+  end
+  local f = io.open(path, 'wb')
+  if not f then
+    return false, '寫不進 ' .. path
+  end
+  f:write(new)
+  f:close()
+  return true
+end
+
+-- =================================================
+-- 1. 核心設定
+-- =================================================
+-- 用哪個 shell：
+--   Windows：裝了 Git for Windows 就用 Git Bash（登入 shell，PATH 裡有 ls、grep 這些），
+--            沒有就用 PowerShell 7，再沒有就用系統自帶的 Windows PowerShell
+--   macOS、Linux：系統的登入 shell（macOS 預設 zsh），不用設
+local GIT_ROOT, GIT_BASH, PWSH
+if IS_WIN then
+  local pf = os.getenv('ProgramFiles') or 'C:\\Program Files'
+  for _, root in ipairs { pf .. '\\Git', (os.getenv('LOCALAPPDATA') or '') .. '\\Programs\\Git' } do
+    if file_exists(root .. '\\bin\\bash.exe') then
+      GIT_ROOT, GIT_BASH = root, root .. '\\bin\\bash.exe'
+      break
+    end
+  end
+  if file_exists(pf .. '\\PowerShell\\7\\pwsh.exe') then
+    PWSH = pf .. '\\PowerShell\\7\\pwsh.exe'
+  end
+  if GIT_BASH then
+    config.default_prog = { GIT_BASH, '-l', '-i' }
+  elseif PWSH then
+    config.default_prog = { PWSH, '-NoLogo' }
+  else
+    config.default_prog = { 'powershell.exe', '-NoLogo' }
+  end
+end
+
+-- 直接執行 bash.exe 繞開了 git-bash.exe 啟動器，要自己補上 Git Bash 的環境：
+--   MSYSTEM          Git 2.56 起工具鏈在 ucrt64，以前在 mingw64，按目錄判斷
+--   MSYS=enable_pcon 用 ConPTY，Claude Code 這類全屏程式重繪更穩
+--   CHERE_INVOKING   登入 shell 留在開啟時的目錄，不跳回 ~
+--   PYTHONUTF8 / WSL_UTF8  Python 接管線遇到 ✓ 這類字元不報編碼錯誤，wsl.exe 的輸出不亂碼
+if GIT_ROOT then
+  config.set_environment_variables = {
+    MSYSTEM = file_exists(GIT_ROOT .. '\\ucrt64\\bin\\git.exe') and 'UCRT64' or 'MINGW64',
+    MSYS = 'enable_pcon',
+    CHERE_INVOKING = '1',
+    PYTHONUTF8 = '1',
+    WSL_UTF8 = '1',
+  }
+elseif IS_WIN then
+  config.set_environment_variables = { PYTHONUTF8 = '1', WSL_UTF8 = '1' }
+end
+
+-- Alt（macOS 的 Option）直接交給 shell：Alt+. 插入上一條命令的最後一個引數、Alt+B/F 按詞移動、
+-- Alt+Backspace 刪詞。下面第 6 節繫結了的 Alt 組合不受影響
+config.send_composed_key_when_left_alt_is_pressed = false
+config.send_composed_key_when_right_alt_is_pressed = false
+
+-- 輸入法：候選框用系統自己的視窗（部分第三方中文輸入法在 WezTerm 自繪組字區裡會漏字）
+config.use_ime = true
+config.ime_preedit_rendering = 'System'
+
+-- Kitty 鍵盤協議：Claude Code 這類全屏程式能收到更準確的按鍵（Ctrl+方向鍵、功能鍵）
+config.enable_kitty_keyboard = true
+
+-- 部分第三方輸入法按 Enter 上屏時，小寫 p~z 會遺失或變成 F1~F11：它偽造按鍵時把字元碼當成虛擬鍵碼，
+-- win32-input-mode 又把虛擬鍵碼原樣交給控制檯程式。關掉它，只用解碼好的字元
+config.allow_win32_input_mode = false
+
+config.scrollback_lines = 10000
+config.audible_bell = 'Disabled'
+-- 自編譯版，不去 GitHub 查官方新版本
+config.check_for_updates = false
+config.warn_about_missing_glyphs = false
+
+-- =================================================
+-- 2. 渲染
+-- =================================================
+-- Windows 用 OpenGL（底下預設走 ANGLE，見 prefer_egl）：第一次開啟比 WebGPU 快（沒有著色器編譯），
+-- 記憶體也少得多（MSI 實測 4 窗 9 標籤 312 MB，WebGPU 1155 MB）。
+-- macOS 用 WebGPU（Metal）：261211 在 MacBook 上實測，記憶體處處更低（footprint 1 窗 63 對 78 MB、
+-- 4 窗 9 標籤 171 對 336 MB，OpenGL 關掉的視窗還留著繪製面），啟動一樣快（0.30 對 0.33 秒），
+-- 半透明和背景模糊一樣；代價是刷屏時多用約 4% 的一個核（44% 對 39%）。
+config.front_end = IS_MAC and 'WebGpu' or 'OpenGL'
+config.max_fps = 120
+config.animation_fps = 60
+config.cursor_blink_rate = 600
+config.cursor_blink_ease_in = 'Constant'
+config.cursor_blink_ease_out = 'Constant'
+
+-- =================================================
+-- 3. 外觀：主題 × 深色/淺色
+-- =================================================
+-- 每個主題一對顏色，系統是深色時用 dark、淺色時用 light（設定頁可以固定成一邊）。
+-- 每一邊管三樣：終端配色（scheme）、標籤欄和側邊欄（ui，第 8 節 colors.tab_bar 和 window_frame），
+-- 側邊欄的強調色（accent：選中、按鈕、你發的訊息）。系統換深淺色時 WezTerm 會重新載入配置，跟著變。
+-- 出廠預設是 Termius（261204 從 5 種方案裡選的，設計稿在 261204出廠配置與深淺主題\設計稿\）。
+local THEMES = {
+  {
+    id = 'termius', name = 'Termius', note = 'Termius 的樣子：深色是深海藍底、綠字，淺色是白底、綠色強調',
+    dark = {
+      scheme = 'Termius Dark',
+      ui = {
+        bar = '#141729', title_fg = '#e2e3e8', title_fg_inactive = '#8d91a5',
+        active_bg = '#173736', active_fg = '#21b568',
+        inactive_bg = '#222538', inactive_fg = '#8d91a5',
+        hover_bg = '#2a2e44', hover_fg = '#e2e3e8',
+        button_fg = '#8d91a5', button_hover_bg = '#222538', button_hover_fg = '#e2e3e8',
+        plus_fg = '#8d91a5', accent = '#21b568',
+      },
+    },
+    light = {
+      scheme = 'Termius Light',
+      ui = {
+        bar = '#eceef4', title_fg = '#1f2a3d', title_fg_inactive = '#5f6678',
+        active_bg = '#d6efe1', active_fg = '#0f6e40',
+        inactive_bg = '#e1e4ec', inactive_fg = '#5f6678',
+        hover_bg = '#d8dce6', hover_fg = '#1f2a3d',
+        button_fg = '#5f6678', button_hover_bg = '#dde1ea', button_hover_fg = '#1f2a3d',
+        plus_fg = '#5f6678', accent = '#14995a',
+      },
+    },
+  },
+  {
+    id = 'neutral', name = '中性灰', note = '和 macOS、Windows 11 自己的視窗一個路子：近黑或白底，只用系統藍點綴',
+    dark = {
+      scheme = 'Neutral Dark',
+      ui = {
+        bar = '#151517', title_fg = '#e5e5ea', title_fg_inactive = '#98989f',
+        active_bg = '#2c2c2f', active_fg = '#f2f2f7',
+        inactive_bg = '#151517', inactive_fg = '#98989f',
+        hover_bg = '#232326', hover_fg = '#e5e5ea',
+        button_fg = '#98989f', button_hover_bg = '#2c2c2f', button_hover_fg = '#f2f2f7',
+        plus_fg = '#98989f', accent = '#0a84ff',
+      },
+    },
+    light = {
+      scheme = 'Neutral Light',
+      ui = {
+        bar = '#f2f2f4', title_fg = '#1d1d1f', title_fg_inactive = '#6e6e73',
+        active_bg = '#ffffff', active_fg = '#1d1d1f',
+        inactive_bg = '#f2f2f4', inactive_fg = '#6e6e73',
+        hover_bg = '#e6e6ea', hover_fg = '#1d1d1f',
+        button_fg = '#6e6e73', button_hover_bg = '#e6e6ea', button_hover_fg = '#1d1d1f',
+        plus_fg = '#6e6e73', accent = '#007aff',
+      },
+    },
+  },
+  {
+    id = 'tokyo-night', name = 'Tokyo Night', note = '深藍紫底、淺藍白字；淺色是同一作者的 Day 版',
+    dark = {
+      scheme = 'Tokyo Night',
+      ui = {
+        bar = '#16161e', title_fg = '#c0caf5', title_fg_inactive = '#737aa2',
+        active_bg = '#292e42', active_fg = '#c0caf5',
+        inactive_bg = '#16161e', inactive_fg = '#737aa2',
+        hover_bg = '#1f2335', hover_fg = '#a9b1d6',
+        button_fg = '#a9b1d6', button_hover_bg = '#292e42', button_hover_fg = '#c0caf5',
+        plus_fg = '#737aa2', accent = '#7aa2f7',
+      },
+    },
+    light = {
+      scheme = 'Tokyo Night Day',
+      ui = {
+        bar = '#d0d5e3', title_fg = '#3760bf', title_fg_inactive = '#6172b0',
+        active_bg = '#e9e9ed', active_fg = '#3760bf',
+        inactive_bg = '#d0d5e3', inactive_fg = '#6172b0',
+        hover_bg = '#c4c8da', hover_fg = '#3760bf',
+        button_fg = '#6172b0', button_hover_bg = '#c4c8da', button_hover_fg = '#3760bf',
+        plus_fg = '#6172b0', accent = '#2e7de9',
+      },
+    },
+  },
+  {
+    id = 'github', name = 'GitHub', note = 'GitHub 網頁的配色：深色是藍黑，淺色是白底黑字，看 diff、日誌清楚',
+    dark = {
+      scheme = 'GitHub Dark',
+      ui = {
+        bar = '#010409', title_fg = '#e6edf3', title_fg_inactive = '#7d8590',
+        active_bg = '#161b22', active_fg = '#e6edf3',
+        inactive_bg = '#010409', inactive_fg = '#7d8590',
+        hover_bg = '#161b22', hover_fg = '#c9d1d9',
+        button_fg = '#7d8590', button_hover_bg = '#161b22', button_hover_fg = '#e6edf3',
+        plus_fg = '#7d8590', accent = '#2f81f7',
+      },
+    },
+    light = {
+      scheme = 'GitHub Light',
+      ui = {
+        bar = '#f6f8fa', title_fg = '#1f2328', title_fg_inactive = '#656d76',
+        active_bg = '#ffffff', active_fg = '#1f2328',
+        inactive_bg = '#f6f8fa', inactive_fg = '#656d76',
+        hover_bg = '#eaeef2', hover_fg = '#1f2328',
+        button_fg = '#656d76', button_hover_bg = '#eaeef2', button_hover_fg = '#1f2328',
+        plus_fg = '#656d76', accent = '#0969da',
+      },
+    },
+  },
+  {
+    id = 'catppuccin', name = 'Catppuccin', note = '柔和的粉彩：深色 Mocha、淺色 Latte',
+    dark = {
+      scheme = 'Catppuccin Mocha',
+      ui = {
+        bar = '#181825', title_fg = '#cdd6f4', title_fg_inactive = '#9399b2',
+        active_bg = '#313244', active_fg = '#cdd6f4',
+        inactive_bg = '#181825', inactive_fg = '#9399b2',
+        hover_bg = '#252536', hover_fg = '#cdd6f4',
+        button_fg = '#9399b2', button_hover_bg = '#313244', button_hover_fg = '#cdd6f4',
+        plus_fg = '#9399b2', accent = '#cba6f7',
+      },
+    },
+    light = {
+      scheme = 'Catppuccin Latte',
+      ui = {
+        bar = '#e6e9ef', title_fg = '#4c4f69', title_fg_inactive = '#6c6f85',
+        active_bg = '#eff1f5', active_fg = '#4c4f69',
+        inactive_bg = '#e6e9ef', inactive_fg = '#6c6f85',
+        hover_bg = '#dce0e8', hover_fg = '#4c4f69',
+        button_fg = '#6c6f85', button_hover_bg = '#dce0e8', button_hover_fg = '#4c4f69',
+        plus_fg = '#6c6f85', accent = '#8839ef',
+      },
+    },
+  },
+}
+
+-- WezTerm 沒帶的終端配色。16 色順序：黑 紅 綠 黃 藍 品紅 青 白，然後是亮色版
+config.color_schemes = {
+  -- 從 Termius 安裝包（resources\app.asar 的 colorSchemesArray）原樣抄來
+  ['Termius Dark'] = {
+    foreground = '#21b568', background = '#141729',
+    cursor_bg = '#21b568', cursor_fg = '#141729', cursor_border = '#21b568',
+    selection_bg = 'rgba(33, 181, 104, 0.5)', selection_fg = 'none',
+    ansi = { '#343851', '#f24e50', '#008463', '#eca855', '#08639f', '#c13282', '#2091f6', '#e2e3e8' },
+    brights = { '#8d91a5', '#ff7375', '#3ed7be', '#fdc47d', '#6ba0c3', '#ff7dc5', '#44a7ff', '#ffffff' },
+    split = '#343851', scrollbar_thumb = '#343851', compose_cursor = '#eca855',
+    -- 261204：Claude Code 底部的輸入框、選擇題（含自己輸入的答案）裡沒指定顏色的字用白色，
+    -- 上面的對話記錄照舊是 Termius 綠。區域由程式認（螢幕底部倒數第二條整行 ─ 以下）
+    claude_code_input_fg = '#ffffff',
+  },
+  -- Termius 的淺色版，照深色版的色相配的（白底、深字，綠色當強調）
+  ['Termius Light'] = {
+    foreground = '#1f2a3d', background = '#f7f8fb',
+    cursor_bg = '#14995a', cursor_fg = '#ffffff', cursor_border = '#14995a',
+    selection_bg = 'rgba(20, 153, 90, 0.22)', selection_fg = 'none',
+    ansi = { '#3a4459', '#d93b3d', '#117a48', '#a8650a', '#0b5fa5', '#a8296f', '#0e7fc4', '#8a90a3' },
+    brights = { '#5f6678', '#e5534b', '#14995a', '#c27c0e', '#2f7fc1', '#c03b86', '#2496d6', '#6b7285' },
+    split = '#d9dce6', scrollbar_thumb = '#c3c7d4', compose_cursor = '#c27c0e',
+  },
+  ['Neutral Dark'] = {
+    foreground = '#e5e5ea', background = '#1c1c1e',
+    cursor_bg = '#e5e5ea', cursor_fg = '#1c1c1e', cursor_border = '#e5e5ea',
+    selection_bg = 'rgba(10, 132, 255, 0.35)', selection_fg = 'none',
+    ansi = { '#3a3a3c', '#ff6961', '#5fd068', '#ffcc4d', '#5aa9ff', '#d68cff', '#5ac8e0', '#e5e5ea' },
+    brights = { '#6c6c70', '#ff8a80', '#7ee787', '#ffd866', '#7cbcff', '#e2a8ff', '#7fdcf0', '#ffffff' },
+    split = '#2c2c30', scrollbar_thumb = '#48484a', compose_cursor = '#ffcc4d',
+  },
+  ['Neutral Light'] = {
+    foreground = '#1d1d1f', background = '#ffffff',
+    cursor_bg = '#1d1d1f', cursor_fg = '#ffffff', cursor_border = '#1d1d1f',
+    selection_bg = 'rgba(0, 122, 255, 0.22)', selection_fg = 'none',
+    ansi = { '#1d1d1f', '#d70015', '#248a3d', '#a05a00', '#0063e0', '#8944ab', '#00788a', '#8e8e93' },
+    brights = { '#6e6e73', '#ff3b30', '#34c759', '#c27c00', '#007aff', '#af52de', '#0fa3b1', '#aeaeb2' },
+    split = '#dedee3', scrollbar_thumb = '#c7c7cc', compose_cursor = '#c27c00',
+  },
+  ['GitHub Light'] = {
+    foreground = '#1f2328', background = '#ffffff',
+    cursor_bg = '#0969da', cursor_fg = '#ffffff', cursor_border = '#0969da',
+    selection_bg = 'rgba(9, 105, 218, 0.2)', selection_fg = 'none',
+    ansi = { '#24292f', '#cf222e', '#116329', '#4d2d00', '#0969da', '#8250df', '#1b7c83', '#6e7781' },
+    brights = { '#57606a', '#a40e26', '#1a7f37', '#633c01', '#218bff', '#a475f9', '#3192aa', '#8c959f' },
+    split = '#d0d7de', scrollbar_thumb = '#d0d7de', compose_cursor = '#bf8700',
+  },
+}
+
+-- 系統現在是不是深色。改了 ~/.wezterm.lua 由後臺執行緒重新載入時，自編譯版給的是介面執行緒上次看到的。
+-- 注意：配置載入時不能調 wezterm.gui.screens()，macOS 上它要讀配置，正在載入配置時會卡死（261204 實測）
+local function system_is_dark()
+  local gui = wezterm.gui
+  if gui and gui.get_appearance then
+    local ok, appearance = pcall(gui.get_appearance)
+    if ok and type(appearance) == 'string' then
+      return appearance:find('Dark') ~= nil
+    end
+  end
+  return true
+end
+
+local THEME = THEMES[1]
+for _, t in ipairs(THEMES) do
+  if t.id == PREFS.theme then
+    THEME = t
+  end
+end
+local IS_DARK = PREFS.mode == 'dark' or (PREFS.mode == 'system' and system_is_dark())
+local VARIANT = IS_DARK and THEME.dark or THEME.light
+local UI = VARIANT.ui
+config.color_scheme = VARIANT.scheme
+
+-- 261213：固定用內建的 Maple Mono NF CN v7.9，不讓系統裡同名的舊版替代。
+local BUNDLED_MAPLE = 'Maple Mono NF CN (WezTerm bundled)'
+-- 官網試字臺選出的正文特性；標籤欄另外設定，繼續關閉連字。
+local MAPLE_FEATURES = {
+  'calt=1', 'cv01=1', 'cv02=1', 'cv05=1', 'cv06=1', 'cv08=1',
+  'cv66=1', 'cv96=1', 'cv97=1', 'ss09=1', 'ss10=1', 'ss11=1',
+  'zero=0', 'cv03=0', 'cv04=0', 'cv07=0', 'cv09=0', 'cv10=0', 'cv11=0',
+  'cv31=0', 'cv32=0', 'cv33=0', 'cv34=0', 'cv35=0', 'cv36=0', 'cv37=0',
+  'cv38=0', 'cv39=0', 'cv40=0', 'cv41=0', 'cv42=0', 'cv43=0', 'cv44=0',
+  'cv61=0', 'cv62=0', 'cv63=0', 'cv64=0', 'cv65=0', 'cv98=0', 'cv99=0',
+  'ss01=0', 'ss02=0', 'ss03=0', 'ss04=0', 'ss05=0', 'ss06=0', 'ss07=0', 'ss08=0',
+}
+config.font = wezterm.font_with_fallback {
+  { family = BUNDLED_MAPLE, harfbuzz_features = MAPLE_FEATURES },
+  { family = 'JetBrains Mono', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } },
+  'Symbols Nerd Font Mono',
+  IS_MAC and 'PingFang TC' or 'Microsoft JhengHei UI',
+  IS_MAC and 'PingFang SC' or 'Microsoft YaHei UI',
+}
+-- 字號見第 0 節末尾：配置檔案那一行寫的，沒有就是 13；命令面板（Ctrl+Shift+P）、
+-- 字元選擇（Ctrl+Shift+U）原來是 14、18，也統一成 13（261214）
+config.font_size = file_font_size() or DEFAULT_FONT_SIZE
+config.command_palette_font_size = DEFAULT_FONT_SIZE
+config.char_select_font_size = DEFAULT_FONT_SIZE
+config.default_cursor_style = 'BlinkingBar'
+
+-- 標籤欄和視窗按鈕合在一起，沒有單獨的標題欄：Windows 的最小化/最大化/關閉在右上角，
+-- macOS 的紅綠燈在左上角，都畫在標籤欄裡
+config.window_decorations = 'INTEGRATED_BUTTONS|RESIZE'
+
+-- 半透明：Windows 11 用雲母（Mica），macOS 加毛玻璃，否則後面的視窗直接透出來很亂。
+-- Windows 10 沒有云母效果，用不透明的
+local WIN_BUILD = IS_WIN and builtin_fn('windows_build')() or nil
+local CAN_BLUR = IS_MAC or (IS_WIN and (WIN_BUILD or 0) >= 22000)
+if PREFS.opacity and CAN_BLUR then
+  config.window_background_opacity = IS_DARK and 0.90 or 0.94
+  if IS_WIN then
+    config.win32_system_backdrop = 'Mica'
+  else
+    config.macos_window_background_blur = 40
+  end
+else
+  config.window_background_opacity = 1.0
+end
+
+config.window_close_confirmation = 'NeverPrompt'
+config.skip_close_confirmation_for_processes_named = {
+  'bash', 'bash.exe', 'sh', 'sh.exe', 'zsh', 'zsh.exe', 'fish', 'tmux', 'nu',
+  'cmd.exe', 'pwsh.exe', 'powershell.exe', 'wsl.exe', 'wslhost.exe',
+  'claude', 'claude.exe', 'node', 'node.exe',
+}
+
+-- 下面幾項是自編譯版加的配置，官方版不認識，用 pcall 跳過
+-- 雙擊標籤上的 × 直接關，單擊照舊問一下
+pcall(function() config.tab_close_button_double_click_closes = true end)
+pcall(function() config.tab_close_button_second_click_ms = 1000 end)
+-- 標籤至少 20 個字寬，標籤多了再一起變窄
+pcall(function() config.tab_min_width = 20 end)
+-- 標籤前面的圖示占固定寬度，轉圈、換圖示時標籤不跟著變寬變窄
+pcall(function() config.tab_icon_width = 1.75 end)
+-- 側邊欄的強調色跟主題
+pcall(function() config.file_sidebar_accent_color = UI.accent end)
+
+-- 不在前臺的窗格暗一點，正在用的那個更顯眼；淺色主題暗得少一點
+config.inactive_pane_hsb = IS_DARK and { saturation = 0.75, brightness = 0.65 }
+  or { saturation = 0.85, brightness = 0.93 }
+
+-- Fancy 標籤欄必須開著：視窗按鈕、+、側邊欄開關都畫在它上面
+config.use_fancy_tab_bar = true
+config.enable_scroll_bar = false
+
+-- =================================================
+-- 5. 啟動器（Alt+M / Option+M）：本機裝了的 shell，加上 WSL、SSH 這些自動列出的
+-- =================================================
+config.launch_menu = {}
+if IS_WIN then
+  if GIT_BASH then
+    table.insert(config.launch_menu, { label = 'Git Bash', args = { GIT_BASH, '-l', '-i' } })
+  end
+  if PWSH then
+    table.insert(config.launch_menu, { label = 'PowerShell 7', args = { PWSH, '-NoLogo' } })
+  end
+  table.insert(config.launch_menu, { label = 'Windows PowerShell', args = { 'powershell.exe', '-NoLogo' } })
+  table.insert(config.launch_menu, { label = '命令提示符', args = { 'cmd.exe' } })
+end
+
+-- =================================================
+-- 5.5 命令面板 (Snippets + AI)：類似 Termius 的常用命令欄，統一入口 Alt + S
+-- =================================================
+-- Alt + S 彈出輸入框：
+--   直接 Enter        → 按分組瀏覽（含“全部命令”“AI 分析常用命令”）
+--   關鍵詞 + Enter    → 搜本地命令庫；有命中先列出（第一項可轉問 AI），沒命中自動問 AI
+--   ? 或 ？ 開頭      → 跳過本地搜尋，直接問 AI
+-- 命令庫：側邊欄資料目錄的 snippets.json（側邊欄“命令”欄增刪改的就是它；還沒改過時用程式帶的入門命令）
+--         + ~/.wezterm-ai/snippets_ai.lua（AI 分析生成，AI· 開頭）
+-- AI 後端：snip_ai.py（OpenAI 相容介面，預設 OpenAI），要 Python 3；~/.wezterm-ai/snip_ai.py 存在就用它，否則用程式內建的。
+--          提問時附帶當前窗格環境：本機/遠端、系統與 shell、當前目錄、螢幕最近幾十行（已脫敏）、收藏的命令
+-- ✎ = 只填到命令列，自己按 Enter；▶ = 選中後直接執行（run = true）；⚠ = AI 判斷為危險操作
+-- AI 給出的命令一律只填入，不自動執行；只顯示和當前窗格環境匹配的分組（命令庫裡的 env 欄位）
+local SNIPPETS_FILE = wezterm.home_dir .. '/.wezterm_snippets.lua'
+-- 命令庫和主機存在側邊欄自己的資料目錄裡（snippets.json、hosts.json、keys/），預設 ~/.wezterm-sidebar；
+-- 側邊欄“命令”“主機”兩欄增刪改都寫這裡，Alt+S 也讀這裡的 snippets.json。測試時用 WEZTERM_SIDEBAR_DATA 換目錄
+local SIDEBAR_DATA = (os.getenv('WEZTERM_SIDEBAR_DATA') or (wezterm.home_dir .. '/.wezterm-sidebar')):gsub('\\', '/')
+pcall(function() config.file_sidebar_data_dir = SIDEBAR_DATA end)
+-- Windows 自帶的 ssh 要求私鑰檔案只有本人能讀，放在別的盤上常常不滿足；裝了 Git 就用 Git 帶的 ssh，它不查
+if GIT_ROOT then
+  pcall(function() config.file_sidebar_ssh_program = (GIT_ROOT:gsub('\\', '/')) .. '/usr/bin/ssh.exe' end)
+end
+
+-- snippets.json 轉成命令面板用的分組表；沒有這個檔案返回 nil，出錯返回 nil 和原因
+local function load_snippets_json()
+  local f = io.open(SIDEBAR_DATA .. '/snippets.json', 'r')
+  if not f and not file_exists(SNIPPETS_FILE) then
+    -- 還沒在側邊欄改過命令：用程式帶的入門命令（側邊欄“命令”欄這時顯示的也是它們）
+    local ok, path = pcall(wezterm.builtin_file or error, 'snippets.json')
+    f = ok and path and io.open(path, 'r') or nil
+  end
+  if not f then
+    return nil
+  end
+  local text = f:read('*a')
+  f:close()
+  local ok, data = pcall(wezterm.json_parse, text)
+  if not (ok and type(data) == 'table') then
+    return nil, 'snippets.json 格式不對：' .. tostring(data)
+  end
+  local groups, by_name = {}, {}
+  for _, g in ipairs(data.groups or {}) do
+    local env = g.env and #g.env > 0 and g.env or nil
+    by_name[g.name] = { group = g.name, env = env, items = {} }
+    table.insert(groups, by_name[g.name])
+  end
+  for _, it in ipairs(data.snippets or {}) do
+    local g = by_name[it.group]
+    if not g then
+      g = { group = it.group, items = {} }
+      by_name[it.group] = g
+      table.insert(groups, g)
+    end
+    table.insert(g.items, { name = it.name, cmd = it.cmd, run = it.run or nil })
+  end
+  local out = {}
+  for _, g in ipairs(groups) do
+    if #g.items > 0 then
+      table.insert(out, g)
+    end
+  end
+  return out
+end
+local AI_DIR = wezterm.home_dir .. '/.wezterm-ai'
+local AI_SNIPPETS_FILE = AI_DIR .. '/snippets_ai.lua'
+
+-- AI 後端 snip_ai.py：自己在 ~/.wezterm-ai 放了一份就用那份，否則用程式帶的（第一次用時寫到資料目錄）
+local function ai_script()
+  local own = AI_DIR .. '/snip_ai.py'
+  if file_exists(own) then
+    return own
+  end
+  local ok, path = pcall(wezterm.builtin_file or error, 'snip_ai.py')
+  return ok and path or nil
+end
+
+-- 執行 snip_ai.py 的命令列，後面接子命令和引數；用不了時返回 nil 和給使用者看的說明
+local function ai_command(...)
+  local py, script = python(), ai_script()
+  if not py then
+    return nil, wezterm.python_missing_hint or '沒有找到 Python 3，AI 功能要用它'
+  end
+  if not script then
+    return nil, '找不到 AI 指令碼 snip_ai.py'
+  end
+  make_dir(AI_DIR)
+  local cmd = { py, '-I', '-X', 'utf8', script }
+  for _, a in ipairs { ... } do
+    table.insert(cmd, a)
+  end
+  return cmd
+end
+
+-- AI 說還沒設好（沒有 API Key、模型或介面地址）：開啟側邊欄的設定，那裡能填
+local function is_missing_key(text)
+  text = tostring(text or '')
+  return text:find('還沒有', 1, true) ~= nil
+    and (text:find('API Key', 1, true) ~= nil or text:find('開啟設定', 1, true) ~= nil)
+end
+
+local function show_ai_setup(window, text)
+  window:toast_notification('WezTerm AI', text, nil, 10000)
+  pcall(function() window:show_sidebar('settings', false) end)
+end
+
+-- 手寫命令庫在前，AI 分析生成的分組追加在後；AI 檔案不存在或出錯時忽略
+local function load_snippets(window)
+  local ok, data = true, nil
+  local json, err = load_snippets_json()
+  if json then
+    data = json
+  elseif err then
+    ok, data = false, err
+  else
+    ok, data = pcall(dofile, SNIPPETS_FILE)
+  end
+  if not (ok and type(data) == 'table') then
+    window:toast_notification('WezTerm', '命令庫載入失敗：' .. tostring(data), nil, 6000)
+    return nil
+  end
+  local ok_ai, ai = pcall(dofile, AI_SNIPPETS_FILE)
+  if ok_ai and type(ai) == 'table' then
+    for _, g in ipairs(ai) do
+      table.insert(data, g)
+    end
+  end
+  return data
+end
+
+-- 記錄每次從面板發出的命令，供 AI 分析常用命令（一行一條 JSON）
+local function log_usage(env, item, source, query)
+  local f = io.open(AI_DIR .. '/usage.jsonl', 'a')
+    or (make_dir(AI_DIR) and io.open(AI_DIR .. '/usage.jsonl', 'a'))
+  if f then
+    f:write(wezterm.json_encode {
+      t = os.time(), env = env, src = source, name = item.name, cmd = item.cmd, query = query,
+    } .. '\n')
+    f:close()
+  end
+end
+
+-- 按顯示寬度補空格（中文佔 2 列），讓名稱和命令對齊
+local function pad(s, width)
+  local w = wezterm.column_width(s)
+  if w >= width then
+    return s .. ' '
+  end
+  return s .. string.rep(' ', width - w)
+end
+
+-- label 只用純文字：InputSelector 模糊搜尋直接匹配 label 原文，帶顏色轉義碼會誤命中
+local function snippet_label(item, group)
+  local first_line = item.cmd:match('^[^\n]*')
+  if first_line ~= item.cmd then
+    first_line = first_line .. ' …'
+  end
+  local mark = item.run and '▶ ' or '✎ '
+  local prefix = group and pad('[' .. group .. ']', 16) or ''
+  return prefix .. mark .. pad(item.name, 26) .. first_line
+end
+
+-- 判斷當前窗格的環境，用來過濾命令庫裡帶 env 的分組
+--   linux:   SSH Domain（mux 遠端窗格拿不到程序名）或本地 ssh.exe 連出去的會話
+--   gitbash: 本地 bash/sh
+--   pwsh:    本地 PowerShell
+--   macos:   macOS 本機的 zsh/bash（12-02 起；Windows 上的本機 shell 才是 gitbash）
+--   其他本地程式（Claude Code、vim 等 TUI）：WezTerm 預設 shell 就是本機 bash，
+--   所以按 gitbash 過濾分組；但第二個返回值為 false，不清空當前行，免得干擾 TUI
+local ENV_LABELS = { linux = 'Linux 遠端', gitbash = '本機 bash', pwsh = 'PowerShell', macos = '本機 macOS' }
+local LOCAL_ENV = IS_MAC and 'macos' or 'gitbash'
+local PROC_ENV = {
+  ssh = 'linux',
+  bash = LOCAL_ENV, sh = LOCAL_ENV, zsh = LOCAL_ENV,
+  pwsh = 'pwsh', powershell = 'pwsh',
+}
+
+-- 前臺是 TUI 程式時，AI 要回答“在這個程式裡怎麼做”，而不是 shell 命令。
+--   shell_prefix：程式裡執行 shell 命令的字首（Claude Code / Codex / pi 都是 !）
+--   snippets = false：命令庫裡的 shell 命令在這個程式裡沒法用（vim、REPL、資料庫客戶端…），只走 AI
+--   names 匹配程序名/可執行檔名開頭（Claude Code 自動更新後程序名會變成 claude.exe.old.xxx），
+--   argv 匹配命令列片段（node 寫的工具程序名都是 node），title 只用於遠端窗格等拿不到程序的情況
+local TUI_APPS = {
+  { id = 'claude', label = 'Claude Code', shell_prefix = '!', names = { 'claude' },
+    argv = { '@anthropic-ai/claude-code', '@anthropic-ai\\claude-code' }, title = 'claude code' },
+  { id = 'codex', label = 'Codex CLI', shell_prefix = '!', names = { 'codex' },
+    argv = { '@openai/codex', '@openai\\codex' } },
+  { id = 'pi', label = 'pi', shell_prefix = '!', argv = { 'pi-coding-agent' }, title = 'π - ' },
+  { id = 'gemini', label = 'Gemini CLI', shell_prefix = '!', argv = { '@google/gemini-cli', '@google\\gemini-cli' } },
+  { id = 'opencode', label = 'opencode', shell_prefix = '!', names = { 'opencode' }, argv = { 'opencode' } },
+  { id = 'vim', label = 'Vim/Neovim', snippets = false, names = { 'vim', 'nvim', 'gvim', 'vi' } },
+  { id = 'python', label = 'Python REPL', snippets = false, names = { 'python', 'python3', 'ipython', 'py' }, repl = true },
+  { id = 'node', label = 'Node.js REPL', snippets = false, names = { 'node' }, repl = true },
+  { id = 'sql', label = '資料庫客戶端', snippets = false,
+    names = { 'mysql', 'mariadb', 'psql', 'sqlite3', 'duckdb', 'redis-cli', 'mongosh' } },
+  { id = 'pager', label = 'less/man', snippets = false, names = { 'less', 'more', 'man' } },
+  { id = 'monitor', label = '系統監視器', snippets = false, names = { 'htop', 'btop', 'top', 'btm', 'ntop' } },
+  { id = 'lazygit', label = 'lazygit', snippets = false, names = { 'lazygit', 'gitui', 'tig' } },
+  { id = 'filemgr', label = '檔案管理器', snippets = false, names = { 'yazi', 'ranger', 'lf', 'nnn', 'mc' } },
+  { id = 'tmux', label = 'tmux', names = { 'tmux', 'zellij' } },
+}
+local SHELL_PROCS = { bash = true, sh = true, zsh = true, fish = true, nu = true,
+                      pwsh = true, powershell = true, cmd = true }
+local STOP_PROCS = { ['wezterm-gui'] = true, wezterm = true, ['wezterm-mux-server'] = true,
+                     openconsole = true, conhost = true, explorer = true }
+
+local function proc_base(path)
+  local base = ((path or ''):match('([^\\/]+)$') or ''):lower():gsub('%.exe.*$', '')
+  return base
+end
+
+local function match_tui(info)
+  local names = { proc_base(info.name), proc_base(info.executable), proc_base((info.argv or {})[1]) }
+  local argv = table.concat(info.argv or {}, ' '):lower()
+  for _, app in ipairs(TUI_APPS) do
+    for _, a in ipairs(app.argv or {}) do
+      if argv:find(a:lower(), 1, true) then
+        return app
+      end
+    end
+    for _, n in ipairs(app.names or {}) do
+      for _, have in ipairs(names) do
+        -- REPL 只在不帶指令碼引數時算（python foo.py 是在跑指令碼，不是互動）
+        if have == n and not (app.repl and #(info.argv or {}) > 1 and not argv:find(' %-i')) then
+          return app
+        end
+      end
+    end
+  end
+end
+
+local function match_tui_title(title)
+  title = (title or ''):lower()
+  for _, app in ipairs(TUI_APPS) do
+    if app.title and title:find(app.title, 1, true) then
+      return app
+    end
+  end
+end
+
+-- Windows 沒有前臺程序組，WezTerm 把“最近啟動的程序”當前臺（mux/src/localpane.rs find_youngest），
+-- 所以 Claude Code 跑命令時前臺會是它的子程序 bash.exe。這裡從前臺程序沿 ppid 往上走到 WezTerm，
+-- 得到“shell → 程式 → 子程序”整條鏈，再從上往下找第一個不是 shell 的程式。
+local function process_chain(pane)
+  local ok, fg = pcall(function() return pane:get_foreground_process_info() end)
+  if not ok or not fg then
+    return {}
+  end
+  local chain, pid = { fg }, fg.ppid
+  for _ = 1, 20 do
+    local info = pid and pid > 0 and wezterm.procinfo.get_info_for_pid(pid)
+    if not info or STOP_PROCS[proc_base(info.name)] then
+      break
+    end
+    table.insert(chain, 1, info)
+    pid = info.ppid
+  end
+  return chain
+end
+
+-- 每個窗格最近一次識別到的 TUI，給 collect_context / send_snippet 用
+local pane_tui = {}
+
+-- 返回 env, is_shell（前臺是否確認為 shell，決定能否安全清空當前行）, tui（TUI_APPS 裡的一項或通用描述）
+local function pane_env(pane)
+  local id = pane:pane_id()
+  if pane:get_domain_name() ~= 'local' then
+    local tui = match_tui_title(pane:get_title())
+    pane_tui[id] = tui
+    return 'linux', tui == nil, tui
+  end
+  local env, tui = LOCAL_ENV, nil
+  for _, info in ipairs(process_chain(pane)) do
+    local base = proc_base(info.name)
+    if SHELL_PROCS[base] then
+      env = PROC_ENV[base] or env
+    elseif base == 'ssh' then
+      -- 本地 ssh 連出去：遠端那頭跑的 TUI 只能從標題看
+      tui = match_tui_title(pane:get_title())
+      pane_tui[id] = tui
+      return 'linux', tui == nil, tui
+    else
+      tui = match_tui(info) or { id = 'other', label = base, argv = info.argv }
+      break
+    end
+  end
+  if not tui then
+    -- 拿不到程序資訊時退回舊辦法：只看前臺程序名
+    local base = proc_base(pane:get_foreground_process_name())
+    if base ~= '' and not PROC_ENV[base] then
+      tui = match_tui_title(pane:get_title()) or { id = 'other', label = base }
+    end
+  end
+  pane_tui[id] = tui
+  return env, tui == nil, tui
+end
+
+local function env_title(env, tui)
+  if tui then
+    return '  [' .. tui.label .. ' · ' .. ENV_LABELS[env] .. ']'
+  end
+  return '  [' .. ENV_LABELS[env] .. ']'
+end
+
+-- 分組沒寫 env 表示所有環境通用
+local function group_matches(g, env)
+  if not g.env then
+    return true
+  end
+  for _, e in ipairs(g.env) do
+    if e == env then
+      return true
+    end
+  end
+  return false
+end
+
+-- 填入命令前先清空當前輸入行，避免連續選兩條命令被拼在一起
+--   bash/zsh（含遠端）：Ctrl+E 到行尾，再 Ctrl+U 刪到行首
+--   PowerShell：PSReadLine 的 Esc = 撤銷整行輸入
+local CLEAR_LINE = { linux = '\x05\x15', gitbash = '\x05\x15', pwsh = '\x1b', macos = '\x05\x15' }
+
+-- 用 paste 方式傳送：多行命令不會被逐行提前執行；run = true 時再補一個回車
+-- 前臺是 TUI 時：
+--   - 以 # 開頭的是 AI 給的快捷鍵說明（只能按鍵完成的操作），不傳送，彈通知提示
+--   - 命令庫裡的 shell 命令自動加上程式的 shell 字首（如 Claude Code 的 !）
+--   - ! 開頭的先“敲”一個 !（Claude Code 靠按鍵切到 bash 模式，貼上進去的 ! 不會切換），其餘再貼上
+--   - 一律不自動回車，由使用者確認
+local function send_snippet(pane, item, env, is_shell, window)
+  local tui = pane_tui[pane:pane_id()]
+  local cmd = item.cmd
+  if tui then
+    if cmd:match('^#') then
+      if window then
+        window:toast_notification(tui.label, (cmd:gsub('^#%s*', '')), nil, 8000)
+      end
+      return
+    end
+    if item.src ~= 'ai' and tui.shell_prefix and not cmd:match('^[/!]') then
+      cmd = tui.shell_prefix .. cmd
+    end
+    if cmd:sub(1, 1) == '!' then
+      pane:send_text('!')
+      cmd = cmd:sub(2):gsub('^%s+', '')
+    end
+    pane:send_paste(cmd)
+    return
+  end
+  if is_shell and CLEAR_LINE[env] then
+    pane:send_text(CLEAR_LINE[env])
+  end
+  pane:send_paste(cmd)
+  if item.run then
+    pane:send_text('\r')
+  end
+end
+
+local function pane_cwd(pane)
+  local ok, url = pcall(function() return pane:get_current_working_dir() end)
+  if not ok or not url then
+    return ''
+  end
+  if type(url) == 'userdata' then
+    return url.file_path or tostring(url)
+  end
+  return tostring(url)
+end
+
+-- 本地搜尋：空格分隔的每個關鍵詞都要命中（分組名/名稱/命令，不區分大小寫），名稱命中排前面
+local function search_snippets(groups, env, query)
+  local terms = {}
+  for t in query:lower():gmatch('%S+') do
+    table.insert(terms, t)
+  end
+  local hits = {}
+  for _, g in ipairs(groups) do
+    if group_matches(g, env) then
+      for _, item in ipairs(g.items or {}) do
+        local name, cmd = item.name:lower(), item.cmd:lower()
+        local group = g.group:lower()
+        local score = 0
+        for _, t in ipairs(terms) do
+          if name:find(t, 1, true) then
+            score = score + 3
+          elseif cmd:find(t, 1, true) then
+            score = score + 2
+          elseif group:find(t, 1, true) then
+            score = score + 1
+          else
+            score = nil
+            break
+          end
+        end
+        if score then
+          table.insert(hits, { score = score, group = g.group, item = item })
+        end
+      end
+    end
+  end
+  table.sort(hits, function(a, b) return a.score > b.score end)
+  return hits
+end
+
+-- 發給 AI 的環境資訊（Python 端再補充本機系統、工具、目錄內容並脫敏）
+local function collect_context(pane, env, groups)
+  local domain = pane:get_domain_name()
+  local ctx = {
+    env = env,
+    domain = domain,
+    title = pane:get_title(),
+    cwd = pane_cwd(pane),
+    process = pane:get_foreground_process_name(),
+    user_vars = pane:get_user_vars(),
+  }
+  -- 前臺 TUI：id/名稱 + 程序鏈（shell → 程式 → 子程序）+ 程式命令列（Python 端脫敏）
+  local tui = pane_tui[pane:pane_id()]
+  if tui then
+    ctx.tui = { id = tui.id, label = tui.label, shell_prefix = tui.shell_prefix,
+                argv = tui.argv and table.concat(tui.argv, ' '):sub(1, 300) or nil }
+    if domain == 'local' then
+      local names = {}
+      for _, info in ipairs(process_chain(pane)) do
+        table.insert(names, proc_base(info.name))
+      end
+      ctx.tui.chain = table.concat(names, ' → ')
+    end
+  end
+  local ok, text = pcall(function() return pane:get_logical_lines_as_text(60) end)
+  ctx.screen = ok and text or ''
+  local ok_d, domains = pcall(function() return config.ssh_domains end)
+  for _, d in ipairs(ok_d and domains or {}) do
+    if d.name == domain then
+      ctx.ssh = { user = d.username }
+    end
+  end
+  local list = {}
+  for _, g in ipairs(groups or {}) do
+    if group_matches(g, env) then
+      for _, item in ipairs(g.items or {}) do
+        table.insert(list, { group = g.group, name = item.name, cmd = item.cmd })
+      end
+    end
+  end
+  ctx.snippets = list
+  return ctx
+end
+
+local open_command_panel, show_snippet_groups
+
+local function show_ai_results(window, pane, env, is_shell, query, commands)
+  local choices, lookup = {}, {}
+  for i, c in ipairs(commands) do
+    local id = tostring(i)
+    lookup[id] = { name = c.desc, cmd = c.cmd, src = 'ai' }
+    table.insert(choices, {
+      id = id,
+      label = (c.danger and '⚠ ' or '✎ ') .. c.cmd .. '    # ' .. c.desc,
+    })
+  end
+  table.insert(choices, { id = 'retry', label = '↻ 修改問題重新問' })
+
+  window:perform_action(act.InputSelector {
+    title = '🤖 ' .. query .. env_title(env, pane_tui[pane:pane_id()]),
+    choices = choices,
+    description = 'Enter/單擊 = 填入命令列（不執行）   Esc = 關閉   ⚠ = 危險操作，執行前務必確認',
+    action = wezterm.action_callback(function(win, p, id)
+      if not id then
+        return
+      end
+      if id == 'retry' then
+        open_command_panel(win, p, '?' .. query)
+      elseif lookup[id] then
+        send_snippet(p, lookup[id], env, is_shell, win)
+        log_usage(env, lookup[id], 'ai', query)
+      end
+    end),
+  }, pane)
+end
+
+local function run_ai(window, pane, env, is_shell, query, groups)
+  window:set_right_status(wezterm.format {
+    { Foreground = { AnsiColor = 'Yellow' } },
+    { Text = '  🤖 AI 思考中…  ' },
+  })
+  local args, why = ai_command('ask', '--env', env)
+  if not args then
+    window:set_right_status('')
+    window:toast_notification('WezTerm AI', why, nil, 10000)
+    return
+  end
+  local ctx_file = AI_DIR .. '/ctx-' .. os.time() .. '-' .. math.random(100000, 999999) .. '.json'
+  local f = io.open(ctx_file, 'w')
+  if f then
+    f:write(wezterm.json_encode(collect_context(pane, env, groups)))
+    f:close()
+    table.insert(args, '--ctx')
+    table.insert(args, ctx_file)
+  end
+  table.insert(args, '--')   -- 問題以 - 開頭時不被當成引數
+  table.insert(args, query)
+  local ok, out, err = wezterm.run_child_process(args)
+  window:set_right_status('')
+
+  local parsed_ok, res = pcall(wezterm.json_parse, out or '')
+  if not (ok and parsed_ok and type(res) == 'table') then
+    window:toast_notification('WezTerm AI', '呼叫失敗：' .. tostring(err ~= '' and err or out), nil, 8000)
+    return
+  end
+  if not res.ok and is_missing_key(res.error) then
+    show_ai_setup(window, res.error)
+    return
+  end
+  if not res.ok or not res.commands or #res.commands == 0 then
+    window:toast_notification('WezTerm AI', 'AI 沒有給出命令：' .. tostring(res.error or '空結果'), nil, 8000)
+    return
+  end
+  show_ai_results(window, pane, env, is_shell, query, res.commands)
+end
+
+local function show_search_results(window, pane, env, is_shell, query, hits, groups)
+  local choices, lookup = { { id = 'ai', label = '🤖 讓 AI 回答：' .. query } }, {}
+  for i, h in ipairs(hits) do
+    local id = tostring(i)
+    lookup[id] = h.item
+    table.insert(choices, { id = id, label = snippet_label(h.item, h.group) })
+  end
+  table.insert(choices, { id = 'retry', label = '↻ 重新輸入' })
+
+  window:perform_action(act.InputSelector {
+    title = '命令 · 搜尋：' .. query .. env_title(env, pane_tui[pane:pane_id()]),
+    choices = choices,
+    description = 'Enter/單擊 = 選擇   Esc = 關閉   / = 繼續過濾   ✎ 填入命令列  ▶ 直接執行',
+    fuzzy_description = '過濾：',
+    action = wezterm.action_callback(function(win, p, id)
+      if not id then
+        return
+      end
+      if id == 'ai' then
+        run_ai(win, p, env, is_shell, query, groups)
+      elseif id == 'retry' then
+        open_command_panel(win, p, query)
+      elseif lookup[id] then
+        send_snippet(p, lookup[id], env, is_shell, win)
+        log_usage(env, lookup[id], 'snippet')
+      end
+    end),
+  }, pane)
+end
+
+-- group_index 為 nil 時列出全部分組的命令（模糊搜尋模式）
+local function show_snippets(window, pane, groups, group_index)
+  local env, is_shell = pane_env(pane)
+  local choices, lookup = {}, {}
+  if group_index then
+    table.insert(choices, { id = 'back', label = '← 返回分組' })
+  end
+  for i, g in ipairs(groups) do
+    if group_index == i or (not group_index and group_matches(g, env)) then
+      for j, item in ipairs(g.items or {}) do
+        local id = i .. ':' .. j
+        lookup[id] = item
+        table.insert(choices, {
+          id = id,
+          label = snippet_label(item, not group_index and g.group or nil),
+        })
+      end
+    end
+  end
+
+  window:perform_action(act.InputSelector {
+    title = (group_index and ('命令 · ' .. groups[group_index].group) or '命令 · 全部') .. env_title(env, pane_tui[pane:pane_id()]),
+    choices = choices,
+    fuzzy = not group_index,
+    description = 'Enter/單擊 = 選擇   Esc = 關閉   / = 搜尋   ✎ 填入命令列  ▶ 直接執行',
+    fuzzy_description = '搜尋命令：',
+    action = wezterm.action_callback(function(win, p, id)
+      if not id then
+        return
+      end
+      if id == 'back' then
+        show_snippet_groups(win, p, groups)
+      elseif lookup[id] then
+        send_snippet(p, lookup[id], env, is_shell, win)
+        log_usage(env, lookup[id], 'snippet')
+      end
+    end),
+  }, pane)
+end
+
+-- AI 分析常用命令：在新標籤頁裡跑（要 20~60 秒，傳送前會讓你確認），結果寫入 ~/.wezterm-ai/snippets_ai.lua
+local function analyze_with_ai(window, pane)
+  local args, why = ai_command('analyze', '--pause')
+  if not args then
+    window:toast_notification('WezTerm AI', why, nil, 10000)
+    return
+  end
+  window:perform_action(act.SpawnCommandInNewTab {
+    domain = { DomainName = 'local' },
+    args = args,
+  }, pane)
+end
+
+show_snippet_groups = function(window, pane, groups)
+  groups = groups or load_snippets(window)
+  if not groups then
+    return
+  end
+  local env = pane_env(pane)
+  local choices = {
+    { id = 'search', label = '🔍 搜尋命令 / 🤖 問 AI' },
+    { id = 'all', label = '📋 全部命令（實時模糊過濾）' },
+    { id = 'ai_analyze', label = '🤖 AI 分析常用命令，更新 AI· 分組' },
+  }
+  for i, g in ipairs(groups) do
+    if group_matches(g, env) then
+      table.insert(choices, {
+        id = tostring(i),
+        label = pad(g.group, 28) .. #(g.items or {}) .. ' 條',
+      })
+    end
+  end
+
+  window:perform_action(act.InputSelector {
+    title = '命令 · 分組' .. env_title(env, pane_tui[pane:pane_id()]),
+    choices = choices,
+    description = 'Enter/單擊 = 開啟   Esc = 關閉   / = 搜尋',
+    fuzzy_description = '搜尋分組：',
+    action = wezterm.action_callback(function(win, p, id)
+      if not id then
+        return
+      end
+      if id == 'search' then
+        open_command_panel(win, p, nil)
+      elseif id == 'all' then
+        show_snippets(win, p, groups, nil)
+      elseif id == 'ai_analyze' then
+        analyze_with_ai(win, p)
+      else
+        show_snippets(win, p, groups, tonumber(id))
+      end
+    end),
+  }, pane)
+end
+
+-- 輸入框的 ↑/↓ 歷史：PromptInputLine 每次開啟都是空歷史（overlay/prompt.rs 裡 BasicHistory::default()），
+-- 所以開啟時臨時啟用 key table cmd_panel_hist，↑/↓ 由 Lua 處理：End + Ctrl+U 清空，再逐字 SendKey 填入歷史問題。
+-- 輸入框是不在 mux 裡的 overlay 窗格，對它調 pane 方法會報錯，藉此區分“輸入框裡”和“普通窗格”。
+local PROMPT_HISTORY_FILE = AI_DIR .. '/prompt_history.json'
+local PROMPT_HISTORY_MAX = 100
+local prompt_hist = { active = false, list = {}, idx = 0 }
+
+local function load_prompt_history()
+  local f = io.open(PROMPT_HISTORY_FILE, 'r')
+  if not f then
+    -- 第一次用：從 usage.jsonl 裡取以前問過 AI 的問題（新的在前）
+    local list, seen = {}, {}
+    local u = io.open(AI_DIR .. '/usage.jsonl', 'r')
+    if u then
+      for l in u:lines() do
+        local ok, rec = pcall(wezterm.json_parse, l)
+        if ok and type(rec) == 'table' and type(rec.query) == 'string' and not seen[rec.query] then
+          seen[rec.query] = true
+          table.insert(list, 1, rec.query)
+        end
+      end
+      u:close()
+    end
+    return list
+  end
+  local text = f:read('*a')
+  f:close()
+  local ok, list = pcall(wezterm.json_parse, text)
+  return (ok and type(list) == 'table') and list or {}
+end
+
+local function save_prompt_history(line)
+  local list = { line }
+  for _, q in ipairs(load_prompt_history()) do
+    if q ~= line and #list < PROMPT_HISTORY_MAX then
+      table.insert(list, q)
+    end
+  end
+  local f = io.open(PROMPT_HISTORY_FILE, 'w') or (make_dir(AI_DIR) and io.open(PROMPT_HISTORY_FILE, 'w'))
+  if f then
+    f:write(wezterm.json_encode(list))
+    f:close()
+  end
+end
+
+local function is_overlay_pane(pane)
+  return not pcall(function()
+    return pane:get_domain_name()
+  end)
+end
+
+local function prompt_history_step(delta, passthrough_key)
+  return wezterm.action_callback(function(win, p)
+    if not prompt_hist.active or not is_overlay_pane(p) then
+      -- 不在我們的輸入框裡（例如 InputSelector，或切到了別的標籤頁）：按鍵原樣交還
+      win:perform_action(act.SendKey { key = passthrough_key }, p)
+      return
+    end
+    local n = #prompt_hist.list
+    local idx = math.max(0, math.min(n, prompt_hist.idx + delta))
+    if idx == prompt_hist.idx then
+      return
+    end
+    prompt_hist.idx = idx
+    local keys = { act.SendKey { key = 'End' }, act.SendKey { key = 'U', mods = 'CTRL' } }
+    if idx > 0 then
+      for _, c in utf8.codes(prompt_hist.list[idx]) do
+        table.insert(keys, act.SendKey { key = utf8.char(c) })
+      end
+    end
+    win:perform_action(act.Multiple(keys), p)
+  end)
+end
+
+config.key_tables = config.key_tables or {}
+config.key_tables.cmd_panel_hist = {
+  { key = 'UpArrow', action = prompt_history_step(1, 'UpArrow') },
+  { key = 'DownArrow', action = prompt_history_step(-1, 'DownArrow') },
+}
+
+-- 統一入口：輸入框 → 瀏覽分組 / 本地搜尋 / 問 AI
+open_command_panel = function(window, pane, initial)
+  local env, is_shell = pane_env(pane)
+  prompt_hist.list = load_prompt_history()
+  prompt_hist.idx = 0
+  prompt_hist.active = true
+  window:perform_action(act.ActivateKeyTable { name = 'cmd_panel_hist', one_shot = false }, pane)
+  window:perform_action(act.PromptInputLine {
+    description = wezterm.format {
+      { Foreground = { AnsiColor = 'Aqua' } },
+      { Text = '🔍 搜尋命令 / 🤖 用自然語言問 AI' .. env_title(env, pane_tui[pane:pane_id()]) },
+      { Foreground = { AnsiColor = 'Grey' } },
+      { Text = '\r\n   關鍵詞 Enter = 搜命令庫（沒找到自動問 AI）   ? 開頭 = 直接問 AI   ↑/↓ = 歷史提問   直接 Enter = 瀏覽分組   Esc = 取消' },
+    },
+    prompt = '> ',
+    initial_value = initial,
+    action = wezterm.action_callback(function(win, p, line)
+      prompt_hist.active = false
+      win:perform_action(act.PopKeyTable, p)
+      if line == nil then
+        return
+      end
+      local groups = load_snippets(win)
+      if not groups then
+        return
+      end
+      line = line:gsub('^%s+', ''):gsub('%s+$', '')
+      if line == '' then
+        show_snippet_groups(win, p, groups)
+        return
+      end
+      save_prompt_history(line)
+      local ai_query = line:match('^%?%s*(.+)$') or line:match('^？%s*(.+)$')
+      if ai_query then
+        run_ai(win, p, env, is_shell, ai_query, groups)
+        return
+      end
+      -- vim、REPL 這類程式裡 shell 命令沒法用，不搜命令庫，直接問 AI
+      local tui = pane_tui[p:pane_id()]
+      local hits = (tui and tui.snippets == false) and {} or search_snippets(groups, env, line)
+      if #hits == 0 then
+        run_ai(win, p, env, is_shell, line, groups)
+      else
+        show_search_results(win, p, env, is_shell, line, hits, groups)
+      end
+    end),
+  }, pane)
+end
+
+local function open_command_panel_action(window, pane)
+  open_command_panel(window, pane, nil)
+end
+
+-- 側邊欄 AI 檢視（261202）：自編譯版右側側邊欄豎條的第二格，一個迷你 AI 對話方塊。
+-- 後端是 snip_ai.py chat（同一個 AI 介面、同一套本機 bash 規則和命令核對）。WezTerm 在兩個時候來問 Lua：
+--   sidebar-ai-context  發訊息時：返回當前窗格環境的 JSON（和 Alt+S 同一套識別：本機/遠端、shell、TUI、
+--                       收藏的命令），螢幕取最近 120 行，讓 AI 看到上一條命令的執行結果
+--   sidebar-ai-fill     點命令卡片的“執行”或“填入終端”時：和 Alt+S 選中 AI 候選一樣填進終端——shell 先清空當前行，
+--                       TUI 裡 ! 開頭的先敲 !，# 開頭的快捷鍵說明只彈通知。這裡只填不回車：第 5 個引數 run 為 true
+--                       （點“執行”，12-02 23:30 起）時，WezTerm 在這個函式返回後自己按 Enter（走終端的按鍵通道，
+--                       不會搶在貼上前面；這裡 send_text('\r') 可能比 send_paste 先到），再等命令跑完把螢幕發給 AI。
+--                       帶 <佔位> 的命令是“填入終端”，run 為 false
+-- 沒有這兩個處理函式時 WezTerm 自己湊一份簡單的環境（目錄、標題、螢幕），填入就直接貼上。
+wezterm.on('sidebar-ai-context', function(window, pane)
+  local env, is_shell = pane_env(pane)
+  local ctx = collect_context(pane, env, load_snippets(window))
+  local ok, text = pcall(function() return pane:get_logical_lines_as_text(120) end)
+  if ok and text then
+    ctx.screen = text
+  end
+  ctx.is_shell = is_shell
+  return wezterm.json_encode(ctx)
+end)
+
+wezterm.on('sidebar-ai-fill', function(window, pane, cmd, desc, run)
+  local env, is_shell = pane_env(pane)
+  local item = { name = desc or '', cmd = cmd, src = 'ai' }
+  send_snippet(pane, item, env, is_shell, window)
+  log_usage(env, item, 'sidebar-ai')
+  return true
+end)
+
+-- Ctrl+Q 用：只關閉當前視窗，其他視窗不受影響
+-- 自編譯版的所有視窗在同一個程序裡，QuitApplication 會不提示就關掉全部視窗，所以不用它。
+-- WezTerm 沒有“關閉視窗”動作，這裡逐個關閉標籤，最後一個關掉後視窗自動消失。
+-- SSH 標籤（multiplexing = 'WezTerm'）直接關閉會殺掉遠端會話，所以和 Ctrl+Shift+W 一樣先斷開（DetachDomain）。
+-- 斷開按伺服器算：同一臺伺服器在其他視窗裡的標籤也會一起斷開，遠端會話都保留。
+local function close_current_window(window, _)
+  local mux_win = window:mux_window()
+  local function tabs()
+    -- 標籤全是 SSH 時，斷開後視窗已經不存在，這時當作沒有標籤
+    local ok, list = pcall(function() return mux_win:tabs() end)
+    return ok and list or {}
+  end
+
+  -- 先記下用到哪些伺服器，再統一斷開：斷開會把這臺伺服器的標籤一起移除，
+  -- 邊遍歷邊斷開會讀到已經不存在的標籤
+  local names = {}
+  for _, tab in ipairs(tabs()) do
+    for _, p in ipairs(tab:panes()) do
+      names[p:get_domain_name()] = true
+    end
+  end
+  names['local'] = nil
+  for name in pairs(names) do
+    local domain = wezterm.mux.get_domain(name)
+    if domain and domain:state() == 'Attached' then
+      -- WSL 這類不能斷開的域會報錯，留給下面當普通標籤關閉
+      pcall(function() domain:detach() end)
+    end
+  end
+
+  -- CloseCurrentTab 關的是視窗當前啟用的標籤，所以每次都重新取
+  for _ = 1, #tabs() do
+    local ok, tab = pcall(function() return mux_win:active_tab() end)
+    if not ok or not tab then break end
+    window:perform_action(act.CloseCurrentTab { confirm = false }, tab:active_pane())
+  end
+end
+
+-- =================================================
+-- 5.6 設定（261203 起在右側側邊欄裡）：豎條最下面的齒輪，或 Ctrl+Shift+,（macOS Cmd+,）
+-- =================================================
+-- 261115–261202 設定是一個單獨的標籤頁，裡面是一層層選單；261203 起整個搬進側邊欄的“設定”欄，
+-- 不再開標籤頁。側邊欄只管畫，內容由這裡的 sidebar-settings 事件給（第 5.7 節末尾）：
+--   外觀   深色/淺色/跟隨系統、主題、半透明（第 0、3 節）：寫進 ~/.wezterm-theme.json；
+--          字號寫進配置檔案 ~/.wezterm.lua 的 config.font_size 那一行（261214）。都重新載入配置，所有視窗一起變
+--   AI     幾家 OpenAI 相容的服務（出廠 OpenAI、OpenRouter，可以改、刪、新增），點一下切換（261215）。
+--          存在配置檔案 ~/.wezterm.lua 的“AI 服務”那一段（第 0 節末尾），不再寫 ~/.wezterm-ai/.env；
+--          以前 .env 裡的設定第一次開啟設定時搬過來。每個框改完點別處、Tab 或 Enter 就儲存；
+--          查到的模型列表可搜尋，最多兩行，滾輪翻。測試連線、查模型由 snip_ai.py 做
+--   會話   重啟（有窗格在忙時列出來，點一下跳過去）、取消重啟、恢復視窗
+--   配置檔案 用的是內建配置還是自己的 ~/.wezterm.lua；可以替你建一份自己的
+--   快捷鍵 一覽
+-- 齒輪只在側邊欄豎條上，標籤欄上不顯示（這份配置只跟帶側邊欄設定的自編譯版一起發）
+local SIDEBAR_HAS_SETTINGS = true
+pcall(function() config.show_settings_button_in_tab_bar = not SIDEBAR_HAS_SETTINGS end)
+
+local session = {}   -- 重啟恢復，第 5.7 節填進去
+
+-- 以前的設定標籤頁記在 wezterm.GLOBAL 裡（settings_tab_<窗格號>）。換版本前開著的設定頁
+-- 重啟時照舊不存，所以這兩個函式留著
+local CLOSING = 'closing'
+
+local function settings_key(pane_id)
+  return 'settings_tab_' .. tostring(pane_id)
+end
+
+local function is_settings_pane(pane)
+  return wezterm.GLOBAL[settings_key(pane:pane_id())] ~= nil
+end
+
+local function settings_busy(window, text)
+  window:set_right_status(text and wezterm.format {
+    { Foreground = { AnsiColor = 'Yellow' } },
+    { Text = '  ⚙ ' .. text .. '  ' },
+  } or '')
+end
+
+-- 調 snip_ai.py 的設定子命令：成功返回結果表，失敗返回 nil 和原因。
+-- busy_text 為 nil 時不動標籤欄右邊（那裡可能正顯示著“等窗格空閒後重啟”）
+local function ai_settings_call(window, busy_text, args)
+  if busy_text then
+    settings_busy(window, busy_text)
+  end
+  local cmd, why = ai_command(table.unpack(args))
+  if not cmd then
+    if busy_text then
+      settings_busy(window, nil)
+    end
+    return nil, why
+  end
+  local _, out, err = wezterm.run_child_process(cmd)
+  if busy_text then
+    settings_busy(window, nil)
+  end
+  local ok, res = pcall(wezterm.json_parse, out or '')
+  if not (ok and type(res) == 'table') then
+    return nil, (err and err ~= '') and err or (out ~= '' and out or '沒有輸出')
+  end
+  if not res.ok then
+    return nil, tostring(res.error)
+  end
+  return res
+end
+
+-- 改 AI 設定（set 子命令）後給人看的結果：只要格式對就已經儲存了，再說一句測得怎麼樣。
+-- 返回 (ok, 文字, 已儲存)，直接交給 done()：儲存了但測試沒過時 ok 是 false，已儲存是 true，框裡照樣清空
+local function ai_save_message(r, e, what)
+  if not r then
+    return false, '沒儲存：' .. tostring(e)
+  end
+  if r.test_error then
+    -- 缺項就直接說缺哪幾項（人已經在設定頁了，不用後臺那句“開啟設定……”）
+    local missing = {}
+    if (r.base_url or '') == '' then table.insert(missing, '介面地址') end
+    if r.has_key == false then table.insert(missing, 'API Key') end
+    if (r.model or '') == '' then table.insert(missing, '模型') end
+    if #missing > 0 then
+      return false, what .. '；還要填上' .. table.concat(missing, '和') .. '才能用', true
+    end
+    return false, what .. '；但現在還用不了：' .. tostring(r.test_error), true
+  end
+  local t = r.test or {}
+  if t.model_ok == false then
+    return false, what .. '；介面和 key 能用，但這家沒有模型 ' .. tostring(t.model) .. '，點“選模型”換一個', true
+  end
+  return true, what .. string.format('，測試連線正常（%.1f 秒）', (t.ms or 0) / 1000)
+end
+
+-- 齒輪和 Ctrl+Shift+, 的入口：側邊欄顯示“設定”，已經顯示著就收起
+local function open_settings(window, pane)
+  local ok, err = pcall(function() window:show_sidebar('settings', true) end)
+  if not ok then
+    window:toast_notification('WezTerm 設定',
+      '這個版本的 WezTerm 還沒有側邊欄設定，重啟換上新版再用（' .. tostring(err) .. '）', nil, 8000)
+  end
+end
+
+-- 標籤欄齒輪（沒有側邊欄的版本才顯示）：左鍵、右鍵都開啟設定；return false 不讓 WezTerm 再做預設動作
+wezterm.on('settings-button-click', function(window, pane, button)
+  if button ~= 'Middle' then
+    open_settings(window, pane)
+  end
+  return false
+end)
+
+-- =================================================
+-- 5.7 重啟恢復（261115）：像 Chrome 更新那樣，重啟後所有視窗照原樣回來
+-- =================================================
+-- 設定裡的“重啟”：先儲存所有視窗、標籤、分屏、目錄、螢幕內容和 Claude Code / pi 會話，
+-- 有窗格在忙就等它空閒，然後程式自己再啟動一份（wezterm.spawn_replacement，新的那份等這個程序退出才開視窗），
+-- 這個程序退出。裝過新版的話，起來的就是新版。
+-- 新程序的 gui-startup 照原樣恢復：Claude Code 窗格執行 claude --resume <會話 ID>，pi 窗格執行
+-- pi --session <會話檔案>，shell 窗格回到原來的目錄，原來螢幕上的內容重新顯示出來（只能看，不能再操作）。
+-- 平時最多每 5 分鐘也存一次（視窗有動靜時才存）：WezTerm 崩潰、電腦重啟後，設定裡的“恢復視窗”能開啟上次的樣子。
+-- 恢復不了的是正在跑的程式本身（編譯、REPL、vim 裡沒儲存的內容），所以重啟前要等空閒。
+--
+-- 檔案都在 ~/.wezterm-session/（測試時用 WEZTERM_SESSION_DIR 換目錄）：
+--   session.json        這個程序最近一次儲存的樣子
+--   last-session.json   上一個程序最後儲存的樣子（這個程序第一次儲存時，把上一個程序留下的 session.json 改名過來）
+--   restore-pending     重啟前寫下，新程序的 gui-startup 看到它就自動恢復，恢復前刪掉
+--   agents/<程序號>-<窗格號>.json   Claude Code hook 和 pi 擴充套件寫的（裝了才有）：窗格里是哪個會話、忙不忙
+local SESSION_DIR = (os.getenv('WEZTERM_SESSION_DIR') or (wezterm.home_dir .. '/.wezterm-session')):gsub('\\', '/')
+local SESSION_FILE = SESSION_DIR .. '/session.json'
+local LAST_SESSION_FILE = SESSION_DIR .. '/last-session.json'
+local RESTORE_PENDING = SESSION_DIR .. '/restore-pending'
+local AGENTS_DIR = SESSION_DIR .. '/agents'
+local SAVE_EVERY = 300        -- 自動儲存的間隔（秒）
+local SCREEN_LINES = 1000     -- 每個 shell 窗格最多存多少行螢幕內容
+local GUI_PID = wezterm.procinfo.pid()
+-- 測試時換成假的 claude、pi（DevWezTerm\test\restart.py）
+local AGENT_CMD = {
+  claude = os.getenv('WEZTERM_SESSION_CLAUDE') or 'claude',
+  pi = os.getenv('WEZTERM_SESSION_PI') or 'pi',
+}
+
+local function read_text(path)
+  local f = io.open(path, 'rb')
+  if not f then
+    return nil
+  end
+  local s = f:read('a')
+  f:close()
+  return s
+end
+
+local function read_json(path)
+  local s = read_text(path)
+  if not s or s == '' then
+    return nil
+  end
+  local ok, v = pcall(wezterm.json_parse, s)
+  return ok and type(v) == 'table' and v or nil
+end
+
+-- 先寫臨時檔案再換上去：寫到一半崩潰，留下的也是完整的舊檔案
+local function write_text(path, text)
+  local tmp = path .. '.tmp'
+  local f, err = io.open(tmp, 'wb')
+  if not f then
+    return false, err
+  end
+  f:write(text)
+  f:close()
+  os.remove(path)
+  return os.rename(tmp, path)
+end
+
+local ensure_dir = make_dir
+
+local function ensure_session_dir()
+  if not wezterm.GLOBAL.session_dir_ok then
+    wezterm.GLOBAL.session_dir_ok = ensure_dir(SESSION_DIR)
+  end
+  return wezterm.GLOBAL.session_dir_ok
+end
+
+local function title_icon(title)
+  return (title or ''):match('^([\xC2-\xF4][\x80-\xBF]*) ')
+end
+
+local function agent_record(pane_id)
+  return read_json(AGENTS_DIR .. '/' .. GUI_PID .. '-' .. pane_id .. '.json')
+end
+
+-- 當前目錄來自 ~/.bashrc 的 OSC 7，形如 /D:/xxx，去掉開頭的斜槓
+local function local_cwd(pane)
+  local ok, url = pcall(function() return pane:get_current_working_dir() end)
+  if ok and url and url.file_path and url.file_path ~= '' then
+    return (url.file_path:gsub('^/(%a:)', '%1'))
+  end
+end
+
+-- Git Bash 裡在跑的程式。WezTerm 看不到 MSYS 程式（sleep、ssh、vim、less 這類 Git 自帶的）：
+--   1. 它找前臺程序時跳過沒有控制檯的子程序（mux/src/localpane.rs find_youngest）；
+--   2. 從 shell 往下找也找不到：bash 先 fork 出一個 bash.exe，它 exec 成 sleep.exe 後自己就退出了，
+--      Windows 記的 sleep.exe 的父程序已經不存在，父子關係只在 MSYS 自己的程序表裡。
+-- 所以問 Git 自帶的 ps（一次約 50 毫秒）：WINPID 一列對上窗格里 shell 的程序號，再順著 PPID 往下找。
+-- 同一秒內只問一次，所有窗格共用
+local MSYS_PS = GIT_ROOT and ((GIT_ROOT:gsub('\\', '/')) .. '/usr/bin/ps.exe') or nil
+local msys_cache = { at = -1 }
+
+local function msys_procs()
+  if not MSYS_PS then
+    return nil
+  end
+  local now = os.time()
+  if msys_cache.at == now then
+    return msys_cache.procs
+  end
+  local procs
+  local ok, success, out = pcall(wezterm.run_child_process, { MSYS_PS })
+  if ok and success and out then
+    procs = { by_winpid = {}, kids = {} }
+    for line in out:gmatch('[^\r\n]+') do
+      -- 例：    11691   11690   11691       4336  ?   197609 19:51:05 /usr/bin/sleep（開頭可能多一個狀態字母）
+      local pid, ppid, winpid, rest = line:match('^%s*%a?%s+(%d+)%s+(%d+)%s+%d+%s+(%d+)%s+%S+%s+%d+%s+(.*)$')
+      if pid then
+        local p = { pid = tonumber(pid), name = proc_base(rest:match('(/.*)$') or rest) }
+        procs.by_winpid[tonumber(winpid)] = p
+        local list = procs.kids[tonumber(ppid)] or {}
+        table.insert(list, p)
+        procs.kids[tonumber(ppid)] = list
+      end
+    end
+  end
+  msys_cache.at, msys_cache.procs = now, procs
+  return procs
+end
+
+-- 窗格程序鏈裡的 shell 底下，第一個不是 shell 的 MSYS 程式名；沒有返回 nil
+local function msys_program(chain)
+  -- 只有 Git Bash 需要：macOS、Linux 上前臺程序本來就準
+  local procs = IS_WIN and msys_procs()
+  if not procs then
+    return nil
+  end
+  local function walk(pid, depth)
+    for _, k in ipairs(procs.kids[pid] or {}) do
+      if not SHELL_PROCS[k.name] then
+        return k.name
+      end
+      local found = depth < 8 and walk(k.pid, depth + 1)
+      if found then
+        return found
+      end
+    end
+  end
+  for _, info in ipairs(chain) do
+    local p = procs.by_winpid[info.pid]
+    local found = p and walk(p.pid, 0)
+    if found then
+      return found
+    end
+  end
+end
+
+-- 窗格里在跑什麼、忙不忙：
+--   kind = claude / pi / shell / other（別的程式）/ remote（SSH 域，遠端會話一直在伺服器上）
+--   busy = true 在幹活，false 空閒，nil 看不出來（裝擴充套件之前就開著的 pi）
+-- Claude Code 先看標題開頭的圖示：✳ 是空閒，◐、⠂ 這類轉圈的是在幹活；
+-- 標題裡沒有圖示時，看 hook 記的（發訊息時記“忙”，回答完的 Stop 記“空閒”）
+local function pane_state(pane)
+  if pane:get_domain_name() ~= 'local' then
+    return { kind = 'remote', busy = false }
+  end
+  local chain = process_chain(pane)
+  local program
+  for _, info in ipairs(chain) do
+    local name = proc_base(info.name)
+    if not SHELL_PROCS[name] then
+      program = name
+      break
+    end
+  end
+  local title = pane:get_title()
+  local rec = agent_record(pane:pane_id())
+  -- 程式自己報的狀態（OSC 7501，見第 9 節 format-tab-title 前面）最準，有就先用它；
+  -- 等你批准、回答也算忙：這時重啟，它手上這一輪就丟了
+  local reported = pane:get_user_vars().program_status or ''
+  local reported_busy = reported == 'working' or reported == 'blocked'
+  if program == 'claude' then
+    local s = { kind = 'claude', program = program }
+    local icon = title_icon(title)
+    if reported ~= '' then
+      s.busy = reported_busy
+    elseif icon == '✳' then
+      s.busy = false
+    elseif icon then
+      s.busy = true
+    elseif rec and rec.tool == 'claude' then
+      s.busy = rec.busy
+    end
+    if rec and rec.tool == 'claude' then
+      s.session, s.cwd, s.transcript = rec.session_id, rec.cwd, rec.transcript
+    end
+    return s
+  end
+  if not program and #chain > 0 then
+    program = msys_program(chain)
+  end
+  if program and ((rec and rec.tool == 'pi') or title:match('^π ')) then
+    local s = { kind = 'pi', program = program }
+    if rec and rec.tool == 'pi' then
+      s.busy, s.session, s.cwd = rec.busy, rec.session_file, rec.cwd
+    end
+    if reported ~= '' then
+      s.busy = reported_busy
+    end
+    return s
+  end
+  if not program then
+    return { kind = 'shell', busy = false }
+  end
+  return { kind = 'other', program = program, busy = true }
+end
+
+-- 螢幕內容（帶顏色），去掉末尾沒用到的空行
+local function screen_text(pane)
+  local ok, text = pcall(function() return pane:get_lines_as_escapes(SCREEN_LINES) end)
+  if not ok or type(text) ~= 'string' then
+    return nil
+  end
+  local lines = wezterm.split_by_newlines(text)
+  while #lines > 0 and lines[#lines]:gsub('\27%[[%d;]*m', ''):match('^%s*$') do
+    table.remove(lines)
+  end
+  return #lines > 0 and table.concat(lines, '\n') or nil
+end
+
+-- Claude Code 要回到啟動它的那個目錄才 --resume 得到：會話按啟動目錄存在
+-- ~/.claude/projects/<目錄名裡不是字母數字的字元都換成 -> 下。hook 記的 cwd 會跟著
+-- Claude Code 的 Bash 工具 cd 走（實測 6 個會話裡 1 個已經不是啟動目錄），
+-- 所以拿窗格的目錄、hook 記的目錄去對 transcript 所在的資料夾名，對上的才是
+local function claude_dir(pane, st)
+  local want = (st.transcript or ''):match('([^\\/]+)[\\/][^\\/]+$')
+  local here = local_cwd(pane)
+  local function name(path)
+    return (path:gsub('[\1-\127\194-\244][\128-\191]*', function(c)   -- 一個 UTF-8 字元
+      return c:match('^%w$') and c or '-'
+    end)):lower()
+  end
+  for _, c in ipairs { here, st.cwd } do
+    if want and c and name(c) == want:lower() then
+      return c
+    end
+  end
+  return here or st.cwd
+end
+
+local function capture(reason)
+  local snap = {
+    version = 1, reason = reason, saved_at = os.date('%Y-%m-%d %H:%M:%S'),
+    pid = GUI_PID, wezterm = wezterm.version, windows = {}, domains = {},
+  }
+  local domains = {}
+  for _, mw in ipairs(wezterm.mux.all_windows()) do
+    local w = { workspace = mw:get_workspace(), tabs = {} }
+    local gw = mw:gui_window()
+    if gw then
+      local ok, d = pcall(function() return gw:get_dimensions() end)
+      if ok and d then
+        w.pixel_width, w.pixel_height = d.pixel_width, d.pixel_height
+        w.maximized, w.full_screen = d.is_maximized, d.is_full_screen
+      end
+      -- get_position 是自編譯版第 13 個提交加的，舊版沒有：恢復時視窗開在滑鼠所在的地方
+      local okp, pos = pcall(function() return gw:get_position() end)
+      if okp and pos then
+        w.x, w.y = pos.x, pos.y
+      end
+    end
+    local back_to   -- 啟用的是設定頁時，恢復後啟用開啟設定頁之前的那個標籤
+    local saved_tabs = {}
+    for _, ti in ipairs(mw:tabs_with_info()) do
+      -- 剛關掉的標籤可能還在列表裡，再問它會報“tab id not found”，當它沒有窗格
+      local okp, infos = pcall(function() return ti.tab:panes_with_info() end)
+      local okt, title = pcall(function() return ti.tab:get_title() end)
+      local t = { title = okt and title or '', active = ti.is_active, panes = {} }
+      local has_local = false
+      for _, info in ipairs(okp and infos or {}) do
+        local p = info.pane
+        -- 設定頁不存（第 5.6 節）：恢復出來只是一個空的 cmd。只有設定頁的標籤因此也不存
+        if is_settings_pane(p) then
+          if ti.is_active then
+            back_to = wezterm.GLOBAL[settings_key(p:pane_id())]
+          end
+        else
+          local st = pane_state(p)
+          local e = {
+            left = info.left, top = info.top, width = info.width, height = info.height,
+            active = info.is_active, zoomed = info.is_zoomed, kind = st.kind,
+            program = st.program, title = p:get_title(),
+            cwd = st.kind == 'claude' and claude_dir(p, st) or st.cwd or local_cwd(p),
+          }
+          if st.kind == 'remote' then
+            e.domain = p:get_domain_name()
+            domains[e.domain] = true
+          else
+            has_local = true
+            if st.kind == 'claude' or st.kind == 'pi' then
+              e.session = st.session
+            else
+              e.screen = screen_text(p)
+            end
+          end
+          table.insert(t.panes, e)
+        end
+      end
+      -- 全是 SSH 的標籤不存：重新連上伺服器時，伺服器那邊的標籤自己會回來
+      if has_local then
+        table.insert(w.tabs, t)
+        saved_tabs[ti.tab:tab_id()] = t
+      end
+    end
+    if back_to and saved_tabs[back_to] then
+      saved_tabs[back_to].active = true
+    end
+    if #w.tabs > 0 then
+      table.insert(snap.windows, w)
+    end
+  end
+  for name in pairs(domains) do
+    table.insert(snap.domains, name)
+  end
+  return snap
+end
+
+-- 刪掉已經不在的 WezTerm 程序留下的會話記錄：重啟後窗格號從頭編，舊記錄沒用了
+local function clean_agents()
+  local ok, files = pcall(wezterm.read_dir, AGENTS_DIR)
+  if not ok then
+    return
+  end
+  for _, path in ipairs(files) do
+    local pid = tonumber(path:match('[/\\](%d+)%-%d+%.json$'))
+    if pid and pid ~= GUI_PID then
+      local info = wezterm.procinfo.get_info_for_pid(pid)
+      if not (info and proc_base(info.name) == 'wezterm-gui') then
+        os.remove(path)
+      end
+    end
+  end
+end
+
+local function save_session(reason)
+  if not ensure_session_dir() then
+    return false, '建不了 ' .. SESSION_DIR
+  end
+  local g = wezterm.GLOBAL
+  if not g.session_rotated then
+    -- 這個程序第一次儲存：上一個程序留下的 session.json 改名成 last-session.json，崩潰、關機前的樣子還能恢復
+    local old = read_json(SESSION_FILE)
+    if old and old.pid ~= GUI_PID then
+      os.remove(LAST_SESSION_FILE)
+      os.rename(SESSION_FILE, LAST_SESSION_FILE)
+    end
+    clean_agents()
+    g.session_rotated = true
+  end
+  g.session_saved_at = os.time()
+  local snap = capture(reason)
+  local ok, err = write_text(SESSION_FILE, wezterm.json_encode(snap))
+  return ok, err, snap
+end
+
+-- 上一個程序留下的樣子：還沒改名的 session.json，或者 last-session.json
+local function previous_session()
+  local s = read_json(SESSION_FILE)
+  if s and s.pid ~= GUI_PID then
+    return s
+  end
+  return read_json(LAST_SESSION_FILE)
+end
+
+local function count_tabs(snap)
+  local n = 0
+  for _, w in ipairs(snap.windows or {}) do
+    n = n + #(w.tabs or {})
+  end
+  return n
+end
+
+-- 按儲存時的位置把一個標籤裡的窗格重新分出來：
+-- 找一條從頭切到底的豎線（或橫線）把窗格分成兩組，先把右邊（下邊）那組分出來，兩組再各自往下分。
+-- 窗格之間的分隔線佔 1 格。分的大小按比例給，視窗之後改了大小也對得上
+local function first_of(list)
+  local best = list[1]
+  for _, p in ipairs(list) do
+    if p.top < best.top or (p.top == best.top and p.left < best.left) then
+      best = p
+    end
+  end
+  return best
+end
+
+local function span(p, horizontal)
+  if horizontal then
+    return p.top, p.top + p.height
+  end
+  return p.left, p.left + p.width
+end
+
+local function split_groups(list, horizontal)
+  for _, cut in ipairs(list) do
+    local _, at = span(cut, horizontal)
+    local a, b, fine = {}, {}, true
+    for _, p in ipairs(list) do
+      local s, e = span(p, horizontal)
+      if e <= at then
+        table.insert(a, p)
+      elseif s >= at + 1 then
+        table.insert(b, p)
+      else
+        fine = false
+        break
+      end
+    end
+    if fine and #a > 0 and #b > 0 then
+      return a, b
+    end
+  end
+end
+
+local function extent(list, horizontal)
+  local lo, hi = math.huge, 0
+  for _, p in ipairs(list) do
+    local s, e = span(p, horizontal)
+    lo, hi = math.min(lo, s), math.max(hi, e)
+  end
+  return hi - lo
+end
+
+-- 原來螢幕上的內容這樣放回去：建窗格時讓它先 cat 出儲存的螢幕，再 exec 成平時的 shell。
+-- 不用 pane:inject_output 事後寫進去，那樣不經過 ConPTY：
+--   1. 晚了一步的話，bash 的提示符已經先出來了，舊內容寫在了提示符後面（實測 6 次裡 2 次）；
+--   2. ConPTY 不知道螢幕上多了這些行，它按自己記的行號移動游標時會錯位。
+-- 螢幕內容先寫進 screens/ 下的檔案，cat 完就刪
+local SCREENS_DIR = SESSION_DIR .. '/screens'
+local RESTORE_BASH, RESTORE_EXEC = (function()
+  local prog = config.default_prog
+  if type(prog) ~= 'table' or proc_base(prog[1]) ~= 'bash' then
+    return nil
+  end
+  local rest = {}
+  for i = 2, #prog do
+    table.insert(rest, "'" .. prog[i]:gsub("'", "'\\''") .. "'")
+  end
+  return prog[1], 'exec bash ' .. table.concat(rest, ' ')
+end)()
+local screen_seq = 0
+-- 窗格先別列印：等整個恢復做完（分屏、改視窗大小）再刪掉這些 .wait 檔案放行。
+-- 先列印再改窗格大小的話，ConPTY 和 WezTerm 各自重新折行，行數對不上，
+-- 游標錯開一行，說明行被新提示符蓋掉（實測 6 次裡 1 次）
+local screen_waits = {}
+-- 要最大化的視窗，等整個恢復做完、視窗畫過之後再最大化（261129）。恢復的時候介面執行緒一直在忙，
+-- 新視窗一幀都還沒畫；這時就最大化的話，這個視窗從此一直是空白（OpenGL，灰黑一片，截圖是白的），
+-- 還原再最大化也救不回來。實測：恢復最大化的視窗必現（右邊豎屏、主屏都一樣），不最大化的大視窗沒事
+local pending_maximize = {}
+local MAXIMIZE_AFTER = 0.5   -- 恢復做完以後多少秒再最大化
+
+-- 建這個窗格時要執行的命令；nil 就是平時的 shell（Claude Code、pi 窗格之後再打命令）
+local function spawn_args(p, snap)
+  if p.kind == 'claude' or p.kind == 'pi' or not RESTORE_BASH or not ensure_dir(SCREENS_DIR) then
+    return nil
+  end
+  local when = (snap.saved_at or ''):sub(6, 16)
+  local note
+  if p.kind == 'remote' then
+    note = '這裡原來是 SSH 窗格（' .. tostring(p.domain) .. '），連上伺服器後它在自己的標籤裡'
+  elseif p.kind == 'other' then
+    note = '以上是 ' .. when .. ' 儲存的內容，當時在執行 ' .. tostring(p.program)
+  else
+    note = '以上是 ' .. when .. ' 儲存的內容'
+  end
+  -- 開頭先 \27[0m：儲存的最後一行可能沒有收尾的顏色復位，說明行會沾上提示符的顏色
+  local text = (p.screen and (p.screen:gsub('\r?\n', '\r\n') .. '\r\n') or '')
+    .. '\27[0m\27[2m── ' .. note .. ' ──\27[0m\r\n'
+  screen_seq = screen_seq + 1
+  local file = SCREENS_DIR .. '/' .. GUI_PID .. '-' .. screen_seq .. '.txt'
+  if not write_text(file, text) then
+    return nil
+  end
+  if write_text(file .. '.wait', '') then
+    table.insert(screen_waits, file .. '.wait')
+  end
+  return { RESTORE_BASH, '-c',
+    -- 最多等 5 秒
+    'i=0; while [ -e "$1.wait" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; '
+      .. 'cat "$1"; rm -f "$1" "$1.wait"; ' .. RESTORE_EXEC,
+    'wezterm-restore', file }
+end
+
+local function layout(obj, list, snap)
+  if #list == 1 then
+    list[1].obj = obj
+    return
+  end
+  for _, horizontal in ipairs { false, true } do
+    local a, b = split_groups(list, horizontal)
+    if a then
+      -- 分出來的新窗格最後落在 b 的左上角那個（first_of）上，按它來建
+      local ok, new = pcall(function()
+        return obj:split {
+          direction = horizontal and 'Bottom' or 'Right',
+          size = extent(b, horizontal) / extent(list, horizontal),
+          cwd = first_of(b).cwd,
+          args = spawn_args(first_of(b), snap),
+        }
+      end)
+      if ok then
+        layout(obj, a, snap)
+        layout(new, b, snap)
+        return
+      end
+      break
+    end
+  end
+  -- 分不出來（不該出現）：只恢復左上角那個
+  first_of(list).obj = obj
+end
+
+-- 窗格分好以後，Claude Code / pi 窗格打進接著原會話的命令。
+-- 命令前面空一格：視窗剛改過大小時，Git Bash 偶爾吞掉下一個輸入的字元
+-- （實測 8 次裡 1 次 echo 變成 cho），吞掉的是空格就沒事；空格開頭的命令也不進 bash 歷史
+local function resume_agent(p)
+  local obj = p.obj
+  if not obj then
+    return
+  end
+  if p.kind == 'claude' then
+    obj:send_text(' ' .. AGENT_CMD.claude .. (p.session and (' --resume ' .. p.session) or ' --continue') .. '\r')
+  elseif p.kind == 'pi' then
+    obj:send_text(' ' .. AGENT_CMD.pi .. (p.session and (" --session '" .. p.session .. "'") or ' --continue') .. '\r')
+  end
+end
+
+local function restore_window(w, snap)
+  local first = first_of(w.tabs[1].panes)
+  -- 一開始就按原來的行列數建視窗，再分屏：先分屏再改視窗大小的話，
+  -- 縮掉的寬度全扣在右邊（下邊）那個窗格上，比例就不對了
+  local spawn = {
+    cwd = first.cwd, workspace = w.workspace, args = spawn_args(first, snap),
+    width = extent(w.tabs[1].panes, false), height = extent(w.tabs[1].panes, true),
+  }
+  if w.x and w.y then
+    spawn.position = { x = w.x, y = w.y, origin = 'ScreenCoordinateSystem' }
+  end
+  local tab, pane, mw = wezterm.mux.spawn_window(spawn)
+  local tabs = { { tab = tab, pane = pane, saved = w.tabs[1] } }
+  for i = 2, #w.tabs do
+    local f = first_of(w.tabs[i].panes)
+    local t, p = mw:spawn_tab { cwd = f.cwd, args = spawn_args(f, snap) }
+    table.insert(tabs, { tab = t, pane = p, saved = w.tabs[i] })
+  end
+  local gw = mw:gui_window()
+  -- 儲存時最小化的視窗沒有位置（get_position 給 nil），大小也不可信，都按預設開啟
+  if gw and w.x and (w.pixel_width or 0) > 0 and (w.pixel_height or 0) > 0 then
+    gw:set_inner_size(w.pixel_width, w.pixel_height)
+  end
+  if gw and w.maximized then
+    table.insert(pending_maximize, gw)   -- 見 pending_maximize：不能馬上最大化
+  end
+  for _, t in ipairs(tabs) do
+    layout(t.pane, t.saved.panes, snap)
+    if t.saved.title and t.saved.title ~= '' then
+      t.tab:set_title(t.saved.title)
+    end
+    for _, p in ipairs(t.saved.panes) do
+      resume_agent(p)
+    end
+    for _, p in ipairs(t.saved.panes) do
+      if p.active and p.obj then
+        p.obj:activate()
+        if p.zoomed then
+          t.tab:set_zoomed(true)
+        end
+      end
+    end
+  end
+  for _, t in ipairs(tabs) do
+    if t.saved.active then
+      t.tab:activate()
+    end
+  end
+  return #tabs
+end
+
+local function restore_session(snap)
+  -- 別的程序留下的螢幕檔案（窗格沒起來，沒輪到 cat 完刪掉）
+  local ok_dir, files = pcall(wezterm.read_dir, SCREENS_DIR)
+  for _, f in ipairs(ok_dir and files or {}) do
+    if not f:gsub('\\', '/'):find('/' .. GUI_PID .. '%-%d+%.txt') then
+      os.remove(f)
+    end
+  end
+  local tabs = 0
+  for _, w in ipairs((snap and snap.windows) or {}) do
+    local ok, n = pcall(restore_window, w, snap)
+    if ok then
+      tabs = tabs + n
+    else
+      wezterm.log_error('恢復視窗失敗：' .. tostring(n))
+    end
+  end
+  for _, name in ipairs((snap and snap.domains) or {}) do
+    local d = wezterm.mux.get_domain(name)
+    if d then
+      pcall(function() d:attach() end)
+    end
+  end
+  -- 改視窗大小（set_inner_size）是非同步的，稍等一下再讓窗格列印原來的螢幕
+  local waits = screen_waits
+  screen_waits = {}
+  wezterm.time.call_after(0.5, function()
+    for _, f in ipairs(waits) do
+      os.remove(f)
+    end
+  end)
+  local maximize = pending_maximize
+  pending_maximize = {}
+  if #maximize > 0 then
+    wezterm.time.call_after(MAXIMIZE_AFTER, function()
+      for _, gw in ipairs(maximize) do
+        pcall(function() gw:maximize() end)
+      end
+    end)
+  end
+  wezterm.GLOBAL.session_saved_at = os.time()
+  -- 恢復過的這份不再出現在“恢復視窗”裡：重啟後它就是上一個程序的 session.json，再選一次會多開一套
+  if tabs > 0 then
+    wezterm.GLOBAL.restored_saved_at = snap.saved_at
+  end
+  return tabs
+end
+
+-- 裝在 WezTerm 目錄裡的版本，和正在執行的比，就知道裝沒裝新版（裝新版只換檔案，不動執行中的）
+local GUI_EXE = wezterm.executable_dir .. (IS_WIN and '\\wezterm-gui.exe' or '/wezterm-gui')
+
+local function installed_version()
+  local g = wezterm.GLOBAL
+  if g.installed_version_at and os.time() - g.installed_version_at < 30 then
+    return g.installed_version
+  end
+  local ok, success, out = pcall(wezterm.run_child_process, { GUI_EXE, '--version' })
+  g.installed_version = ok and success and out and out:match('(%d+%-%d+%-%x+)') or nil
+  g.installed_version_at = os.time()
+  return g.installed_version
+end
+
+-- 等空閒時的提示，寫在每個視窗標籤欄的右邊
+local function show_wait_status(text)
+  for _, gw in ipairs(wezterm.gui.gui_windows()) do
+    gw:set_right_status(text and wezterm.format {
+      { Foreground = { AnsiColor = 'Yellow' } },
+      { Text = '  ⟳ ' .. text .. '  ' },
+    } or '')
+  end
+end
+
+local function stop_waiting()
+  local g = wezterm.GLOBAL
+  if g.restart_wait_since then
+    g.restart_wait_since, g.restart_wait_token = nil, nil
+    show_wait_status(nil)
+  end
+end
+
+local function restart_now(window)
+  stop_waiting()
+  local ok, err = save_session('restart')
+  if not ok then
+    window:toast_notification('WezTerm 重啟', '沒重啟：儲存不了視窗（' .. tostring(err) .. '）', nil, 8000)
+    return
+  end
+  write_text(RESTORE_PENDING, tostring(os.time()))
+  -- 新的一份由程式自己啟動，命令列和這個程序一樣（--config-file、--class 這些都帶上）
+  local spawn = wezterm.spawn_replacement
+  local okh, e = false, '這個版本的 WezTerm 不能自己重啟'
+  if type(spawn) == 'function' then
+    okh, e = pcall(spawn)
+  end
+  if not okh then
+    os.remove(RESTORE_PENDING)
+    window:toast_notification('WezTerm 重啟', '沒重啟：' .. tostring(e), nil, 8000)
+    return
+  end
+  -- 用這時啟用的窗格：點“重啟”的那一刻的窗格可能已經關了，perform_action 給它會報“pane id 無效”
+  window:perform_action(act.QuitApplication, window:active_pane())
+end
+
+local function busy_panes()
+  local list = {}
+  for _, mw in ipairs(wezterm.mux.all_windows()) do
+    for _, tab in ipairs(mw:tabs()) do
+      -- 剛關掉的標籤（比如設定頁）可能還在列表裡，再問它會報“tab id not found”，跳過
+      local ok, panes = pcall(function() return tab:panes() end)
+      for _, p in ipairs(ok and panes or {}) do
+        local st = not is_settings_pane(p) and pane_state(p)   -- 設定頁不算在忙
+        if st and st.busy ~= false then
+          table.insert(list, { pane = p, state = st })
+        end
+      end
+    end
+  end
+  return list
+end
+
+-- 等空閒：每 3 秒查一次，都空了就重啟。不能掛在 update-status 上：它只在視窗有動靜
+-- （有輸出、切換焦點、標題變了）之後才再觸發，視窗都安靜時一直不來（實測 10 秒只來了 2 次）
+local function wait_loop(token)
+  local g = wezterm.GLOBAL
+  if not g.restart_wait_since or g.restart_wait_token ~= token then
+    return   -- 取消了，或者又開始了一輪新的等待
+  end
+  local busy = busy_panes()
+  if #busy == 0 then
+    local gw = wezterm.gui.gui_windows()[1]
+    stop_waiting()
+    if gw then
+      restart_now(gw)
+    end
+    return
+  end
+  show_wait_status('等 ' .. #busy .. ' 個窗格空閒後重啟')
+  wezterm.time.call_after(3, function() wait_loop(token) end)
+end
+
+local function start_waiting()
+  local g = wezterm.GLOBAL
+  local token = os.time() .. '-' .. math.random(1, 1000000000)
+  g.restart_wait_since, g.restart_wait_token = os.time(), token
+  wait_loop(token)
+end
+
+local function busy_label(b)
+  local st = b.state
+  local what
+  if st.kind == 'claude' then
+    what = st.busy == nil and 'Claude Code 看不出忙不忙' or 'Claude Code 在幹活'
+  elseif st.kind == 'pi' then
+    what = st.busy == nil and 'pi 看不出忙不忙（裝擴充套件之前開的）' or 'pi 在幹活'
+  else
+    what = '在執行 ' .. tostring(st.program)
+  end
+  return what .. '：' .. wezterm.truncate_right(b.pane:get_title(), 40)
+end
+
+local function jump_to(pane_id)
+  local ok, p = pcall(wezterm.mux.get_pane, pane_id)   -- 窗格已經關了會報錯，不是返回 nil
+  if not (ok and p) then
+    return
+  end
+  local tab = p:tab()
+  if tab then
+    tab:activate()
+  end
+  p:activate()
+  local mw = p:window()
+  local gw = mw and mw:gui_window()
+  if gw then
+    gw:focus()
+  end
+end
+
+session.waiting = function()
+  return wezterm.GLOBAL.restart_wait_since ~= nil
+end
+
+session.cancel_wait = function()
+  stop_waiting()
+end
+
+-- 選單裡“重啟”那一行的說明
+session.restart_note = function()
+  local v = installed_version()
+  if v and v ~= wezterm.version then
+    return '換上新裝的 ' .. v .. '：先儲存所有視窗，空閒時重啟，照原樣開啟'
+  end
+  return '儲存所有視窗，重啟 WezTerm 後照原樣開啟（現在是 ' .. wezterm.version .. '，沒有新裝的版本）'
+end
+
+session.previous = function()
+  local s = previous_session()
+  if s and count_tabs(s) > 0 and s.saved_at ~= wezterm.GLOBAL.restored_saved_at then
+    return s, string.format('開啟 %s 儲存的 %d 個視窗、%d 個標籤（WezTerm 崩潰、關機前的樣子）',
+      (s.saved_at or ''):sub(6, 16), #s.windows, count_tabs(s))
+  end
+end
+
+-- 在忙的窗格：{ pane_id, label }，給側邊欄設定列出來
+session.busy = function()
+  local list = {}
+  for _, b in ipairs(busy_panes()) do
+    table.insert(list, { pane_id = b.pane:pane_id(), label = busy_label(b) })
+  end
+  return list
+end
+
+session.start_waiting = function()
+  start_waiting()
+end
+
+session.restart_now = function(window)
+  restart_now(window)
+end
+
+session.jump_to = function(pane_id)
+  if pane_id then
+    jump_to(pane_id)
+  end
+end
+
+session.restore_previous = function(window)
+  local n = restore_session(previous_session())
+  if n == 0 then
+    window:toast_notification('WezTerm 恢復視窗', '沒有能恢復的視窗', nil, 6000)
+  end
+end
+
+-- 重啟後新程序的 gui-startup 呼叫：有 restore-pending 就照儲存的樣子恢復，恢復了返回 true
+session.restore_pending = function()
+  local stamp = tonumber(read_text(RESTORE_PENDING) or '')
+  if not stamp then
+    return false
+  end
+  os.remove(RESTORE_PENDING)
+  -- 太久以前留下的（比如重啟助手當時沒啟動成功）不算
+  if os.time() - stamp > 600 then
+    return false
+  end
+  return restore_session(read_json(SESSION_FILE)) > 0
+end
+
+-- 側邊欄“設定”欄的內容和操作（第 5.6 節）。側邊欄發來 {"op": "...", "value": "..."}，
+-- op：state 只讀；theme 換主題；AI 的（ai_use 切換、ai_add/ai_delete/ai_reset 增刪補回、ai_name/ai_base_url/ai_key/ai_model
+-- 改現在那家的一項、models 查模型列表、test 測試連線）見 ai_settings_op；restart（wait/now）重啟；
+-- base_url / model / key 改介面地址、模型、API Key；ai_reset 恢復預設；test 測試連線；restart（wait/now）重啟；
+-- restart_cancel 取消等待；restore 恢復上次的視窗；jump 跳到在忙的窗格；
+-- font_size 改字號（寫進配置檔案，見第 0 節末尾）；make_config 建配置檔案；open_config 開啟它
+
+-- ---- AI 服務的設定（261215）：幾家服務存在配置檔案的“AI 服務”那一段（第 0 節末尾），點一下切換；
+-- 每個框改完點別處、Tab 或 Enter 就儲存（側邊欄離開輸入框時自動發過來），不用一項項按 Enter。
+-- 查到的模型列表按服務名記在 wezterm.GLOBAL 裡，在設定頁裡列成可搜尋、最多兩行、滾輪翻的選項。
+-- 列表平時收起，點“選模型”才展開（GLOBAL.ai_models_open 記著展開的是哪家），點了模型、換了一家就收起。
+-- snip_ai.py 已經排好：能對話的、版本新的、檔次高的在上面；語音、影象、嵌入這類不列出來（others），
+-- 但使用者自己填了它們也不算填錯
+
+local function ai_models_key(name)
+  return 'ai_models_' .. tostring(name)
+end
+
+local function ai_others_key(name)
+  return 'ai_models_other_' .. tostring(name)
+end
+
+-- 記下 / 清掉 / 改名一家的模型列表（r 是 snip_ai.py models 或 test 的結果；nil 就是清掉）
+local function set_ai_models(name, r)
+  wezterm.GLOBAL[ai_models_key(name)] = r and r.models or nil
+  wezterm.GLOBAL[ai_others_key(name)] = r and r.others or nil
+  if not r and wezterm.GLOBAL.ai_models_open == name then
+    wezterm.GLOBAL.ai_models_open = nil
+  end
+end
+
+local function rename_ai_models(old, new)
+  set_ai_models(new, { models = wezterm.GLOBAL[ai_models_key(old)], others = wezterm.GLOBAL[ai_others_key(old)] })
+  set_ai_models(old, nil)
+end
+
+-- 這家的模型列表裡有沒有它；還沒查過列表就當有
+local function ai_model_known(name, model)
+  local models = wezterm.GLOBAL[ai_models_key(name)]
+  if not models or #models == 0 then
+    return true
+  end
+  for _, key in ipairs { ai_models_key(name), ai_others_key(name) } do
+    for _, m in ipairs(wezterm.GLOBAL[key] or {}) do
+      if m == model then
+        return true
+      end
+    end
+  end
+  return false
+end
+
+local function key_tail(key)
+  return #key > 12 and (key:sub(1, 3) .. '…' .. key:sub(-4)) or '太短，可能填錯了'
+end
+
+local function norm_base_url(url)
+  url = tostring(url or ''):gsub('^%s+', ''):gsub('%s+$', ''):gsub('/+$', '')
+  for _, tail in ipairs { '/chat/completions', '/completions' } do
+    if url:sub(-#tail) == tail then
+      url = url:sub(1, -#tail - 1):gsub('/+$', '')
+    end
+  end
+  return url
+end
+
+-- 設定檔裡還沒有「AI 服務」那一段時（第一次開啟設定）：寫進出廠的 OpenAI、OpenRouter 兩家；
+-- 以前在 ~/.wezterm-ai/.env 裡設過的（261204–261214 的版本），併進對應的那一家，或者另加一家。
+-- 回傳 (目前使用的那家, 各家, 出錯原因, 剛寫進去時給人看的話)
+local function ensure_ai_services(window)
+  local active, services = read_ai_services()
+  if services then
+    return active, services
+  end
+  services = {}
+  for _, p in ipairs(AI_PRESETS) do
+    table.insert(services, copy_service(p))
+  end
+  active = 'OpenAI'
+  local note = '已把 AI 服務寫進 ' .. CONFIG_FILE .. '（OpenAI、OpenRouter 兩家，填上 API Key 就能用）'
+  local old = python() and ai_settings_call(window, nil, { 'legacy' }) or nil
+  if old and ((old.api_key or '') ~= '' or (old.base_url or '') ~= '' or (old.model or '') ~= '') then
+    -- 以前的預設介面是 OpenAI：沒寫位址的就是它
+    local url = norm_base_url((old.base_url or '') ~= '' and old.base_url or 'https://api.openai.com/v1')
+    local target
+    for _, s in ipairs(services) do
+      if norm_base_url(s.base_url) == url then
+        target = s
+      end
+    end
+    if not target then
+      target = { name = url:match('^https?://([^/]+)') or url, base_url = url, model = '', api_key = '' }
+      table.insert(services, target)
+    end
+    if (old.model or '') ~= '' then target.model = old.model end
+    if (old.api_key or '') ~= '' then target.api_key = old.api_key end
+    active = target.name
+    note = '已把以前的 AI 設定（' .. tostring(old.env_file or '.env') .. '）搬進 ' .. CONFIG_FILE
+      .. ' 的“AI 服務”，現在用 ' .. active .. '；以後都在這裡改'
+  end
+  local ok, e = write_ai_services(active, services)
+  if not ok then
+    return nil, nil, e
+  end
+  wezterm.GLOBAL.ai_settings_note = note   -- 設定頁下面顯示一次
+  return active, services, nil, note
+end
+
+local function find_service(services, name)
+  for i, s in ipairs(services) do
+    if s.name == name then
+      return s, i
+    end
+  end
+end
+
+-- 設定頁裡 AI 那一欄
+local function ai_settings_section(window)
+  local active, services, err, note = ensure_ai_services(window)
+  if not services then
+    return { title = 'AI', rows = { { kind = 'info', label = '讀不到 AI 設定', text = tostring(err) } } }
+  end
+  local cur = find_service(services, active) or services[1]
+  local rows = {}
+  -- 自己放的 ~/.wezterm-ai/snip_ai.py 比 261215 舊：它只讀 .env，讀不到配置檔案裡的這一段
+  local own = read_file(AI_DIR .. '/snip_ai.py')
+  if own and not own:find(AI_BLOCK_BEGIN, 1, true) then
+    table.insert(rows, { kind = 'info', label = '注意',
+      text = AI_DIR .. '/snip_ai.py 是舊版，AI 讀不到這裡的設定。刪掉它（或改個名）就會用程式自帶的那份' })
+  end
+  local opts = {}
+  for _, s in ipairs(services) do
+    table.insert(opts, { label = s.name .. (s.api_key == '' and '（沒 key）' or ''), value = s.name })
+  end
+  if #opts > 0 then
+    table.insert(rows, { kind = 'choice', label = '用哪家（點一下就切換）', op = 'ai_use',
+      value = cur and cur.name or '', options = opts })
+  end
+  local buttons = { { text = '新增一家', op = 'ai_add' } }
+  if cur then
+    local armed = wezterm.GLOBAL.ai_delete_armed == cur.name
+    table.insert(buttons, { text = armed and ('確認刪除 ' .. cur.name) or '刪除這家', op = 'ai_delete', danger = true })
+  end
+  local missing = {}
+  for _, p in ipairs(AI_PRESETS) do
+    if not find_service(services, p.name) then
+      table.insert(missing, p.name)
+    end
+  end
+  if #missing > 0 then
+    table.insert(buttons, { text = '補回 ' .. table.concat(missing, '、'), op = 'ai_reset' })
+  end
+  table.insert(rows, { kind = 'buttons', label = '', buttons = buttons })
+
+  if cur then
+    table.insert(rows, { kind = 'input', label = '名稱', op = 'ai_name', value = cur.name,
+      placeholder = '給這家起個名字' })
+    table.insert(rows, { kind = 'input', label = '介面地址（Base URL）', op = 'ai_base_url', value = cur.base_url,
+      placeholder = '例如 https://api.openai.com/v1',
+      note = 'OpenAI 相容的介面，填各家文件裡的 base_url（多數到 /v1 為止）' })
+    table.insert(rows, { kind = 'input', label = 'API Key', op = 'ai_key', secret = true,
+      placeholder = cur.api_key == '' and '貼上 API Key' or '貼上新的 API Key 換掉',
+      note = cur.api_key == '' and '還沒有 key' or ('現在的 key：' .. key_tail(cur.api_key)) })
+    table.insert(rows, { kind = 'input', label = '模型', op = 'ai_model', value = cur.model,
+      placeholder = '模型名，或者點下面的“選模型”',
+      note = ALT_NAME .. '+S 和 AI 欄提問時用' })
+    local models = wezterm.GLOBAL[ai_models_key(cur.name)]
+    local open = wezterm.GLOBAL.ai_models_open == cur.name
+    if open and models and #models > 0 then
+      local mopts = {}
+      for _, m in ipairs(models) do
+        table.insert(mopts, { label = m, value = m })
+      end
+      table.insert(rows, { kind = 'models', label = '新的、強的在上面，點一下就換', op = 'ai_model',
+        value = cur.model, options = mopts, placeholder = '搜尋 ' .. #models .. ' 個模型' })
+    end
+    table.insert(rows, { kind = 'buttons', label = '',
+      note = '改完點別處、按 Tab 或 Enter 就儲存，寫在 ' .. CONFIG_FILE .. ' 的“AI 服務”那一段',
+      buttons = {
+        { text = '測試連線', op = 'test' },
+        { text = open and '收起模型'
+            or ((models and #models > 0) and ('選模型（' .. #models .. ' 個）') or '選模型'), op = 'models' },
+      } })
+  end
+  return { title = 'AI（' .. (cur and cur.name or '沒有服務') .. '）', rows = rows }
+end
+
+-- 查現在這家的模型列表（也就測了介面地址和 key），記下來。返回 (列表, 出錯原因)
+local function fetch_ai_models(window, name)
+  local r, e = ai_settings_call(window, nil, { 'models' })
+  if not r then
+    return nil, e
+  end
+  set_ai_models(name, r)
+  return r.models
+end
+
+-- 設定頁 AI 那一欄的操作；返回 (ok, 給人看的話, 填的值已經存下了)，交給 done()。不是 AI 的 op 返回 nil
+local function ai_settings_op(window, op, value)
+  local AI_OPS = { ai_use = true, ai_add = true, ai_delete = true, ai_reset = true, ai_name = true,
+    ai_base_url = true, ai_key = true, ai_model = true, models = true, test = true }
+  if not AI_OPS[op] then
+    return nil
+  end
+  local active, services, err = ensure_ai_services(window)
+  if not services then
+    return false, '沒儲存：' .. tostring(err)
+  end
+  local cur = find_service(services, active) or services[1]
+  if op ~= 'ai_delete' then
+    wezterm.GLOBAL.ai_delete_armed = nil
+  end
+  local function save(what)
+    local ok, e = write_ai_services(active, services)
+    if not ok then
+      return false, '沒儲存：' .. tostring(e)
+    end
+    return true, what
+  end
+  -- 存好以後查一次模型列表，順便知道地址和 key 對不對
+  local function save_and_check(what)
+    local ok, text = save(what)
+    if not ok then
+      return ok, text
+    end
+    if cur.base_url == '' or cur.api_key == '' then
+      local need = {}
+      if cur.base_url == '' then table.insert(need, '介面地址') end
+      if cur.api_key == '' then table.insert(need, 'API Key') end
+      return false, what .. '；還要填上' .. table.concat(need, '和') .. '才能用', true
+    end
+    local models, e = fetch_ai_models(window, cur.name)
+    if not models then
+      return false, what .. '；但現在連不上：' .. tostring(e), true
+    end
+    local tail = ''
+    if cur.model ~= '' and not ai_model_known(cur.name, cur.model) then
+      return false, what .. '；連線正常，但這家沒有模型 ' .. cur.model .. '，點“選模型”換一個', true
+    elseif cur.model == '' then
+      tail = '，點“選模型”挑一個'
+    end
+    return true, what .. '，連線正常，這家有 ' .. #models .. ' 個模型' .. tail
+  end
+
+  if op == 'ai_use' then
+    local s = find_service(services, value)
+    if not s then
+      return false, '沒有叫 ' .. value .. ' 的服務'
+    end
+    active, cur = s.name, s
+    wezterm.GLOBAL.ai_models_open = nil
+    if s.api_key ~= '' and s.base_url ~= '' and not wezterm.GLOBAL[ai_models_key(s.name)] then
+      return save_and_check('已換成 ' .. s.name)
+    end
+    return save('已換成 ' .. s.name)
+  elseif op == 'ai_add' then
+    local name, n = '新服務', 1
+    while find_service(services, name) do
+      n = n + 1
+      name = '新服務 ' .. n
+    end
+    table.insert(services, { name = name, base_url = '', model = '', api_key = '' })
+    active = name
+    return save('加了一家“' .. name .. '”，填上名稱、介面地址、API Key 和模型')
+  elseif op == 'ai_delete' then
+    if not cur then
+      return false, '沒有可刪的'
+    end
+    if wezterm.GLOBAL.ai_delete_armed ~= cur.name then
+      wezterm.GLOBAL.ai_delete_armed = cur.name
+      return false, '再點一次“確認刪除 ' .. cur.name .. '”就刪掉它和它的 API Key'
+    end
+    wezterm.GLOBAL.ai_delete_armed = nil
+    local _, i = find_service(services, cur.name)
+    table.remove(services, i)
+    set_ai_models(cur.name, nil)
+    active = services[1] and services[1].name or ''
+    return save('已刪掉 ' .. cur.name .. (active ~= '' and ('，現在用 ' .. active) or ''))
+  elseif op == 'ai_reset' then
+    local added = {}
+    for _, p in ipairs(AI_PRESETS) do
+      if not find_service(services, p.name) then
+        table.insert(services, copy_service(p))
+        table.insert(added, p.name)
+      end
+    end
+    return save(#added > 0 and ('補回了 ' .. table.concat(added, '、')) or '出廠的兩家都在')
+  elseif op == 'models' then
+    if not cur then
+      return false, '先新增一家服務'
+    end
+    if wezterm.GLOBAL.ai_models_open == cur.name then
+      wezterm.GLOBAL.ai_models_open = nil   -- 收起
+      return true, nil
+    end
+    if cur.base_url == '' or cur.api_key == '' then
+      return false, '先填上介面地址和 API Key'
+    end
+    -- 每次展開都重新查一次，列表總是最新的
+    local models, e = fetch_ai_models(window, cur.name)
+    if not models then
+      return false, '查不到模型列表：' .. tostring(e)
+    end
+    if #models == 0 then
+      return true, '這家介面沒有列出能對話的模型，直接在“模型”裡填名字'
+    end
+    wezterm.GLOBAL.ai_models_open = cur.name
+    return true, '這家有 ' .. #models .. ' 個能對話的模型，新的、強的在上面；可以搜尋，點一下就換'
+  elseif op == 'test' then
+    local r, e = ai_settings_call(window, nil, { 'test' })
+    if not r then
+      return false, '連線失敗：' .. tostring(e)
+    end
+    if r.models and #r.models > 0 and cur then
+      set_ai_models(cur.name, r)
+    end
+    if not r.model_ok then
+      return false, string.format('連線正常（%.1f 秒），但這家沒有模型 %s，請換一個', r.ms / 1000, r.model)
+    end
+    return true, string.format('連線正常，用了 %.1f 秒，API Key（%s）能用', r.ms / 1000, r.key)
+  end
+
+  -- 下面改現在這家的一項
+  if not cur then
+    return false, '先新增一家服務'
+  end
+  value = tostring(value or ''):gsub('^%s+', ''):gsub('%s+$', '')
+  if op == 'ai_name' then
+    if value == '' then
+      return false, '名稱不能是空的'
+    end
+    if value ~= cur.name and find_service(services, value) then
+      return false, '已經有一家叫 ' .. value .. ' 了'
+    end
+    if value ~= cur.name then
+      local was_open = wezterm.GLOBAL.ai_models_open == cur.name
+      rename_ai_models(cur.name, value)
+      if was_open then
+        wezterm.GLOBAL.ai_models_open = value
+      end
+    end
+    cur.name, active = value, value
+    return save('名稱已改成 ' .. value)
+  elseif op == 'ai_base_url' then
+    local url = norm_base_url(value)
+    if not url:match('^https?://[^%s/]+') or url:find('%s') then
+      return false, '介面地址要以 http:// 或 https:// 開頭，例如 https://api.openai.com/v1'
+    end
+    cur.base_url = url
+    set_ai_models(cur.name, nil)   -- 換了地址，上一個地址的模型列表不算數了
+    return save_and_check('介面地址已儲存')
+  elseif op == 'ai_key' then
+    if not value:match('^[\33-\126]+$') or #value < 3 then
+      return false, '這不像 API Key：應該是一串沒有空格的英文字母、數字和符號'
+    end
+    cur.api_key = value
+    return save_and_check('API Key 已儲存（' .. key_tail(value) .. '）')
+  elseif op == 'ai_model' then
+    if not value:match('^%S+$') then
+      return false, '模型名不能是空的，也不能有空格'
+    end
+    cur.model = value
+    local ok, text = save('模型已換成 ' .. value)
+    if ok then
+      wezterm.GLOBAL.ai_models_open = nil   -- 選好了就收起列表
+      if not ai_model_known(cur.name, value) then
+        return false, text .. '；但這家的模型列表裡沒有它，確認一下名字', true
+      end
+    end
+    return ok, text
+  end
+end
+
+local function settings_keys_text()
+  local mod = IS_MAC and 'Cmd' or 'Ctrl'
+  local lines = IS_MAC and {
+    'Cmd+B          顯示/隱藏側邊欄',
+    'Cmd+,          開啟/收起設定',
+    'Option+S       命令面板（搜命令、問 AI）',
+    'Cmd+T          新標籤',
+    'Cmd+W          關閉窗格或標籤',
+    'Cmd+Option+Shift+方向鍵  分屏',
+    'Cmd+Option+方向鍵        切換窗格',
+    'Option+X       關閉當前窗格',
+  } or {
+    'Ctrl+B         顯示/隱藏側邊欄',
+    'Ctrl+Shift+,   開啟/收起設定',
+    'Alt+S          命令面板（搜命令、問 AI）',
+    'Ctrl+T         新標籤',
+    'Ctrl+Shift+W   關閉窗格或標籤',
+    'Alt+Shift+方向鍵  分屏',
+    'Alt+方向鍵        切換窗格',
+    'Alt+X          關閉當前窗格',
+  }
+  table.insert(lines, '側邊欄輸入框裡：Esc 鍵盤還給終端，Tab 下一項')
+  return table.concat(lines, '\n'), mod
+end
+
+local function settings_state(window)
+  local sections = {}
+
+  -- 用檔案裡現在的偏好，不用這份配置載入時的：剛改完、新配置還沒載入好時也顯示對的
+  local prefs = read_prefs()
+  local theme = THEMES[1]
+  for _, t in ipairs(THEMES) do
+    if t.id == prefs.theme then
+      theme = t
+    end
+  end
+  local dark = prefs.mode == 'dark' or (prefs.mode == 'system' and system_is_dark())
+  local themes = {}
+  for _, t in ipairs(THEMES) do
+    table.insert(themes, { label = t.name, value = t.id })
+  end
+  -- 字號讀配置檔案裡的那一行（剛改完、新配置還沒載入好時也對）；沒寫那一行時是配置裡實際的
+  local size = file_font_size() or config.font_size or DEFAULT_FONT_SIZE
+  local size_list = {}
+  local listed = false
+  for _, n in ipairs(FONT_SIZES) do
+    table.insert(size_list, n)
+    listed = listed or n == size
+  end
+  if not listed then
+    -- 自己在檔案裡寫的字號（比如 13.5）不在列表裡：也列出來，好顯示成選中
+    table.insert(size_list, size)
+    table.sort(size_list)
+  end
+  local sizes = {}
+  for _, n in ipairs(size_list) do
+    table.insert(sizes, { label = string.format('%g', n), value = string.format('%g', n) })
+  end
+  local looks = {
+    { kind = 'choice', label = '深色 / 淺色', op = 'mode', value = prefs.mode, options = {
+        { label = '跟隨系統', value = 'system' },
+        { label = '淺色', value = 'light' },
+        { label = '深色', value = 'dark' },
+      },
+      note = prefs.mode == 'system'
+        and ('跟隨系統，現在是' .. (dark and '深色' or '淺色') .. '；系統切換時跟著變')
+        or ('一直用' .. (dark and '深色' or '淺色')) },
+    { kind = 'choice', label = '主題', op = 'theme', value = theme.id, options = themes,
+      note = theme.note .. '；所有視窗一起變，重開 WezTerm 也保留' },
+    { kind = 'choice', label = '字號', op = 'font_size', value = string.format('%g', size),
+      options = sizes, note = '終端裡的字，標籤欄不變。寫在 ' .. CONFIG_FILE
+        .. ' 的 config.font_size 那一行，也可以直接改那裡' },
+  }
+  if CAN_BLUR then
+    table.insert(looks, { kind = 'choice', label = '半透明', op = 'opacity',
+      value = prefs.opacity and 'on' or 'off',
+      options = { { label = '開', value = 'on' }, { label = '關', value = 'off' } },
+      note = IS_WIN and '視窗後面透出一點桌面顏色（Windows 11 的雲母效果）' or '視窗後面透出一點模糊的桌面（毛玻璃）' })
+  end
+  table.insert(sections, { title = '外觀', rows = looks })
+
+  local ai = ai_settings_section(window)
+  -- AI 一直放在最上面（261215）：以前填好了就挪到外觀下面，一儲存整欄就跳走
+  table.insert(sections, 1, ai)
+  local rows = {}
+  if session.waiting() then
+    table.insert(rows, { kind = 'buttons', label = '重啟', note = '正在等窗格空閒後重啟',
+      buttons = { { text = '取消重啟', op = 'restart_cancel', primary = true } } })
+  else
+    local busy = session.busy()
+    if #busy == 0 then
+      table.insert(rows, { kind = 'buttons', label = '重啟', note = session.restart_note(),
+        buttons = { { text = '重啟', op = 'restart', value = 'now', primary = true } } })
+    else
+      table.insert(rows, { kind = 'buttons', label = '重啟',
+        note = session.restart_note() .. '。有 ' .. #busy .. ' 個窗格在忙',
+        buttons = {
+          { text = '空閒時重啟', op = 'restart', value = 'wait', primary = true },
+          { text = '現在就重啟', op = 'restart', value = 'now', danger = true },
+        } })
+      local jumps = {}
+      for _, b in ipairs(busy) do
+        table.insert(jumps, { text = b.label, op = 'jump', value = tostring(b.pane_id) })
+      end
+      table.insert(rows, { kind = 'buttons', label = '在忙的窗格（點一下跳過去）', buttons = jumps })
+    end
+  end
+  local _, previous = session.previous()
+  if previous then
+    table.insert(rows, { kind = 'buttons', label = '恢復視窗', note = previous,
+      buttons = { { text = '恢復', op = 'restore' } } })
+  end
+  table.insert(sections, { title = '會話', rows = rows })
+
+  if wezterm.using_builtin_config then
+    table.insert(sections, { title = '配置檔案', rows = {
+      { kind = 'buttons', label = '內建配置',
+        note = '現在用的是程式帶的配置。設定頁裡沒有的項，可以寫在自己的 ~/.wezterm.lua 裡：'
+          .. '它先載入內建配置，你只寫要改的幾行，儲存後自動生效',
+        buttons = { { text = '建一份自己的配置', op = 'make_config' } } },
+    } })
+  elseif wezterm.config_file then
+    table.insert(sections, { title = '配置檔案', rows = {
+      { kind = 'buttons', label = '自己的配置',
+        note = wezterm.config_file .. '。字號就寫在它的 config.font_size 那一行，改完儲存自動生效',
+        buttons = { { text = '開啟', op = 'open_config' } } },
+    } })
+  end
+
+  table.insert(sections, { title = '快捷鍵', rows = {
+    { kind = 'info', text = (settings_keys_text()) },
+  } })
+  return { sections = sections }
+end
+
+wezterm.on('sidebar-settings', function(window, pane, request)
+  local okj, req = pcall(wezterm.json_parse, request or '')
+  if not (okj and type(req) == 'table') then
+    req = {}
+  end
+  local op, value = req.op or 'state', req.value or ''
+  local msg, is_err, value_taken
+  -- taken：填的值已經存下了（框裡清空），即使 ok 是 false，例如 key 存好了但還缺模型
+  local function done(ok, text, taken)
+    msg, is_err, value_taken = text, not ok, taken
+  end
+  local prefs = read_prefs()
+  local ai_ok, ai_text, ai_taken = ai_settings_op(window, op, value)
+  if ai_ok ~= nil then
+    done(ai_ok, ai_text, ai_taken)
+  elseif op == 'theme' then
+    if value ~= prefs.theme then
+      local name = value
+      for _, t in ipairs(THEMES) do
+        if t.id == value then name = t.name end
+      end
+      local ok, e = save_pref('theme', value)
+      done(ok, ok and ('已換成 ' .. name) or ('主題沒換成：' .. tostring(e)))
+    end
+  elseif op == 'mode' then
+    if value ~= prefs.mode then
+      local ok, e = save_pref('mode', value)
+      done(ok, ok and '已換好' or ('沒換成：' .. tostring(e)))
+    end
+  elseif op == 'font_size' then
+    local n = tonumber(value)
+    if n and n >= 6 and n <= 72 and n ~= (file_font_size() or config.font_size) then
+      local ok, e = save_font_size(n)
+      done(ok, ok and ('字號已換成 ' .. value .. '，寫進了 ' .. CONFIG_FILE) or ('沒換成：' .. tostring(e)))
+    end
+  elseif op == 'opacity' then
+    local on = value == 'on'
+    if on ~= prefs.opacity then
+      local ok, e = save_pref('opacity', on)
+      done(ok, ok and (on and '已開啟半透明' or '已關掉半透明') or ('沒換成：' .. tostring(e)))
+    end
+  elseif op == 'make_config' then
+    local path = wezterm.home_dir .. '/.wezterm.lua'
+    local template = builtin_fn('user_config_template')()
+    if file_exists(path) then
+      done(false, path .. ' 已經有了，沒動它')
+    elseif not template then
+      done(false, '這個版本的程式不能替你建配置檔案')
+    else
+      local f = io.open(path, 'wb')
+      if f then
+        f:write(template)
+        f:close()
+        wezterm.reload_configuration()
+        done(true, '建好了：' .. path .. '。在裡面改，儲存後自動生效')
+      else
+        done(false, '寫不進 ' .. path)
+      end
+    end
+  elseif op == 'open_config' then
+    if wezterm.config_file then
+      wezterm.open_with(wezterm.config_file)
+    end
+  elseif op == 'restart' then
+    if value == 'wait' then
+      session.start_waiting()
+      done(true, '等窗格都空閒了自動重啟；這裡可以取消')
+    else
+      session.restart_now(window)
+      done(true, '正在重啟…')
+    end
+  elseif op == 'restart_cancel' then
+    session.cancel_wait()
+    done(true, '不等了，不重啟')
+  elseif op == 'restore' then
+    session.restore_previous(window)
+    done(true, '已恢復上次的視窗')
+  elseif op == 'jump' then
+    session.jump_to(tonumber(value))
+  end
+  local state = settings_state(window)
+  -- 剛把 AI 服務寫進配置檔案時說一聲（第一次開啟設定）
+  if not msg and wezterm.GLOBAL.ai_settings_note then
+    msg, is_err = wezterm.GLOBAL.ai_settings_note, false
+  end
+  wezterm.GLOBAL.ai_settings_note = nil
+  state.message = msg
+  state.error = is_err or false
+  state.taken = value_taken
+  return wezterm.json_encode(state)
+end)
+
+-- 自動儲存掛在 update-status 上：它在視窗有動靜（有輸出、切換焦點、標題變了）之後觸發，
+-- 最多每秒一次；距上次儲存滿 5 分鐘就存。視窗都安靜時不觸發，那時也沒有新東西要存
+session.tick = function()
+  local g = wezterm.GLOBAL
+  local now = os.time()
+  -- 從外面要求重啟（261129）：會話目錄裡出現 restart.request，就和設定選單裡選“等它們都空閒了自動重啟”
+  -- 一樣（標籤欄右邊顯示 ⟳，設定選單裡可以取消）。給沒法按鍵的時候用，比如 Claude Code 裝完新版以後替你重啟：
+  --   touch ~/.wezterm-session/restart.request
+  -- 掛在 update-status 上，視窗有動靜時一兩秒內就會看到；檔案看到就刪，已經在等了就不再開一輪
+  local request = SESSION_DIR .. '/restart.request'
+  if read_text(request) then
+    os.remove(request)
+    if not g.restart_wait_since then
+      start_waiting()
+    end
+  end
+  if not g.session_saved_at then
+    g.session_saved_at = now   -- 啟動後第一次儲存在 5 分鐘後
+  elseif now - g.session_saved_at >= SAVE_EVERY then
+    save_session('auto')
+  end
+end
+
+wezterm.on('update-status', function(window, pane)
+  session.tick(window, pane)
+  -- 視窗在不在前臺，給標籤的“做完了你看過沒有”用（第 9 節）；焦點變化的事件之外這裡也記一下，
+  -- 重新載入配置以後不用等下一次切換焦點
+  wezterm.GLOBAL['focused_' .. tostring(window:window_id())] = window:is_focused()
+end)
+
+-- =================================================
+-- 6. 快捷鍵 (Keybindings)
+-- =================================================
+-- 智慧關閉（SSH→DetachDomain，本地→CloseTab）：Windows 的 Ctrl+Shift+W / Ctrl+F4、macOS 的 Cmd+W 共用
+local smart_close = wezterm.action_callback(function(window, pane)
+  local domain = pane:get_domain_name()
+  if domain ~= 'local' then
+    window:perform_action(act.DetachDomain { DomainName = domain }, pane)
+  else
+    window:perform_action(act.CloseCurrentTab { confirm = false }, pane)
+  end
+end)
+
+config.keys = {
+  -- 字母鍵一律用 phys:（物理鍵位）：大寫鎖定時字母鍵產生的是 'S' 而不是 's'，
+  -- 按字元匹配會失效；物理鍵位不受 Caps Lock 和輸入法影響（2026-10-21）
+
+  -- -----------------------------------------------
+  -- 【啟動器】
+  -- -----------------------------------------------
+  -- Alt + M: 全功能啟動器（模糊搜尋 + SSH Domains + WSL）
+  {
+    key = 'phys:M',
+    mods = 'ALT',
+    action = act.ShowLauncherArgs {
+      flags = 'FUZZY|LAUNCH_MENU_ITEMS|DOMAINS',
+    },
+  },
+
+  -- Alt + S: 命令面板統一入口（搜命令庫 / 問 AI / 瀏覽分組），詳見 5.5 節
+  { key = 'phys:S', mods = 'ALT', action = wezterm.action_callback(open_command_panel_action) },
+
+  -- Ctrl + Shift + ,: 在右側側邊欄開啟設定（主題、AI、重啟），再按一次收起；和點側邊欄的齒輪一樣，詳見 5.6 節（261203）。
+  -- 和 Windows Terminal 的 Ctrl+, 開啟設定同一個位置，按 261113 的規矩，WezTerm 自己的操作加 Shift
+  { key = 'phys:Comma', mods = 'CTRL|SHIFT', action = wezterm.action_callback(function(window, pane)
+    open_settings(window, pane)
+  end) },
+
+  -- -----------------------------------------------
+  -- 【標籤操作】
+  -- -----------------------------------------------
+  -- 關閉標籤和常見終端（Windows Terminal、GNOME Terminal）一樣加 Shift（261113）：
+  -- 不帶 Shift 的 Ctrl+W 交給程式，bash 和 Claude Code 裡是刪前一個詞。
+  -- 新建標籤 261202 起改成 Ctrl+T（像瀏覽器），Ctrl+Shift+T 也照樣能用。
+  -- 代價：bash 的 Ctrl+T（交換兩個字元）、Claude Code 的 Ctrl+T（顯示任務清單）收不到了。
+  -- Ctrl + T / Ctrl + Shift + T: 新建標籤
+  { key = 'phys:T', mods = 'CTRL', action = act.SpawnTab 'CurrentPaneDomain' },
+  { key = 'phys:T', mods = 'CTRL|SHIFT', action = act.SpawnTab 'CurrentPaneDomain' },
+
+  -- Ctrl + B: 顯示/隱藏右側側邊欄（261202，自編譯版的 ToggleFileSidebar，和標籤欄右上角的開關一樣）。
+  -- 代價：bash 的 Ctrl+B（游標左移一格，方向鍵照樣能用）、Claude Code 的 Ctrl+B（把正在跑的命令轉到後臺）收不到了。
+  -- 官方版沒有這個動作，換回官方版時刪掉這一行
+  { key = 'phys:B', mods = 'CTRL', action = act.ToggleFileSidebar },
+
+  -- Ctrl + Shift + W / Ctrl + F4: 智慧關閉（SSH→DetachDomain，本地→CloseTab）
+  { key = 'phys:W', mods = 'CTRL|SHIFT', action = smart_close },
+  { key = 'F4', mods = 'CTRL', action = smart_close },
+
+  -- Ctrl + Q: 只關閉當前視窗（見上面的 close_current_window）
+  { key = 'phys:Q', mods = 'CTRL', action = wezterm.action_callback(close_current_window) },
+
+  -- 標籤順序切換，和 Firefox 一樣迴圈：最後一個再按 Ctrl+Tab 回到第一個（ActivateTabRelative 自帶迴圈）
+  { key = 'Tab',   mods = 'CTRL',       action = act.ActivateTabRelative(1)  },
+  { key = 'Tab',   mods = 'CTRL|SHIFT', action = act.ActivateTabRelative(-1) },
+
+  -- -----------------------------------------------
+  -- 【複製貼上】
+  -- -----------------------------------------------
+  { key = 'phys:C', mods = 'CTRL|SHIFT', action = act.CopyTo 'Clipboard' },
+  { key = 'phys:V', mods = 'CTRL|SHIFT', action = act.PasteFrom 'Clipboard' },
+  -- Ctrl+V 直接貼上（符合 Windows 習慣）
+  -- 注意：bash 的 Ctrl+V「字面輸入下一個鍵」（quoted-insert）會被覆蓋，
+  -- 如需該功能，請改用 Ctrl+Shift+V 之外的方式或臨時解綁
+  { key = 'phys:V', mods = 'CTRL', action = act.PasteFrom 'Clipboard' },
+
+  -- -----------------------------------------------
+  -- 【窗格操作 / Pane】
+  -- -----------------------------------------------
+  -- Alt + 方向鍵：切換窗格
+  { key = 'LeftArrow',  mods = 'ALT', action = act.ActivatePaneDirection 'Left'  },
+  { key = 'RightArrow', mods = 'ALT', action = act.ActivatePaneDirection 'Right' },
+  { key = 'UpArrow',    mods = 'ALT', action = act.ActivatePaneDirection 'Up'    },
+  { key = 'DownArrow',  mods = 'ALT', action = act.ActivatePaneDirection 'Down'  },
+
+  -- Alt + Shift + 方向鍵：向該方向分割新窗格（各佔 50%）
+  { key = 'LeftArrow',  mods = 'ALT|SHIFT', action = act.SplitPane { direction = 'Left',  size = { Percent = 50 } } },
+  { key = 'RightArrow', mods = 'ALT|SHIFT', action = act.SplitPane { direction = 'Right', size = { Percent = 50 } } },
+  { key = 'UpArrow',    mods = 'ALT|SHIFT', action = act.SplitPane { direction = 'Up',    size = { Percent = 50 } } },
+  { key = 'DownArrow',  mods = 'ALT|SHIFT', action = act.SplitPane { direction = 'Down',  size = { Percent = 50 } } },
+
+  -- Alt + X: 關閉當前窗格
+  { key = 'phys:X', mods = 'ALT', action = act.CloseCurrentPane { confirm = false } },
+
+  -- -----------------------------------------------
+  -- 【字型縮放】
+  -- -----------------------------------------------
+  { key = '=', mods = 'CTRL', action = act.IncreaseFontSize },
+  { key = '-', mods = 'CTRL', action = act.DecreaseFontSize },
+  { key = '0', mods = 'CTRL', action = act.ResetFontSize },
+
+  -- -----------------------------------------------
+  -- 【撤銷：Ctrl+_ 交給終端裡的程式】（261113）
+  -- -----------------------------------------------
+  -- Ctrl+_（美式鍵盤按 Ctrl+Shift+-）是命令列通用的撤銷鍵：bash/zsh（readline）、
+  -- Claude Code 輸入框、Emacs 都認。WezTerm 預設把它綁成“縮小字型”，按了程式收不到。
+  -- 這裡取消這幾條預設繫結，讓按鍵原樣傳給程式；縮小字型照舊用上面的 Ctrl+-。
+  { key = '_', mods = 'CTRL',       action = act.DisableDefaultAssignment },
+  { key = '_', mods = 'SHIFT|CTRL', action = act.DisableDefaultAssignment },
+  { key = '-', mods = 'SHIFT|CTRL', action = act.DisableDefaultAssignment },
+
+  -- 大寫鎖定時按 Ctrl+W，字元匹配得到的是 'W'，會命中 WezTerm 預設的“CTRL W 關閉標籤”。
+  -- 取消這一條，大寫鎖定時也照樣傳給程式。Ctrl+T 261202 起就是新建標籤（物理鍵位，先匹配到上面），
+  -- 不用再取消。Ctrl+Shift+W 先按物理鍵位匹配到上面【標籤操作】裡的繫結，不受影響。
+  { key = 'W', mods = 'CTRL', action = act.DisableDefaultAssignment },
+}
+
+-- -----------------------------------------------
+-- 【macOS：Cmd 系列】（261203）
+-- -----------------------------------------------
+-- 上面是按 Windows 習慣寫的 Ctrl 系列。macOS 上改用 Cmd，Ctrl 鍵原樣交給終端裡的程式
+-- （zsh 的 Ctrl+B 左移、Ctrl+V 字面輸入、Ctrl+Q 暫存當前行，Claude Code 的 Ctrl+B、Ctrl+T 都能用了）：
+--   Cmd+T 新建標籤   Cmd+W 智慧關閉標籤   Cmd+Shift+W 關閉當前視窗   Cmd+Q 退出（系統預設）
+--   Cmd+B 側邊欄     Cmd+, 設定           Cmd+C / Cmd+V 複製貼上      Cmd+= / Cmd+- / Cmd+0 字號
+--   Cmd+Option+方向鍵 切換窗格            Cmd+Option+Shift+方向鍵 分割窗格
+--   （Option+方向鍵在 macOS 上是按詞移動，所以窗格操作加上 Cmd）
+-- 其餘照舊：Option+S 命令面板、Option+M 啟動器、Option+X 關窗格、Ctrl+Tab 切換標籤，
+-- 以及 WezTerm 自帶的 Cmd+1…9、Cmd+Shift+[ ]、Cmd+F 搜尋、Cmd+K 清屏。
+if IS_MAC then
+  local windows_only = {
+    ['phys:T CTRL'] = true, ['phys:B CTRL'] = true, ['phys:Q CTRL'] = true, ['phys:V CTRL'] = true,
+    ['phys:Comma CTRL|SHIFT'] = true,
+    ['LeftArrow ALT'] = true, ['RightArrow ALT'] = true, ['UpArrow ALT'] = true, ['DownArrow ALT'] = true,
+    ['LeftArrow ALT|SHIFT'] = true, ['RightArrow ALT|SHIFT'] = true,
+    ['UpArrow ALT|SHIFT'] = true, ['DownArrow ALT|SHIFT'] = true,
+  }
+  local keys = {}
+  for _, k in ipairs(config.keys) do
+    if not windows_only[k.key .. ' ' .. (k.mods or '')] then
+      table.insert(keys, k)
+    end
+  end
+  local mac = {
+    { key = 'phys:T', mods = 'SUPER', action = act.SpawnTab 'CurrentPaneDomain' },
+    { key = 'phys:W', mods = 'SUPER', action = smart_close },
+    { key = 'phys:W', mods = 'SUPER|SHIFT', action = wezterm.action_callback(close_current_window) },
+    { key = 'phys:B', mods = 'SUPER', action = act.ToggleFileSidebar },
+    { key = 'phys:Comma', mods = 'SUPER', action = wezterm.action_callback(function(window, pane)
+      open_settings(window, pane)
+    end) },
+    { key = 'phys:C', mods = 'SUPER', action = act.CopyTo 'Clipboard' },
+    { key = 'phys:V', mods = 'SUPER', action = act.PasteFrom 'Clipboard' },
+    { key = '=', mods = 'SUPER', action = act.IncreaseFontSize },
+    { key = '-', mods = 'SUPER', action = act.DecreaseFontSize },
+    { key = '0', mods = 'SUPER', action = act.ResetFontSize },
+  }
+  for _, dir in ipairs { 'Left', 'Right', 'Up', 'Down' } do
+    table.insert(mac, { key = dir .. 'Arrow', mods = 'SUPER|ALT', action = act.ActivatePaneDirection(dir) })
+    table.insert(mac, { key = dir .. 'Arrow', mods = 'SUPER|ALT|SHIFT',
+      action = act.SplitPane { direction = dir, size = { Percent = 50 } } })
+  end
+  for _, k in ipairs(mac) do
+    table.insert(keys, k)
+  end
+  config.keys = keys
+end
+
+-- =================================================
+-- 7. 滑鼠設定 (Mouse Bindings)
+-- =================================================
+-- 滾輪只滾動當前標籤的內容，不切換標籤（261109）。
+-- 官方預設在標籤欄上滾滾輪會切換標籤；關掉後，自編譯版把標籤欄上的滾輪轉給下面的窗格，
+-- 效果和在內容區滾一樣（官方版關掉後標籤欄上滾輪什麼都不做）。切換標籤用 Ctrl+Tab。
+config.mouse_wheel_scrolls_tabs = false
+
+config.mouse_bindings = {
+  -- Right Click Paste (符合 Windows 習慣)
+  {
+    event = { Down = { streak = 1, button = 'Right' } },
+    mods = 'NONE',
+    action = act.PasteFrom 'Clipboard',
+  },
+  -- 選中即複製
+  {
+    event = { Up = { streak = 1, button = 'Left' } },
+    mods = 'NONE',
+    action = act.CompleteSelection 'Clipboard',
+  },
+}
+
+-- =================================================
+-- 8. 視窗框架 (Window Frame)
+-- =================================================
+-- 標籤欄外觀仿 Firefox（261109）：標籤是浮在欄中間的圓角卡片，沒有分隔線；
+-- 卡片形狀寫在自編譯版的 fancy_tab_bar.rs 裡，這裡只管字型和顏色；顏色跟著第 3 節選中的主題和深淺色（UI）。
+-- 字號和終端出廠字號一樣是 13（261214 起；以前 13.5）：標籤欄高度跟著它算（字高的 1.75 倍），
+-- 側邊欄的字比它小一號（file_sidebar_font_size 沒設時按它的 8/9 算），macOS 的紅綠燈要和它對齊，改前在兩個平臺都看一下。
+-- 標籤用常規字重，和 Firefox 一樣，字型和終端一樣用 Maple Mono NF CN（261211 起；之前是 JetBrains Mono）。
+-- Maple 的中文一個字 1.2 個字號寬（雅黑、蘋方是 1 個），標題裡的中文會比以前松一點
+local TAB_BAR_BG = UI.bar
+config.window_frame = {
+  font_size = DEFAULT_FONT_SIZE,
+  font = wezterm.font_with_fallback {
+    { family = BUNDLED_MAPLE, weight = 'Regular', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } },
+    { family = 'JetBrains Mono', weight = 'Regular' },
+    -- WezTerm 內建的圖示字型，必須排在中文字型前面：部分中文字型在私有區碼位上
+    -- 有自訂字形，會把 Nerd Font 的終端圖示畫成別的符號
+    'Symbols Nerd Font Mono',
+    IS_MAC and 'PingFang TC' or 'Microsoft JhengHei UI',   -- 中文標題與終端機使用同一套中文字型（繁體優先，簡體回退）
+    IS_MAC and 'PingFang SC' or 'Microsoft YaHei UI',
+    -- Windows 自帶的單色符號字型，排最後，只補前面幾個都沒有的字元（261128）：標籤前面 Claude Code 的 ✳
+    -- 前面三個都沒有，不補的話 WezTerm 拿自帶的彩色 emoji 字型畫成綠色，狀態顏色就看不出來了
+    IS_MAC and 'Apple Symbols' or 'Segoe UI Symbol',
+  },
+  active_titlebar_bg = TAB_BAR_BG,
+  inactive_titlebar_bg = TAB_BAR_BG,
+  active_titlebar_fg = UI.title_fg,
+  inactive_titlebar_fg = UI.title_fg_inactive,
+  -- 右上角最小化/最大化/關閉按鈕。官方版在 Windows 上不讀這幾項（只給 Linux 的 Wayland 標題欄用），
+  -- 按鈕是純白線條、懸停半透明白底、關閉懸停純紅；自編譯版（261109）改成讀這裡，
+  -- 懸停和「+」按鈕同一個顏色，關閉懸停用 Windows 11 的紅 #c42b1c（寫在原始碼裡）
+  button_bg = TAB_BAR_BG,   -- 沒用到：按鈕平時透明，跟著標籤欄底色
+  button_fg = UI.button_fg,
+  button_hover_bg = UI.button_hover_bg,
+  button_hover_fg = UI.button_hover_fg,
+}
+
+-- 只寫 tab_bar：終端本身的顏色由 color_scheme 決定，colors 裡寫了的鍵會蓋過它
+config.colors = {
+  tab_bar = {
+    background = TAB_BAR_BG,
+    -- 當前標籤
+    active_tab = { bg_color = UI.active_bg, fg_color = UI.active_fg },
+    -- 其他標籤：Tokyo Night 沒有底色、只是字暗一些，滑鼠移上去才顯出卡片；Termius Dark 是灰藍卡片
+    inactive_tab = { bg_color = UI.inactive_bg, fg_color = UI.inactive_fg },
+    inactive_tab_hover = { bg_color = UI.hover_bg, fg_color = UI.hover_fg },
+    -- 標籤之間的分隔豎線：自編譯版的卡片不畫它；設成底色是為了官方版裡也看不見
+    inactive_tab_edge = TAB_BAR_BG,
+    -- 「+」按鈕和齒輪按鈕（齒輪用同一組顏色，見 5.6 節）
+    new_tab = { bg_color = TAB_BAR_BG, fg_color = UI.plus_fg },
+    new_tab_hover = { bg_color = UI.button_hover_bg, fg_color = UI.button_hover_fg },
+  },
+}
+
+
+-- =================================================
+-- 9. 標籤樣式 (Tab Format) - 智慧圖示 + 程序識別
+-- =================================================
+-- 按程序檔名精確查表（261103）。不能在完整路徑裡找子串：
+-- C:\Program Files\Git\usr\bin\bash.exe 同時含 git、bash、sh，pairs 順序又不固定，圖示會隨機出錯
+-- 圖示用 wezterm.nerdfonts 的名字引用（261109）：以前直接寫圖示字元，編輯時被替換成了空格，
+-- 大部分標籤前面只剩一個空白。WezTerm 自帶 Nerd Font 符號字型，不用另裝
+local nf = wezterm.nerdfonts
+local PROCESS_ICONS = {
+  claude     = '✦',
+  nvim       = nf.custom_neovim,
+  vim        = nf.custom_vim,
+  ssh        = nf.md_ssh,
+  git        = nf.dev_git,
+  pwsh       = nf.md_powershell,
+  powershell = nf.md_powershell,
+  python     = nf.dev_python,
+  node       = nf.dev_nodejs_small,
+  npm        = nf.dev_npm,
+  cargo      = nf.dev_rust,
+  rust       = nf.dev_rust,
+  wsl        = nf.dev_linux,
+  bash       = nf.dev_terminal,
+  sh         = nf.dev_terminal,
+}
+
+PROCESS_ICONS.rustc = PROCESS_ICONS.rust
+PROCESS_ICONS['rust-analyzer'] = PROCESS_ICONS.rust
+PROCESS_ICONS.python3 = PROCESS_ICONS.python
+
+-- 標題開頭是不是程式自己放的狀態圖示：一個非 ASCII、非中日韓文字的字元，後面跟空格。
+-- Claude Code 是 ✳（空閒）和 ◐◓◑◒、⠂⠐ 之類（幹活中），pi 是 π；有它就不再加程序圖示
+local function has_status_icon(title)
+  if not title:match('^[\xC2-\xF4][\x80-\xBF]* ') then
+    return false
+  end
+  local ok, cp = pcall(utf8.codepoint, title, 1)
+  if not ok then
+    return false
+  end
+  local cjk = (cp >= 0x2E80 and cp <= 0x9FFF) or (cp >= 0xAC00 and cp <= 0xD7AF)
+    or (cp >= 0xF900 and cp <= 0xFAFF) or (cp >= 0xFF00 and cp <= 0xFFEF)
+  return not cjk
+end
+
+-- 標題最多顯示多少列（中文算 2 列），超出的截掉並加 …，和瀏覽器標籤一樣寬度有上限。
+-- 標籤欄放不下時，自編譯版先從最寬的標籤裁起，短標題不動，裁過的同樣以 … 結尾、不壓住 ×
+local TAB_TITLE_MAX_COLS = 28
+local function fit_title(s)
+  if wezterm.column_width(s) <= TAB_TITLE_MAX_COLS then
+    return s
+  end
+  return wezterm.truncate_right(s, TAB_TITLE_MAX_COLS - 1) .. '…'
+end
+
+-- 資料夾名，去掉開頭的日期（研究專案都叫 260101_xxx 這樣），主目錄寫成 ~
+local HOME_DIR = wezterm.home_dir:gsub('\\', '/'):lower()
+local function folder_label(path)
+  path = path:gsub('\\', '/'):gsub('^/(%a:)', '%1'):gsub('/+$', '')
+  if path:lower() == HOME_DIR then
+    return '~'
+  end
+  local name = path:match('([^/]+)$') or path
+  local short = name:gsub('^%d%d%d%d%d%d[_ ]+', '')
+  return short ~= '' and short or name
+end
+
+-- 窗格的當前目錄來自 ~/.bashrc 裡的 OSC 7；還沒上報過就是 nil
+local function pane_folder(pane)
+  local cwd = pane.current_working_dir
+  if type(cwd) ~= 'userdata' or not cwd.file_path or cwd.file_path == '' then
+    return nil
+  end
+  return folder_label(cwd.file_path)
+end
+
+-- 程式自己沒設標題時，WezTerm 拿程序檔名當標題（bash.exe），幾個標籤都一樣，分不出誰是誰。
+-- 這時改顯示當前資料夾名（261109）；Git Bash 預設提示符設的「MINGW64:/d/xxx」也算
+local function is_shell_title(title)
+  return (SHELL_PROCS[proc_base(title)] and not title:find(' ', 1, true))
+    or title:match('^MINGW%d%d:') or title:match('^MSYS:')
+end
+
+-- pi 的標題是「π - 會話名 - 資料夾名」，沒起會話名時是「π - 資料夾名」（見 pi 原始碼
+-- interactive-mode.js 的 setTitle）。去掉橫線：有會話名只留會話名，沒有就留去掉日期的資料夾名
+local function pi_title(title)
+  local rest = title:match('^π %- (.+)$')
+  if not rest then
+    return nil
+  end
+  local session = rest:match('^(.+) %- [^/\\]-$')
+  return 'π ' .. (session or folder_label(rest))
+end
+
+local function display_title(tab, pane)
+  if tab.tab_title ~= '' then
+    return tab.tab_title   -- 自己改過名的標籤原樣顯示
+  end
+  local title = pane.title
+  if is_shell_title(title) then
+    return pane_folder(pane) or title
+  end
+  return pi_title(title) or title
+end
+
+-- 程式自己報的狀態（OSC 7501，261128）
+-- Claude Code、pi 啟動時問終端認不認識 OSC 7501。自編譯版（261128 起）回答“認識”以後，
+-- 它們把自己的狀態報上來，WezTerm 記在窗格的使用者變數裡：
+--   program_status  idle 空閒、working 在幹活、blocked 等你、done 做完了、error 出錯；空字串是已清除
+--   program_app     claude-code、pi……
+--   program_kind    等你什麼：permission 批准、question 回答、auth 登入
+--   program_msg     一句說明，比如 trust this folder
+-- 標籤前面的圖示照方案一（Y3S 專案 docs/design/終端狀態圖示-5種方案.html）：每個程式用自己的字元，
+-- 顏色和動畫表示狀態。官方版、舊的自編譯版不回答探測，這些變數一直是空的，照原來的方式顯示
+-- （Claude Code 自己在標題前放 ✳、◐◑）。探測被回答以後，Claude Code 就不再往標題裡放這些了。
+-- Codex 0.158 不報 7501，只認它標題裡閃的「[ ! ] Action Required」，算等你批准
+local STATUS_APPS = {
+  -- Claude Code 輸入框上方那個轉圈，來回放。✳ 有彩色 emoji 的寫法：不加 U+FE0E（要文字樣式），
+  -- WezTerm 會拿 emoji 字型把它畫成綠色，不管設的什麼顏色
+  ['claude-code'] = { glyph = '✳\u{FE0E}', color = '#d97757',
+                      frames = { '·', '✢', '✳\u{FE0E}', '✶', '✻', '✽', '✻', '✶', '✳\u{FE0E}', '✢' } },
+  pi = { glyph = 'π', color = '#a497ff',
+         frames = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' } },
+  codex = { glyph = '❯', color = IS_DARK and '#e6e6ea' or '#3a3a3c' },
+}
+local STATUS_OTHER = { glyph = '●', color = IS_DARK and '#a9b1d6' or '#5f6678' }   -- 別的程式報的 7501
+local STATUS_COLOR = IS_DARK
+  and { blocked = '#ff9f0a', blocked_dim = '#8a5a17', done = '#30d158', error = '#ff453a' }
+  or { blocked = '#e07b00', blocked_dim = '#f2c98a', done = '#1f9d48', error = '#d70015' }
+-- 轉圈每一幀多少毫秒。自編譯版在有標籤幹活、等你的時候，每 120 毫秒重畫一次標籤欄
+local STATUS_FRAME_MS = 120
+local STATUS_BLINK_MS = 700   -- 等你時一明一暗
+-- ! ? ✕ 放在哪：false 緊跟圖示（標籤欄擠的時候標籤從末尾裁，放在名字後面會被裁掉）；
+-- true 放在名字後面（方案頁上的樣子）
+local STATUS_MARK_AFTER_TITLE = false
+
+local function now_ms()
+  return tonumber(wezterm.time.now():format('%s%3f')) or 0
+end
+
+-- 做完了的標籤，視窗在前臺時你切到它看過一次，就當空閒：“做完了”只提醒沒看過的（和 herdr 一樣）。
+-- 看沒看過記在 GLOBAL 裡，重新載入配置也還在；狀態一變就重新算
+local function seen_key(pane_id)
+  return 'status_seen_' .. tostring(pane_id)
+end
+
+wezterm.on('user-var-changed', function(window, pane, name, value)
+  if name == 'program_status' then
+    wezterm.GLOBAL[seen_key(pane:pane_id())] = false
+  end
+end)
+
+-- 哪個視窗在前臺。format-tab-title 裡不能調 gui_window_for_mux_window（它是非同步的，會報
+-- attempt to yield from outside a coroutine），所以在焦點變化時記下來
+wezterm.on('window-focus-changed', function(window, pane)
+  wezterm.GLOBAL['focused_' .. tostring(window:window_id())] = window:is_focused()
+end)
+
+-- 窗格現在報的狀態；沒報過 7501 的返回 nil
+local function program_status(tab, pane)
+  local vars = pane.user_vars or {}
+  local state = vars.program_status
+  if not state or state == '' then
+    return nil
+  end
+  -- 程式崩了、沒來得及清除：標題已經變回 shell 的（bash.exe、MINGW64:/d/…），就不再算在幹活、等你。
+  -- 不看前臺程序：Claude Code 跑 hook、Bash 工具時前臺程序就是 bash，它其實還在幹活
+  if (state == 'working' or state == 'blocked') and is_shell_title(pane.title or '') then
+    return nil
+  end
+  if state == 'done' then
+    local key = seen_key(pane.pane_id)
+    if wezterm.GLOBAL[key] then
+      state = 'idle'
+    elseif tab.is_active and wezterm.GLOBAL['focused_' .. tostring(tab.window_id)] then
+      wezterm.GLOBAL[key] = true
+      state = 'idle'
+    end
+  end
+  return { state = state, app = vars.program_app or '', kind = vars.program_kind or '' }
+end
+
+-- Codex 不報 7501：標題是「[ ! ] Action Required」（和「[ . ]」來回閃）時是等你批准，別的時候只顯示它的字元
+local function codex_status(pane)
+  local title = pane.title or ''
+  if title:match('^%[ [!.] %] Action Required') then
+    return { state = 'blocked', app = 'codex', kind = 'permission' }
+  end
+  if pane.domain_name == 'local' and proc_base(pane.foreground_process_name) == 'codex' then
+    return { state = 'plain', app = 'codex' }
+  end
+end
+
+-- 圖示的字元和顏色，名字後面要不要加 ! ? ✕
+local function status_icon(st)
+  local app = STATUS_APPS[st.app] or STATUS_OTHER
+  local glyph, color, mark, mark_color = app.glyph, app.color, nil, nil
+  local blink_on = (now_ms() // STATUS_BLINK_MS) % 2 == 0
+  if st.state == 'working' then
+    if app.frames then
+      glyph = app.frames[(now_ms() // STATUS_FRAME_MS) % #app.frames + 1]
+    elseif not blink_on then
+      color = UI.title_fg_inactive
+    end
+  elseif st.state == 'blocked' then
+    color = blink_on and STATUS_COLOR.blocked or STATUS_COLOR.blocked_dim
+    mark, mark_color = (st.kind == 'question') and '?' or '!', STATUS_COLOR.blocked
+  elseif st.state == 'done' then
+    color = STATUS_COLOR.done
+  elseif st.state == 'error' then
+    color, mark, mark_color = STATUS_COLOR.error, '✕', STATUS_COLOR.error
+  elseif st.state == 'idle' then
+    color = UI.title_fg_inactive
+  end
+  return glyph, color, mark, mark_color
+end
+
+local function status_tab_title(tab, pane_obj, st, hover)
+  local title = display_title(tab, pane_obj)
+  if st.app == 'codex' then
+    title = (title:gsub('^%[ [!.] %] Action Required ?|? ?', ''))
+  elseif has_status_icon(title) then
+    title = (title:gsub('^[^ ]+ ', '', 1))   -- 圖示自己畫，去掉標題里程式放的（pi 的 π）
+  end
+  if title == '' then
+    title = pane_obj.title
+  end
+  local glyph, color, mark, mark_color = status_icon(st)
+  -- 名字用標籤自己的字色。fancy 標籤欄裡 ResetAttributes 回不到它，要明寫
+  local ui = UI
+  local title_fg = tab.is_active and ui.active_fg or (hover and ui.hover_fg or ui.inactive_fg)
+  local items = { { Foreground = { Color = color } }, { Text = glyph } }
+  if mark and not STATUS_MARK_AFTER_TITLE then
+    table.insert(items, { Foreground = { Color = mark_color } })
+    table.insert(items, { Text = mark })
+  end
+  table.insert(items, { Foreground = { Color = title_fg } })
+  table.insert(items, { Text = ' ' .. fit_title(title) })
+  if mark and STATUS_MARK_AFTER_TITLE then
+    table.insert(items, { Foreground = { Color = mark_color } })
+    table.insert(items, { Text = ' ' .. mark })
+  end
+  return items
+end
+
+-- 標籤只顯示「圖示 標題」，不顯示序號（261109，仿 Firefox）；關閉按鈕 × 由標籤欄自己畫
+-- fancy 標籤欄不認 Intensity（粗細），所以不再按啟用與否設粗體，啟用標籤靠卡片底色區分
+-- 前後不再補空格：卡片自帶內邊距，多出的空格只會讓標題更早被截斷
+wezterm.on('format-tab-title', function(tab, tabs, panes, cfg, hover, max_width)
+  local pane_obj = tab.active_pane
+  local st = program_status(tab, pane_obj) or codex_status(pane_obj)
+  if st then
+    return status_tab_title(tab, pane_obj, st, hover)
+  end
+  local title = fit_title(display_title(tab, pane_obj))
+
+  if has_status_icon(title) then
+    return title
+  end
+
+  local icon
+  if pane_obj.domain_name ~= 'local' then
+    icon = nf.md_ssh   -- SSH 域的窗格拿不到程序名
+  else
+    icon = PROCESS_ICONS[proc_base(pane_obj.foreground_process_name)] or nf.dev_terminal
+  end
+  -- Claude Code 有時程序名是 node.exe，標題裡帶 claude 時也當它。
+  -- 看程式自己設的標題，不看換上去的資料夾名：資料夾名帶 claude 的 bash 標籤不算
+  if pane_obj.title:lower():find('claude', 1, true) then
+    icon = '✦'
+  end
+  return icon .. ' ' .. title
+end)
+
+
+-- =================================================
+-- 10. 視窗尺寸 & 預設 Workspace
+-- =================================================
+-- 新視窗占主屏寬的 62%、高的 60% 左右（作者在 3840×2400 的屏上用的就是這個比例），按字號換算成行列數。
+-- 螢幕大小不能在配置載入時問（macOS 上會卡死，見第 3 節 system_is_dark 前的說明），
+-- 所以開第一個視窗時（gui-startup）問一次，記在 GLOBAL 裡；這之前、沒記下時是 120×32。
+-- 字的大小按寬 0.6 個字號、高 1.25 個字號估算（以前按 JetBrains Mono 定的；261211 換成 Maple Mono NF CN，
+-- 兩者一格一樣寬、行高一樣，這個估算不用改）；字號的點數按螢幕的 dpi 換成畫素
+local function window_cells()
+  local scr = wezterm.GLOBAL.main_screen
+  if not scr then
+    return 120, 32
+  end
+  local px = config.font_size * scr.dpi / 72
+  local cols = math.floor(scr.width * 0.62 / (px * 0.6))
+  local rows = math.floor((scr.height * 0.60 - px * 2.2) / (px * 1.25))
+  return math.max(90, math.min(cols, 200)), math.max(26, math.min(rows, 60))
+end
+config.initial_cols, config.initial_rows = window_cells()
+
+-- 記下主屏的大小；和記過的不一樣返回 true
+local function remember_screen()
+  local ok, screens = pcall(function() return wezterm.gui.screens() end)
+  local main = ok and screens and screens.main
+  if not (main and main.width and main.width > 0) then
+    return false
+  end
+  local s = { width = main.width, height = main.height, dpi = main.effective_dpi or 96 }
+  local old = wezterm.GLOBAL.main_screen
+  wezterm.GLOBAL.main_screen = s
+  return not old or old.width ~= s.width or old.height ~= s.height or old.dpi ~= s.dpi
+end
+
+-- 新視窗在滑鼠所在的位置開啟（261110）：以游標為中心，放在游標所在那塊螢幕上，
+-- 不超出螢幕、不壓住工作列；開始選單、工作列、資料夾右鍵選單、Ctrl+Shift+N 開的視窗都是這樣。
+-- 拖出來的標籤、wezterm start --position 指定了位置的視窗不受影響。
+-- 自編譯版新加的配置項，官方版和舊版不認識，用 pcall 跳過。
+pcall(function() config.new_window_at_mouse_cursor = true end)
+
+-- 預設工作區直接命名為 'main'：首個視窗會建立在這裡
+config.default_workspace = 'main'
+
+wezterm.on('gui-startup', function(cmd)
+  -- 設定裡點了“重啟”：照重啟前的樣子恢復所有視窗（第 5.7 節），這時不再開預設視窗
+  local changed = remember_screen()
+  if changed then
+    -- 之後新開的視窗也照這個大小：配置重新算一次行列數
+    wezterm.time.call_after(0.5, function() wezterm.reload_configuration() end)
+  end
+  if session.restore_pending() then
+    return
+  end
+  local cols, rows = window_cells()
+  local args = cmd or {}
+  args.width = args.width or cols
+  args.height = args.height or rows
+  wezterm.mux.spawn_window(args)
+end)
+
+-- =================================================
+-- 11. 超連結規則 (Hyperlink Rules)
+-- =================================================
+-- 🚀 效能最佳化：合併多語言檔案路徑為單條正則
+-- 原來 5 條分開匹配 → 現在 1 條統一匹配，每行輸出的正則掃描次數減少 ~60%
+config.hyperlink_rules = wezterm.default_hyperlink_rules()
+
+-- 合併：Rust / Python / Lua / TS / JS / JSX / TSX 檔案路徑 → VS Code
+table.insert(config.hyperlink_rules, {
+  regex = [==[[\w.\-/\\]+\.(rs|py|lua|ts|tsx|js|jsx):(\d+)]==],
+  format = 'vscode://file/$0',
+})
+
+-- 相對路徑格式（./src/foo.rs）→ 直接作為路徑（相對路徑跳轉受限，僅供參考）
+table.insert(config.hyperlink_rules, {
+  regex = [[\b(\.{1,2}/[\w.\-/\\]+\.\w+)\b]],
+  format = '$1',
+})
+
+return config

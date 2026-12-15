@@ -76,11 +76,13 @@ pub mod clipboard;
 pub mod keyevent;
 pub mod modal;
 mod mouseevent;
+mod tabdrag;
 pub mod palette;
 pub mod paneselect;
 mod prevcursor;
 pub mod render;
 pub mod resize;
+pub mod sidebar;
 mod selection;
 pub mod spawn;
 pub mod webgpu;
@@ -138,6 +140,11 @@ pub enum TermWindowNotif {
     GetConfigOverrides(Sender<wezterm_dynamic::Value>),
     SetConfigOverrides(wezterm_dynamic::Value),
     CancelOverlayForPane(PaneId),
+    /// Cancels the overlay of the pane only if it is still this one
+    CancelThisOverlayForPane {
+        pane_id: PaneId,
+        overlay_pane_id: PaneId,
+    },
     CancelOverlayForTab {
         tab_id: TabId,
         pane_id: Option<PaneId>,
@@ -160,6 +167,7 @@ pub enum UIItemType {
     ScrollThumb,
     BelowScrollThumb,
     Split(PositionedSplit),
+    Sidebar(sidebar::SidebarItem),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,6 +197,10 @@ pub struct SemanticZoneCache {
 pub struct OverlayState {
     pub pane: Arc<dyn Pane>,
     pub key_table_state: KeyTableState,
+    /// A question about what it covers, such as whether to close it. It
+    /// sets no title of its own, and the tab bar and the window title keep
+    /// showing the title, process and directory of the panes below it.
+    pub is_prompt: bool,
 }
 
 #[derive(Default)]
@@ -363,6 +375,34 @@ enum EventState {
     InProgressWithQueued(Option<PaneId>),
 }
 
+/// What closing a tab did
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabCloseOutcome {
+    /// Put up this overlay, which asks whether to close the tab
+    Asked(PaneId),
+    /// Closed the tab
+    Closed,
+}
+
+/// The last click on the close button of a tab, see
+/// close_tab_from_close_button
+#[derive(Clone, Copy, Debug)]
+struct TabCloseButtonClick {
+    tab_id: TabId,
+    outcome: TabCloseOutcome,
+    at: Instant,
+}
+
+/// How close together two clicks have to be to make a double click
+fn double_click_time() -> Duration {
+    #[cfg(windows)]
+    let ms = unsafe { winapi::um::winuser::GetDoubleClickTime() } as u64;
+    // The same as CLICK_INTERVAL in wezterm-term, which selects words
+    #[cfg(not(windows))]
+    let ms = 500;
+    Duration::from_millis(ms)
+}
+
 pub struct TermWindow {
     pub window: Option<Window>,
     pub config: ConfigHandle,
@@ -395,6 +435,11 @@ pub struct TermWindow {
     show_scroll_bar: bool,
     tab_bar: TabBarState,
     fancy_tab_bar: Option<box_model::ComputedElement>,
+    /// The inactive tab under the mouse that fancy_tab_bar was laid out
+    /// for, and where the tabs are in it: see build_fancy_tab_bar
+    fancy_tab_bar_hovered_tab: Option<usize>,
+    file_sidebar: sidebar::Sidebar,
+    fancy_tab_bar_tabs: Vec<render::fancy_tab_bar::TabBounds>,
     pub right_status: String,
     pub left_status: String,
     last_ui_item: Option<UIItem>,
@@ -436,6 +481,8 @@ pub struct TermWindow {
     line_quad_cache: RefCell<LfuCache<LineQuadCacheKey, LineQuadCacheValue>>,
 
     last_status_call: Instant,
+    /// A tab bar redraw for an animated tab icon is already scheduled
+    tab_bar_animation_pending: bool,
     cursor_blink_state: RefCell<ColorEase>,
     blink_state: RefCell<ColorEase>,
     rapid_blink_state: RefCell<ColorEase>,
@@ -444,6 +491,12 @@ pub struct TermWindow {
 
     ui_items: Vec<UIItem>,
     dragging: Option<(UIItem, MouseEvent)>,
+    tab_drag: Option<tabdrag::TabDrag>,
+    /// Where a tab dragged in from another window would land
+    tab_drop_marker: Option<f32>,
+    /// The last click on the close button of a tab, see
+    /// close_tab_from_close_button
+    tab_close_button_click: Option<TabCloseButtonClick>,
 
     modal: RefCell<Option<Rc<dyn Modal>>>,
 
@@ -517,7 +570,7 @@ impl TermWindow {
                 let (overlay, future) = start_overlay(self, &tab, move |tab_id, term| {
                     confirm_close_window(term, mux_window_id, window, tab_id)
                 });
-                self.assign_overlay(tab.tab_id(), overlay);
+                self.assign_prompt_overlay(tab.tab_id(), overlay);
                 promise::spawn::spawn(future).detach();
 
                 // Don't close right now; let the close happen from
@@ -533,6 +586,8 @@ impl TermWindow {
         self.load_os_parameters();
 
         if self.focused.is_none() {
+            // As a menu of the system would
+            self.close_tab_menu();
             self.last_mouse_click = None;
             self.current_mouse_buttons.clear();
             self.current_mouse_capture = None;
@@ -644,15 +699,20 @@ impl TermWindow {
             pixel_max: terminal_size.pixel_width as f32,
             pixel_cell: render_metrics.cell_size.width as f32,
         };
-        let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize;
-        let padding_right = resize::effective_right_padding(&config, h_context) as usize;
+        let insets = render::card::card_insets(&config, dpi, show_tab_bar, false);
+        let padding_left =
+            config.window_padding.left.evaluate_as_pixels(h_context) as usize + insets.left;
+        let padding_right =
+            resize::effective_right_padding(&config, h_context) as usize + insets.right;
         let v_context = DimensionContext {
             dpi: dpi as f32,
             pixel_max: terminal_size.pixel_height as f32,
             pixel_cell: render_metrics.cell_size.height as f32,
         };
-        let padding_top = config.window_padding.top.evaluate_as_pixels(v_context) as usize;
-        let padding_bottom = config.window_padding.bottom.evaluate_as_pixels(v_context) as usize;
+        let padding_top =
+            config.window_padding.top.evaluate_as_pixels(v_context) as usize + insets.top;
+        let padding_bottom =
+            config.window_padding.bottom.evaluate_as_pixels(v_context) as usize + insets.bottom;
 
         let mut dimensions = Dimensions {
             pixel_width: (terminal_size.pixel_width + padding_left + padding_right) as usize,
@@ -717,6 +777,9 @@ impl TermWindow {
             show_scroll_bar: config.enable_scroll_bar,
             tab_bar: TabBarState::default(),
             fancy_tab_bar: None,
+            fancy_tab_bar_hovered_tab: None,
+            file_sidebar: sidebar::Sidebar::new(&config),
+            fancy_tab_bar_tabs: vec![],
             right_status: String::new(),
             left_status: String::new(),
             last_mouse_coords: (0, -1),
@@ -759,6 +822,7 @@ impl TermWindow {
                 &config,
             )),
             last_status_call: Instant::now(),
+            tab_bar_animation_pending: false,
             cursor_blink_state: RefCell::new(ColorEase::new(
                 config.cursor_blink_rate,
                 config.cursor_blink_ease_in,
@@ -788,6 +852,9 @@ impl TermWindow {
             semantic_zones: HashMap::new(),
             ui_items: vec![],
             dragging: None,
+            tab_drag: None,
+            tab_drop_marker: None,
+            tab_close_button_click: None,
             last_ui_item: None,
             is_click_to_focus_window: false,
             key_table_state: KeyTableState::default(),
@@ -836,6 +903,9 @@ impl TermWindow {
         )
         .await?;
         tw.borrow_mut().window.replace(window.clone());
+        if tabdrag::is_torn_off_window(mux_window_id) {
+            window.keep_on_its_monitor();
+        }
 
         Self::apply_icon(&window)?;
 
@@ -996,6 +1066,10 @@ impl TermWindow {
                 } else {
                     log::trace!("DeadKeyStatus now: {:?}", status);
                 }
+                if self.file_sidebar_composing(&status) {
+                    window.invalidate();
+                    return Ok(true);
+                }
                 self.dead_key_status = status;
                 self.update_title();
                 // Ensure that we repaint so that any composing
@@ -1120,6 +1194,9 @@ impl TermWindow {
                 self.shape_generation += 1;
                 self.shape_cache.borrow_mut().clear();
                 self.invalidate_modal();
+                // A fallback font has been loaded; tab titles that were laid
+                // out without it show placeholder boxes until rebuilt
+                self.invalidate_fancy_tab_bar();
                 window.invalidate();
             }
             TermWindowNotif::PerformAssignment {
@@ -1195,6 +1272,19 @@ impl TermWindow {
             }
             TermWindowNotif::CancelOverlayForPane(pane_id) => {
                 self.cancel_overlay_for_pane(pane_id);
+            }
+            TermWindowNotif::CancelThisOverlayForPane {
+                pane_id,
+                overlay_pane_id,
+            } => {
+                let current = self
+                    .pane_state(pane_id)
+                    .overlay
+                    .as_ref()
+                    .map(|overlay| overlay.pane.pane_id());
+                if current == Some(overlay_pane_id) {
+                    self.cancel_overlay_for_pane(pane_id);
+                }
             }
             TermWindowNotif::CancelOverlayForTab { tab_id, pane_id } => {
                 self.cancel_overlay_for_tab(tab_id, pane_id);
@@ -2090,6 +2180,44 @@ impl TermWindow {
             }
         }
         self.schedule_next_status_update();
+        self.schedule_tab_bar_animation();
+    }
+
+    /// While a program in one of this window's tabs is working or waiting
+    /// for the user (the `program_status` user var that OSC 7501 sets),
+    /// format the tab bar again every so often, so that format-tab-title
+    /// can animate its icon. Stops by itself once nothing is busy.
+    fn schedule_tab_bar_animation(&mut self) {
+        const INTERVAL: Duration = Duration::from_millis(120);
+        if self.tab_bar_animation_pending || !self.show_tab_bar {
+            return;
+        }
+        let animating = match Mux::get().get_window(self.mux_window_id) {
+            Some(window) => window.iter_tabs().any(|tab| {
+                tab.iter_panes_ignoring_zoom().iter().any(|pos| {
+                    matches!(
+                        pos.pane
+                            .copy_user_vars()
+                            .get("program_status")
+                            .map(String::as_str),
+                        Some("working" | "blocked")
+                    )
+                })
+            }),
+            None => false,
+        };
+        let Some(window) = self.window.clone().filter(|_| animating) else {
+            return;
+        };
+        self.tab_bar_animation_pending = true;
+        promise::spawn::spawn(async move {
+            Timer::after(INTERVAL).await;
+            window.notify(TermWindowNotif::Apply(Box::new(|term_window| {
+                term_window.tab_bar_animation_pending = false;
+                term_window.update_title_impl();
+            })));
+        })
+        .detach();
     }
 
     fn schedule_next_status_update(&mut self) {
@@ -2345,7 +2473,7 @@ impl TermWindow {
         let (overlay, future) = start_overlay(self, &tab, move |_tab_id, term| {
             crate::overlay::confirm::show_confirmation_overlay(term, args, gui_win, pane)
         });
-        self.assign_overlay(tab.tab_id(), overlay);
+        self.assign_prompt_overlay(tab.tab_id(), overlay);
         promise::spawn::spawn(future).detach();
     }
 
@@ -2679,6 +2807,9 @@ impl TermWindow {
             ToggleFullScreen => {
                 self.window.as_ref().unwrap().toggle_fullscreen();
             }
+            ToggleFileSidebar => {
+                self.toggle_file_sidebar_visible();
+            }
             ToggleAlwaysOnTop => {
                 let window = self.window.clone().unwrap();
                 let current_level = self.window_state.as_window_level();
@@ -2709,12 +2840,22 @@ impl TermWindow {
                 let window = self.window.clone().unwrap();
                 window.set_window_level(level.clone());
             }
+            // What is selected in the sidebar while it has the keyboard: on
+            // macOS, Cmd+C comes here through the Edit menu (261214)
+            CopyTo(dest) if self.file_sidebar_has_selection() => {
+                self.file_sidebar_copy(*dest);
+            }
             CopyTo(dest) => {
                 let text = self.selection_text(pane);
                 self.copy_to_clipboard(*dest, text);
             }
             CopyTextTo { text, destination } => {
                 self.copy_to_clipboard(*destination, text.clone());
+            }
+            // Into the sidebar's input box while it has the keyboard: on
+            // macOS, Cmd+V comes here through the Edit menu
+            PasteFrom(_) if self.file_sidebar_has_keyboard() => {
+                self.file_sidebar_paste();
             }
             PasteFrom(source) => {
                 self.paste_from_clipboard(pane, *source);
@@ -2816,7 +2957,7 @@ impl TermWindow {
                         let (overlay, future) = start_overlay(self, &tab, move |tab_id, term| {
                             confirm_quit_program(term, window, tab_id)
                         });
-                        self.assign_overlay(tab.tab_id(), overlay);
+                        self.assign_prompt_overlay(tab.tab_id(), overlay);
                         promise::spawn::spawn(future).detach();
                     }
                 }
@@ -3230,41 +3371,105 @@ impl TermWindow {
             let (overlay, future) = start_overlay_pane(self, &pane, move |pane_id, term| {
                 confirm_close_pane(pane_id, term, mux_window_id, window)
             });
-            self.assign_overlay_for_pane(pane_id, overlay);
+            self.assign_prompt_overlay_for_pane(pane_id, overlay);
             promise::spawn::spawn(future).detach();
         } else {
             mux.remove_pane(pane_id);
         }
     }
 
-    fn close_specific_tab(&mut self, tab_idx: usize, confirm: bool) {
+    fn close_specific_tab(&mut self, tab_idx: usize, confirm: bool) -> Option<TabCloseOutcome> {
         let mux = Mux::get();
         let mux_window_id = self.mux_window_id;
-        let mux_window = match mux.get_window(mux_window_id) {
-            Some(w) => w,
-            None => return,
-        };
+        let mux_window = mux.get_window(mux_window_id)?;
 
-        let tab = match mux_window.get_tab_at_idx(tab_idx) {
-            Some(tab) => Arc::clone(tab),
-            None => return,
-        };
+        let tab = Arc::clone(mux_window.get_tab_at_idx(tab_idx)?);
         drop(mux_window);
 
         let tab_id = tab.tab_id();
         if confirm && !tab.can_close_without_prompting(CloseReason::Tab) {
             if self.activate_tab(tab_idx as isize).is_err() {
-                return;
+                return None;
             }
 
             let window = self.window.clone().unwrap();
             let (overlay, future) = start_overlay(self, &tab, move |tab_id, term| {
                 confirm_close_tab(tab_id, term, mux_window_id, window)
             });
-            self.assign_overlay(tab_id, overlay);
+            let overlay_pane_id = overlay.pane_id();
+            self.assign_prompt_overlay(tab_id, overlay);
             promise::spawn::spawn(future).detach();
+            Some(TabCloseOutcome::Asked(overlay_pane_id))
         } else {
             mux.remove_tab(tab_id);
+            Some(TabCloseOutcome::Closed)
+        }
+    }
+
+    /// The close button of a tab. With
+    /// tab_close_button_double_click_closes, the first click of a double
+    /// click asks to confirm as usual and the second one answers yes.
+    /// A slower click while the prompt is up leaves it up and may start
+    /// a double click. Once a click has closed a tab, the rest of its
+    /// double click is dropped: it would land on the next tab, which
+    /// slides under the mouse.
+    fn close_tab_from_close_button(&mut self, tab_idx: usize) {
+        let last_click = self.tab_close_button_click.take();
+        if !self.config.tab_close_button_double_click_closes {
+            self.close_specific_tab(tab_idx, true);
+            return;
+        }
+
+        let mux = Mux::get();
+        let tab_id = match mux
+            .get_window(self.mux_window_id)
+            .and_then(|w| w.get_tab_at_idx(tab_idx).map(|tab| tab.tab_id()))
+        {
+            Some(tab_id) => tab_id,
+            None => return,
+        };
+        let now = Instant::now();
+
+        if let Some(click) = last_click {
+            let double_click = now.duration_since(click.at) <= double_click_time();
+            match click.outcome {
+                TabCloseOutcome::Closed => {
+                    if double_click {
+                        return;
+                    }
+                }
+                TabCloseOutcome::Asked(prompt_pane_id) => {
+                    let prompt = self
+                        .tab_state(tab_id)
+                        .overlay
+                        .as_ref()
+                        .map(|overlay| overlay.pane.pane_id());
+                    if click.tab_id == tab_id && prompt == Some(prompt_pane_id) {
+                        let outcome = if double_click {
+                            // Take the prompt down first so that its thread ends
+                            self.cancel_overlay_for_tab(tab_id, Some(prompt_pane_id));
+                            mux.remove_tab(tab_id);
+                            TabCloseOutcome::Closed
+                        } else {
+                            click.outcome
+                        };
+                        self.tab_close_button_click = Some(TabCloseButtonClick {
+                            tab_id,
+                            outcome,
+                            at: now,
+                        });
+                        return;
+                    }
+                }
+            }
+        }
+
+        if let Some(outcome) = self.close_specific_tab(tab_idx, true) {
+            self.tab_close_button_click = Some(TabCloseButtonClick {
+                tab_id,
+                outcome,
+                at: now,
+            });
         }
     }
 
@@ -3281,7 +3486,7 @@ impl TermWindow {
             let (overlay, future) = start_overlay(self, &tab, move |tab_id, term| {
                 confirm_close_tab(tab_id, term, mux_window_id, window)
             });
-            self.assign_overlay(tab_id, overlay);
+            self.assign_prompt_overlay(tab_id, overlay);
             promise::spawn::spawn(future).detach();
         } else {
             mux.remove_tab(tab_id);
@@ -3469,7 +3674,7 @@ impl TermWindow {
             .iter_tabs()
             .enumerate()
             .map(|(idx, tab)| {
-                let panes = self.get_pos_panes_for_tab(tab);
+                let panes = self.pos_panes_for_tab(tab, true);
 
                 TabInformation {
                     tab_index: idx,
@@ -3491,19 +3696,34 @@ impl TermWindow {
     }
 
     fn get_pane_information(&self) -> Vec<PaneInformation> {
-        self.get_panes_to_render()
+        let mux = Mux::get();
+        let tab = match mux.get_active_tab_for_window(self.mux_window_id) {
+            Some(tab) => tab,
+            None => return vec![],
+        };
+        self.pos_panes_for_tab(&tab, true)
             .iter()
             .map(Self::pos_pane_to_pane_info)
             .collect()
     }
 
     fn get_pos_panes_for_tab(&self, tab: &Arc<Tab>) -> Vec<PositionedPane> {
+        self.pos_panes_for_tab(tab, false)
+    }
+
+    /// The panes of the tab, with their overlays in their place. With
+    /// look_past_prompts, for describing the tab rather than drawing it, a
+    /// prompt overlay leaves the panes below it in place: see
+    /// OverlayState::is_prompt.
+    fn pos_panes_for_tab(&self, tab: &Arc<Tab>, look_past_prompts: bool) -> Vec<PositionedPane> {
         let tab_id = tab.tab_id();
+        let shown = |overlay: &OverlayState| !(look_past_prompts && overlay.is_prompt);
 
         if let Some(pane) = self
             .tab_state(tab_id)
             .overlay
             .as_ref()
+            .filter(|overlay| shown(overlay))
             .map(|overlay| overlay.pane.clone())
         {
             let size = tab.get_size();
@@ -3523,7 +3743,9 @@ impl TermWindow {
             let mut panes = tab.iter_panes();
             for p in &mut panes {
                 if let Some(overlay) = self.pane_state(p.pane.pane_id()).overlay.as_ref() {
-                    p.pane = Arc::clone(&overlay.pane);
+                    if shown(overlay) {
+                        p.pane = Arc::clone(&overlay.pane);
+                    }
                 }
             }
             panes
@@ -3586,20 +3808,58 @@ impl TermWindow {
         window.notify(TermWindowNotif::CancelOverlayForPane(pane_id));
     }
 
+    /// Like schedule_cancel_overlay_for_pane, if the overlay of the pane
+    /// is still this one: it may have been replaced by another one since
+    pub fn schedule_cancel_this_overlay_for_pane(
+        window: Window,
+        pane_id: PaneId,
+        overlay_pane_id: PaneId,
+    ) {
+        window.notify(TermWindowNotif::CancelThisOverlayForPane {
+            pane_id,
+            overlay_pane_id,
+        });
+    }
+
     pub fn assign_overlay_for_pane(&mut self, pane_id: PaneId, pane: Arc<dyn Pane>) {
+        self.assign_overlay_for_pane_impl(pane_id, pane, false);
+    }
+
+    /// Like assign_overlay_for_pane, for a prompt: see OverlayState::is_prompt
+    pub fn assign_prompt_overlay_for_pane(&mut self, pane_id: PaneId, pane: Arc<dyn Pane>) {
+        self.assign_overlay_for_pane_impl(pane_id, pane, true);
+    }
+
+    fn assign_overlay_for_pane_impl(
+        &mut self,
+        pane_id: PaneId,
+        pane: Arc<dyn Pane>,
+        is_prompt: bool,
+    ) {
         self.cancel_overlay_for_pane(pane_id);
         self.pane_state(pane_id).overlay.replace(OverlayState {
             pane,
             key_table_state: KeyTableState::default(),
+            is_prompt,
         });
         self.update_title();
     }
 
     pub fn assign_overlay(&mut self, tab_id: TabId, overlay: Arc<dyn Pane>) {
+        self.assign_overlay_impl(tab_id, overlay, false);
+    }
+
+    /// Like assign_overlay, for a prompt: see OverlayState::is_prompt
+    pub fn assign_prompt_overlay(&mut self, tab_id: TabId, overlay: Arc<dyn Pane>) {
+        self.assign_overlay_impl(tab_id, overlay, true);
+    }
+
+    fn assign_overlay_impl(&mut self, tab_id: TabId, overlay: Arc<dyn Pane>, is_prompt: bool) {
         self.cancel_overlay_for_tab(tab_id, None);
         self.tab_state(tab_id).overlay.replace(OverlayState {
             pane: overlay,
             key_table_state: KeyTableState::default(),
+            is_prompt,
         });
         self.update_title();
     }

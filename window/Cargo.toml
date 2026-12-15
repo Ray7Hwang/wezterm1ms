@@ -52,12 +52,14 @@ clipboard-win = { workspace = true, features = ["std"] }
 shared_library.workspace = true
 winapi = { workspace=true, features = [
     "dwmapi",
+    "dxgi1_3",
     "handleapi",
     "imm",
     "libloaderapi",
     "shellscalingapi",
     "synchapi",
     "sysinfoapi",
+    "unknwnbase",
     "winerror",
     "winuser",
 ]}
