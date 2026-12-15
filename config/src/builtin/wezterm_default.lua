@@ -65,15 +65,18 @@ end
 -- =================================================
 -- 0. 設定頁存的偏好（~/.wezterm-theme.json）
 -- =================================================
--- { "language": "en", "theme": "pine", "mode": "system", "opacity": true }
+-- { "language": "en", "theme": "pine", "mode": "system", "opacity": true, "font_en": "bundled", "font_zh": "auto" }
 --   language   界面的語言：en（出廠）、zh-TW、zh-CN
 --   theme      主題，見第 3 節 THEMES 的 id
 --   mode       system 跟隨系統的深色/淺色，dark 一直深色，light 一直淺色
 --   opacity    視窗半透明（Windows 11 的雲母效果、macOS 的毛玻璃）
+--   font_en    終端字型（只有 macOS）：bundled 是內建的 Maple Mono NF CN，或系統裡字型的家族名
+--   font_zh    終端的中文字型，font_en 沒有中文字形時才用得上：auto（蘋方）、bundled 或家族名
 -- 檔案不存在或寫錯時用下面的預設值。WEZTERM_THEME_FILE 給測試換檔案，不動真的偏好。
 -- 261213 以前字號也存在這裡（font_size），261214 起改寫在配置檔案裡（見下面），這裡的舊值不再讀
 local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
-local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', opacity = true }
+local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', opacity = true,
+  font_en = 'bundled', font_zh = 'auto' }
 
 local function read_prefs()
   local prefs = {}
@@ -654,9 +657,10 @@ end
 config.color_scheme = UI.scheme
 
 -- 261213：固定用內建的 Maple Mono NF CN v7.9，不讓系統裡同名的舊版替代。
-local BUNDLED_MAPLE = 'Maple Mono NF CN (WezTerm bundled)'
+-- 和字型有關的都放在 fonts 裡：Lua 一個檔案最多 200 個區域性變數，這個檔案已經快滿了
+local fonts = {}
 -- 官網試字臺選出的正文特性；標籤欄另外設定，繼續關閉連字。
-local MAPLE_FEATURES = {
+fonts.maple = { family = 'Maple Mono NF CN (WezTerm bundled)', harfbuzz_features = {
   'calt=1', 'cv01=1', 'cv02=1', 'cv05=1', 'cv06=1', 'cv08=1',
   'cv66=1', 'cv96=1', 'cv97=1', 'ss09=1', 'ss10=1', 'ss11=1',
   'zero=0', 'cv03=0', 'cv04=0', 'cv07=0', 'cv09=0', 'cv10=0', 'cv11=0',
@@ -664,19 +668,54 @@ local MAPLE_FEATURES = {
   'cv38=0', 'cv39=0', 'cv40=0', 'cv41=0', 'cv42=0', 'cv43=0', 'cv44=0',
   'cv61=0', 'cv62=0', 'cv63=0', 'cv64=0', 'cv65=0', 'cv98=0', 'cv99=0',
   'ss01=0', 'ss02=0', 'ss03=0', 'ss04=0', 'ss05=0', 'ss06=0', 'ss07=0', 'ss08=0',
-}
+} }
 -- 系統的中文字型：界面是簡體時先用簡體的，別的時候先用繁體的，另一種補它沒有的字
 local CJK_FONTS = IS_MAC and { 'PingFang TC', 'PingFang SC' } or { 'Microsoft JhengHei UI', 'Microsoft YaHei UI' }
 if LANG == 'zh-CN' then
   CJK_FONTS = { CJK_FONTS[2], CJK_FONTS[1] }
 end
-config.font = wezterm.font_with_fallback {
-  { family = BUNDLED_MAPLE, harfbuzz_features = MAPLE_FEATURES },
-  { family = 'JetBrains Mono', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } },
-  'Symbols Nerd Font Mono',
-  CJK_FONTS[1],
-  CJK_FONTS[2],
-}
+fonts.jetbrains = { family = 'JetBrains Mono', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } }
+
+-- macOS 上裝的字型（GitHub 的 PR #1，261215）：按名字排好的列表，和按家族名查的表。
+-- 列一次要把所有字型看一遍，所以只在用得上時才列：選了系統字型，或在設定頁展開列表
+function fonts.list(refresh)
+  local list = IS_MAC and builtin_fn('system_fonts')(refresh or false) or {}
+  local map = {}
+  for _, info in ipairs(list) do
+    map[info.family] = info
+  end
+  return list, map
+end
+
+-- 偏好裡選的終端字型；nil 是內建的 Maple（出廠，中英文等寬對齊），選的字型已經不在系統裡時也是
+function fonts.chosen(prefs)
+  if not IS_MAC or prefs.font_en == 'bundled' then
+    return nil
+  end
+  local _, map = fonts.list(false)
+  return map[prefs.font_en]
+end
+
+function fonts.terminal()
+  local chosen = fonts.chosen(PREFS)
+  if not chosen then
+    return { fonts.maple, fonts.jetbrains, 'Symbols Nerd Font Mono', CJK_FONTS[1], CJK_FONTS[2] }
+  end
+  local list = { chosen.family, 'Symbols Nerd Font Mono' }
+  if PREFS.font_zh == 'bundled' then
+    table.insert(list, fonts.maple)
+  elseif PREFS.font_zh ~= 'auto' then
+    local _, map = fonts.list(false)
+    if map[PREFS.font_zh] then
+      table.insert(list, PREFS.font_zh)
+    end
+  end
+  for _, font in ipairs { CJK_FONTS[1], CJK_FONTS[2], fonts.maple, fonts.jetbrains } do
+    table.insert(list, font)
+  end
+  return list
+end
+config.font = wezterm.font_with_fallback(fonts.terminal())
 -- 字號見第 0 節末尾：配置檔案那一行寫的，沒有就是 13；命令面板（Ctrl+Shift+P）、
 -- 字元選擇（Ctrl+Shift+U）原來是 14、18，也統一成 13（261214）
 config.font_size = file_font_size() or DEFAULT_FONT_SIZE
@@ -2918,6 +2957,63 @@ local function settings_keys()
   return options
 end
 
+-- “終端字型”和“中文字型”兩行（只有 macOS）：平時只寫現在用的，點“更換”才重新掃描系統字型、
+-- 展開可搜尋的列表（GLOBAL.fonts_open 記著展開的是哪一個：en 或 zh），選好就收起
+function fonts.rows(prefs)
+  local MAPLE_LABEL = T('Maple Mono (built-in)', 'Maple Mono（內建）', 'Maple Mono（内置）')
+  local rows = {}
+  local list, map = {}, {}
+  local open = wezterm.GLOBAL.fonts_open
+  if open or prefs.font_en ~= 'bundled' then
+    list, map = fonts.list(false)
+  end
+  local chosen = fonts.chosen(prefs)
+  local function name_of(info)
+    return info.localized_name ~= '' and info.localized_name or info.family
+  end
+  local function add(label, which, op, value, now, options)
+    local shown = open == which
+    table.insert(rows, { kind = 'buttons', label = label, note = now, buttons = {
+      { text = shown and T('Hide', '收起', '收起') or T('Change', '更換', '更换'), op = 'fonts', value = which } } })
+    if shown then
+      table.insert(rows, { kind = 'models', op = op, value = value, options = options,
+        placeholder = string.format(T('Search %d fonts', '搜尋 %d 個字型', '搜索 %d 个字体'), #options) })
+    end
+  end
+
+  -- 等寬的才列；自己裝的排在系統自帶的前面
+  local options = { { label = MAPLE_LABEL, value = 'bundled' } }
+  for _, own in ipairs { true, false } do
+    for _, info in ipairs(list) do
+      if info.monospace and info.user_installed == own then
+        table.insert(options, { label = name_of(info), value = info.family })
+      end
+    end
+  end
+  add(T('Font', '終端字型', '终端字体'), 'en', 'font_en', chosen and chosen.family or 'bundled',
+    chosen and name_of(chosen) or MAPLE_LABEL, options)
+
+  -- Maple 和帶中文的等寬字型用自己的中文，這一行只給沒有中文的字型
+  if chosen and not chosen.chinese then
+    local auto = T('Automatic (PingFang)', '自動（蘋方）', '自动（苹方）')
+    local zh = prefs.font_zh
+    if zh ~= 'bundled' and not map[zh] then
+      zh = 'auto'
+    end
+    options = { { label = auto, value = 'auto' }, { label = MAPLE_LABEL, value = 'bundled' } }
+    for _, own in ipairs { true, false } do
+      for _, info in ipairs(list) do
+        if info.chinese and info.user_installed == own then
+          table.insert(options, { label = name_of(info), value = info.family })
+        end
+      end
+    end
+    add(T('Chinese font', '中文字型', '中文字体'), 'zh', 'font_zh', zh,
+      zh == 'auto' and auto or zh == 'bundled' and MAPLE_LABEL or name_of(map[zh]), options)
+  end
+  return rows
+end
+
 local function settings_state(window)
   local sections = {}
 
@@ -2967,6 +3063,11 @@ local function settings_state(window)
     { kind = 'themes', label = T('Theme', '主題', '主题'), op = 'theme', value = theme.id, options = themes },
     { kind = 'step', label = T('Font size', '終端字級', '终端字号'), op = 'font_size', value = string.format('%g', size), options = sizes },
   }
+  if IS_MAC then
+    for i, row in ipairs(fonts.rows(prefs)) do
+      table.insert(looks, 3 + i, row)   -- 主題下面、字級上面
+    end
+  end
   if CAN_BLUR then
     table.insert(looks, { kind = 'switch', label = T('Translucent', '半透明', '半透明'), op = 'opacity',
       value = prefs.opacity and 'on' or 'off',
@@ -3057,6 +3158,22 @@ wezterm.on('sidebar-settings', function(window, pane, request)
   elseif op == 'mode' then
     if value ~= prefs.mode then
       local ok, e = save_pref('mode', value)
+      done(ok, ok and T('Changed', '已換好', '已换好') or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
+    end
+  elseif op == 'fonts' then
+    if wezterm.GLOBAL.fonts_open == value then
+      wezterm.GLOBAL.fonts_open = nil
+    else
+      fonts.list(true)   -- 重新掃描：剛裝的字型也在
+      wezterm.GLOBAL.fonts_open = value
+    end
+  elseif op == 'font_en' or op == 'font_zh' then
+    local _, map = fonts.list(false)
+    if not (value == 'bundled' or map[value] or (op == 'font_zh' and value == 'auto')) then
+      done(false, T('There is no such font: ', '系統裡找不到這個字型：', '系统里找不到这个字体：') .. value)
+    elseif value ~= prefs[op] then
+      wezterm.GLOBAL.fonts_open = nil   -- 選好了就收起列表
+      local ok, e = save_pref(op, value)
       done(ok, ok and T('Changed', '已換好', '已换好') or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'font_size' then

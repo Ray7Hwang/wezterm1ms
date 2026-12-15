@@ -519,7 +519,7 @@ fn enumerate_system_fonts() -> Vec<SystemFont> {
                 let item_val = CFType::wrap_under_get_rule(item);
                 if let Some(lang) = item_val.downcast::<CFString>() {
                     let s = lang.to_string();
-                    if s.len() >= 2 && s[..2].eq_ignore_ascii_case("zh") {
+                    if s.get(..2).map_or(false, |s| s.eq_ignore_ascii_case("zh")) {
                         return true;
                     }
                 }
@@ -728,5 +728,70 @@ mod test {
         );
         // Cached call matches
         assert_eq!(system_fonts(false), fonts);
+    }
+
+    /// The families of `config.font` in the built-in configuration, with
+    /// these preferences
+    #[cfg(target_os = "macos")]
+    fn terminal_families(prefs: &str) -> Vec<String> {
+        let theme = std::env::temp_dir().join(format!("wezterm_prefs_{}.json", std::process::id()));
+        std::fs::write(&theme, prefs).unwrap();
+        let before = std::env::var_os("WEZTERM_THEME_FILE");
+        std::env::set_var("WEZTERM_THEME_FILE", &theme);
+
+        let lua = crate::lua::make_lua_context(Path::new("/tmp/wezterm_test.lua")).unwrap();
+        // What other crates add to the wezterm module
+        lua.globals().set("PREFS_JSON", prefs).unwrap();
+        lua.load(
+            r#"
+local wezterm = require 'wezterm'
+wezterm.target_triple = 'aarch64-apple-darwin'
+wezterm.GLOBAL = wezterm.GLOBAL or {}
+wezterm.procinfo = wezterm.procinfo or { pid = function() return 1 end }
+wezterm.nerdfonts = wezterm.nerdfonts or setmetatable({}, { __index = function(_, k) return k end })
+wezterm.json_parse = function(s)
+  local prefs = {}
+  for k, v in s:gmatch('"([%w_]+)":"([^"]*)"') do prefs[k] = v end
+  return prefs
+end
+wezterm.json_encode = wezterm.json_encode or function() return '{}' end
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let config: mlua::Result<mlua::Table> = lua
+            .load(DEFAULT_CONFIG)
+            .set_name("=builtin:wezterm_default.lua")
+            .eval();
+
+        match before {
+            Some(v) => std::env::set_var("WEZTERM_THEME_FILE", v),
+            None => std::env::remove_var("WEZTERM_THEME_FILE"),
+        }
+        std::fs::remove_file(&theme).ok();
+
+        let font: mlua::Table = config.unwrap().get("font").unwrap();
+        let list: mlua::Table = font.get("font").unwrap();
+        list.sequence_values::<mlua::Table>()
+            .map(|f| f.unwrap().get::<_, String>("family").unwrap())
+            .collect()
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_font_of_the_terminal_on_macos() {
+        const MAPLE: &str = "Maple Mono NF CN (WezTerm bundled)";
+        // The bundled font unless another one is chosen, or when that one
+        // is gone
+        assert_eq!(terminal_families("{}")[0], MAPLE);
+        assert_eq!(terminal_families(r#"{"font_en":"No Such Font"}"#)[0], MAPLE);
+        // Chinese comes from PingFang in the language of the interface
+        let menlo = terminal_families(r#"{"font_en":"Menlo","language":"zh-CN"}"#);
+        assert_eq!(menlo[..3], ["Menlo", "Symbols Nerd Font Mono", "PingFang SC"]);
+        let menlo = terminal_families(r#"{"font_en":"Menlo"}"#);
+        assert_eq!(menlo[2], "PingFang TC");
+        // or from the font chosen for it
+        let menlo = terminal_families(r#"{"font_en":"Menlo","font_zh":"bundled"}"#);
+        assert_eq!(menlo[2], MAPLE);
     }
 }
