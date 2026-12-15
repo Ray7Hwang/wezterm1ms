@@ -32,13 +32,13 @@ fn main() {
     {
         use anyhow::Context as _;
         use std::io::Write;
-        use std::path::Path;
         let repo_dir = std::env::current_dir()
             .ok()
             .and_then(|cwd| cwd.parent().map(|p| p.to_path_buf()))
             .unwrap();
         // Beside the programs, which load them from their own folder.
         let exe_output_dir = profile_output_dir();
+        let out_dir = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
         let windows_dir = repo_dir.join("assets").join("windows");
 
         let conhost_dir = windows_dir.join("conhost");
@@ -121,7 +121,13 @@ fn main() {
             ci_tag
         };
 
-        let rcfile_name = Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("resource.rc");
+        // The rc compiler reads its input in the ANSI code page, which a repo
+        // path with non-ASCII characters may not survive. Refer to copies instead.
+        for name in &["manifest.manifest", "terminal.ico"] {
+            std::fs::copy(windows_dir.join(name), out_dir.join(name)).unwrap();
+        }
+
+        let rcfile_name = out_dir.join("resource.rc");
         let mut rcfile = std::fs::File::create(&rcfile_name).unwrap();
         println!("cargo:rerun-if-changed=../assets/windows/terminal.ico");
         write!(
@@ -161,7 +167,7 @@ BEGIN
     END
 END
 "#,
-            win = windows_dir.display().to_string().replace("\\", "\\\\"),
+            win = out_dir.display().to_string().replace("\\", "\\\\"),
             version = version,
         )
         .unwrap();

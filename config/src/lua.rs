@@ -279,6 +279,23 @@ end
         .eval::<()>()
         .context("replace package.searchers")?;
 
+        // `require 'wezterm_default'` gives the built-in configuration, for a
+        // wezterm.lua that only changes a few things of it (261204).
+        // Nothing at the top level of it may call an async function such as
+        // wezterm.run_child_process: require can't wait for those.
+        lua.load(
+            r#"
+package.preload[...] = function()
+  local wezterm = package.loaded.wezterm
+  local chunk = assert(load(wezterm.builtin_config_source(), '=builtin:wezterm_default.lua'))
+  return chunk()
+end
+        "#,
+        )
+        .set_name("=builtin-preload")
+        .call::<_, ()>(crate::builtin::DEFAULT_CONFIG_MODULE)
+        .context("register the built-in configuration module")?;
+
         wezterm_mod.set(
             "config_builder",
             lua.create_function(|lua, _: ()| {
@@ -326,6 +343,50 @@ end
         wezterm_mod.set("target_triple", crate::wezterm_target_triple())?;
         wezterm_mod.set("version", crate::wezterm_version())?;
         wezterm_mod.set("home_dir", crate::HOME_DIR.to_str())?;
+
+        // What comes inside the program (261204, see builtin.rs).
+        // Whether this is the built-in configuration, used because there is
+        // no wezterm.lua; set to true by the loader in that case only
+        wezterm_mod.set("using_builtin_config", false)?;
+        wezterm_mod.set(
+            "builtin_config_source",
+            lua.create_function(|_, ()| Ok(crate::builtin::DEFAULT_CONFIG))?,
+        )?;
+        // What the first ~/.wezterm.lua is written from (261214)
+        wezterm_mod.set(
+            "user_config_template",
+            lua.create_function(|_, ()| Ok(crate::builtin::USER_CONFIG))?,
+        )?;
+        // Path of a helper file (snip_ai.py, snippets.json), written out first
+        wezterm_mod.set(
+            "builtin_file",
+            lua.create_function(|_, name: String| {
+                crate::builtin::builtin_file(&name)
+                    .map(|p| p.to_string_lossy().to_string())
+                    .map_err(|e| mlua::Error::external(format!("{e:#}")))
+            })?,
+        )?;
+        // A working Python 3, or nil
+        wezterm_mod.set(
+            "python_path",
+            lua.create_function(|_, ()| {
+                Ok(crate::builtin::python().map(|p| p.to_string_lossy().to_string()))
+            })?,
+        )?;
+        wezterm_mod.set("python_missing_hint", crate::builtin::python_missing_hint())?;
+        // The build number of Windows, nil elsewhere
+        wezterm_mod.set(
+            "windows_build",
+            lua.create_function(|_, ()| Ok(crate::builtin::windows_build()))?,
+        )?;
+        // Starts this program again, to take over when this process quits
+        wezterm_mod.set(
+            "spawn_replacement",
+            lua.create_function(|_, ()| {
+                crate::builtin::spawn_replacement()
+                    .map_err(|e| mlua::Error::external(format!("{e:#}")))
+            })?,
+        )?;
         wezterm_mod.set(
             "running_under_wsl",
             lua.create_function(|_, ()| Ok(crate::running_under_wsl()))?,

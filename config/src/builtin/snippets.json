@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "groups": [
+    { "name": "常用", "env": [] },
+    { "name": "Git", "env": [] },
+    { "name": "macOS", "env": ["macos"] },
+    { "name": "Windows（Git Bash）", "env": ["gitbash"] },
+    { "name": "PowerShell", "env": ["pwsh"] },
+    { "name": "Linux 伺服器", "env": ["linux"] },
+    { "name": "Docker", "env": ["linux", "macos", "gitbash"] },
+    { "name": "網路", "env": ["linux", "macos", "gitbash"] }
+  ],
+  "snippets": [
+    { "id": "starter-01", "group": "常用", "name": "列出檔案（含隱藏）", "cmd": "ls -la", "run": true },
+    { "id": "starter-02", "group": "常用", "name": "當前目錄佔用空間", "cmd": "du -sh * | sort -h", "run": true },
+    { "id": "starter-03", "group": "常用", "name": "找檔案", "cmd": "find . -name '<檔名>'" },
+    { "id": "starter-04", "group": "常用", "name": "在檔案裡搜文字", "cmd": "grep -rn '<文字>' ." },
+    { "id": "starter-05", "group": "常用", "name": "看檔案末尾並跟隨", "cmd": "tail -f <檔案>" },
+    { "id": "starter-06", "group": "常用", "name": "最近的命令", "cmd": "history | tail -30", "run": true },
+
+    { "id": "starter-10", "group": "Git", "name": "看改了什麼", "cmd": "git status -sb", "run": true },
+    { "id": "starter-11", "group": "Git", "name": "最近的提交", "cmd": "git log --oneline --graph -20", "run": true },
+    { "id": "starter-12", "group": "Git", "name": "看具體改動", "cmd": "git diff", "run": true },
+    { "id": "starter-13", "group": "Git", "name": "提交全部改動", "cmd": "git add -A && git commit -m '<說明>'" },
+    { "id": "starter-14", "group": "Git", "name": "拉取最新", "cmd": "git pull --rebase", "run": true },
+    { "id": "starter-15", "group": "Git", "name": "新建並切換分支", "cmd": "git switch -c <分支名>" },
+    { "id": "starter-16", "group": "Git", "name": "暫存當前改動", "cmd": "git stash push -m '<說明>'" },
+    { "id": "starter-17", "group": "Git", "name": "放棄某個檔案的改動", "cmd": "git restore <檔案>" },
+
+    { "id": "starter-20", "group": "macOS", "name": "誰佔了埠", "cmd": "lsof -nP -iTCP:<埠> -sTCP:LISTEN" },
+    { "id": "starter-21", "group": "macOS", "name": "記憶體佔用前 10", "cmd": "ps aux -m | head -11", "run": true },
+    { "id": "starter-22", "group": "macOS", "name": "在訪達裡開啟當前目錄", "cmd": "open .", "run": true },
+    { "id": "starter-23", "group": "macOS", "name": "剪貼簿內容寫進檔案", "cmd": "pbpaste > <檔案>" },
+    { "id": "starter-24", "group": "macOS", "name": "更新 Homebrew 軟體", "cmd": "brew update && brew upgrade", "run": true },
+    { "id": "starter-25", "group": "macOS", "name": "最近 10 分鐘的系統日誌", "cmd": "log show --last 10m --style compact | tail -50", "run": true },
+
+    { "id": "starter-30", "group": "Windows（Git Bash）", "name": "誰佔了埠", "cmd": "netstat -ano | grep ':<埠>'" },
+    { "id": "starter-31", "group": "Windows（Git Bash）", "name": "按名字結束程序", "cmd": "taskkill //F //IM <程式名>.exe" },
+    { "id": "starter-32", "group": "Windows（Git Bash）", "name": "在資源管理器裡開啟當前目錄", "cmd": "explorer .", "run": true },
+    { "id": "starter-33", "group": "Windows（Git Bash）", "name": "本機 IP", "cmd": "ipconfig | grep -i ipv4", "run": true },
+    { "id": "starter-34", "group": "Windows（Git Bash）", "name": "當前路徑轉成 Windows 寫法", "cmd": "cygpath -w \"$PWD\"", "run": true },
+
+    { "id": "starter-40", "group": "PowerShell", "name": "誰佔了埠", "cmd": "Get-NetTCPConnection -LocalPort <埠> | Select-Object LocalPort,OwningProcess" },
+    { "id": "starter-41", "group": "PowerShell", "name": "記憶體佔用前 10", "cmd": "Get-Process | Sort-Object WS -Descending | Select-Object -First 10 Name,Id,@{n='MB';e={[int]($_.WS/1MB)}}", "run": true },
+    { "id": "starter-42", "group": "PowerShell", "name": "在資源管理器裡開啟當前目錄", "cmd": "explorer .", "run": true },
+    { "id": "starter-43", "group": "PowerShell", "name": "看環境變數 PATH", "cmd": "$env:Path -split ';'", "run": true },
+
+    { "id": "starter-50", "group": "Linux 伺服器", "name": "系統和核心版本", "cmd": "cat /etc/os-release; uname -a", "run": true },
+    { "id": "starter-51", "group": "Linux 伺服器", "name": "磁碟空間", "cmd": "df -h", "run": true },
+    { "id": "starter-52", "group": "Linux 伺服器", "name": "記憶體", "cmd": "free -h", "run": true },
+    { "id": "starter-53", "group": "Linux 伺服器", "name": "CPU 和記憶體佔用前 10", "cmd": "ps aux --sort=-%mem | head -11", "run": true },
+    { "id": "starter-54", "group": "Linux 伺服器", "name": "監聽的埠", "cmd": "ss -tlnp", "run": true },
+    { "id": "starter-55", "group": "Linux 伺服器", "name": "服務狀態", "cmd": "systemctl status <服務名>" },
+    { "id": "starter-56", "group": "Linux 伺服器", "name": "服務日誌（跟隨）", "cmd": "journalctl -u <服務名> -f" },
+    { "id": "starter-57", "group": "Linux 伺服器", "name": "最大的 20 個目錄", "cmd": "du -h --max-depth=2 / 2>/dev/null | sort -hr | head -20", "run": true },
+
+    { "id": "starter-60", "group": "Docker", "name": "執行中的容器", "cmd": "docker ps", "run": true },
+    { "id": "starter-61", "group": "Docker", "name": "容器日誌（跟隨）", "cmd": "docker logs -f --tail 100 <容器>" },
+    { "id": "starter-62", "group": "Docker", "name": "進入容器", "cmd": "docker exec -it <容器> sh" },
+    { "id": "starter-63", "group": "Docker", "name": "資源佔用", "cmd": "docker stats --no-stream", "run": true },
+    { "id": "starter-64", "group": "Docker", "name": "啟動 compose", "cmd": "docker compose up -d", "run": true },
+
+    { "id": "starter-70", "group": "網路", "name": "公網 IP", "cmd": "curl -s https://ifconfig.me; echo", "run": true },
+    { "id": "starter-71", "group": "網路", "name": "看網址響應頭", "cmd": "curl -sI <網址>" },
+    { "id": "starter-72", "group": "網路", "name": "測埠通不通", "cmd": "nc -vz <地址> <埠>" },
+    { "id": "starter-73", "group": "網路", "name": "複製檔案到伺服器", "cmd": "scp <本地檔案> <使用者>@<地址>:<目錄>" }
+  ]
+}

@@ -463,8 +463,10 @@ impl Window {
         let scale_factor = (conn.default_dpi() / crate::DEFAULT_DPI) as usize;
         let width = width / scale_factor;
         let height = height / scale_factor;
-        let x = x.map(|x| x / scale_factor as i32);
-        let y = y.map(|y| y / scale_factor as i32);
+        // x and y are left as they are: set_window_position takes a
+        // ScreenPoint, in pixels, and does its own scaling into points.
+        // Scaling them here as well put the window at half of the requested
+        // position on a Retina screen.
 
         let initial_pos = match (x, y) {
             (Some(x), Some(y)) => Some(ScreenPoint::new(x as isize, y as isize)),
@@ -668,6 +670,87 @@ impl Window {
             Ok(window_handle)
         }
     }
+
+    /// Finds the topmost window, of any application, that a click at `point`
+    /// would go to, and if it is one of ours, translates `point` into the
+    /// coordinates of its mouse events. `skip` is looked through. Windows of
+    /// other spaces, and those that let the mouse through, don't count.
+    pub fn topmost_at_screen_point(
+        point: ScreenPoint,
+        skip: Option<&Window>,
+    ) -> Option<(Window, Point)> {
+        let conn = Connection::get()?;
+        unsafe {
+            let cartesian = screen_point_to_cartesian(point);
+            let skip: NSInteger = match skip {
+                Some(window) => msg_send![window.ns_window, windowNumber],
+                None => 0,
+            };
+            // Only skip itself is looked through: asking for what is below
+            // it straight away would also pass over windows in front of it
+            let mut number: NSInteger = 0;
+            for _ in 0..2 {
+                number = msg_send![
+                    class!(NSWindow),
+                    windowNumberAtPoint: cartesian
+                    belowWindowWithWindowNumber: number
+                ];
+                if number <= 0 || number != skip {
+                    break;
+                }
+            }
+            if number <= 0 || number == skip {
+                return None;
+            }
+
+            let windows = conn.windows.borrow();
+            for (&id, inner) in windows.iter() {
+                let inner = match inner.try_borrow() {
+                    Ok(inner) => inner,
+                    Err(_) => continue,
+                };
+                let ns_window = *inner.window;
+                let window_number: NSInteger = msg_send![ns_window, windowNumber];
+                if window_number != number {
+                    continue;
+                }
+                // The same steps as for a mouse event, see mouse_common
+                let ns_view = *inner.view;
+                let in_window: NSPoint = msg_send![ns_window, convertPointFromScreen: cartesian];
+                let point = NSView::convertPoint_fromView_(ns_view, in_window, nil);
+                let rect = NSRect::new(NSPoint::new(0., 0.), NSSize::new(point.x, point.y));
+                let backing_rect = NSView::convertRectToBacking(ns_view, rect);
+                let client = Point::new(
+                    f64::copysign(backing_rect.size.width, point.x) as isize,
+                    f64::copysign(backing_rect.size.height, point.y) as isize,
+                );
+                return Some((
+                    Window {
+                        id,
+                        ns_window,
+                        ns_view,
+                    },
+                    client,
+                ));
+            }
+            None
+        }
+    }
+
+    /// How big a pixel of this window is in ScreenPoint pixels, which are at
+    /// the scale of the primary screen: 1 unless this window is on a screen
+    /// with another scale, such as a regular monitor next to a Retina one.
+    pub fn screen_pixels_per_pixel(&self) -> f64 {
+        unsafe {
+            let scale: CGFloat = msg_send![self.ns_window, backingScaleFactor];
+            let screens = NSScreen::screens(nil);
+            if scale <= 0. || screens.count() == 0 {
+                return 1.;
+            }
+            let primary_scale: CGFloat = msg_send![screens.objectAtIndex(0), backingScaleFactor];
+            primary_scale / scale
+        }
+    }
 }
 
 impl HasDisplayHandle for Window {
@@ -817,6 +900,25 @@ impl WindowOps for Window {
         });
     }
 
+    fn keep_on_its_monitor(&self) {
+        Connection::with_window_inner(self.id, move |inner| {
+            inner.keep_on_its_monitor();
+            Ok(())
+        });
+    }
+
+    /// Lets AppKit move the window, for a mouse down on the empty part of
+    /// the tab bar. Right away rather than through with_window_inner: that
+    /// mouse down has to still be the current event.
+    fn request_drag_move(&self) {
+        unsafe {
+            let event: id = msg_send![appkit::NSApp(), currentEvent];
+            if event != nil && event.eventType() == appkit::NSEventType::NSLeftMouseDown {
+                let () = msg_send![self.ns_window, performWindowDragWithEvent: event];
+            }
+        }
+    }
+
     fn set_text_cursor_position(&self, cursor: Rect) {
         Connection::with_window_inner(self.id, move |inner| {
             inner.set_text_cursor_position(cursor);
@@ -940,7 +1042,7 @@ impl WindowOps for Window {
 
 /// Convert from a macOS screen coordinate with the origin in the bottom left
 /// to a pixel coordinate with its origin in the top left
-fn cartesian_to_screen_point(cartesian: NSPoint) -> ScreenPoint {
+pub(crate) fn cartesian_to_screen_point(cartesian: NSPoint) -> ScreenPoint {
     unsafe {
         let screens = NSScreen::screens(nil);
         let primary = screens.objectAtIndex(0);
@@ -1327,6 +1429,48 @@ impl WindowInner {
 
     fn set_window_position(&self, coords: ScreenPoint) {
         set_window_position(*self.window, coords);
+    }
+
+    /// Moves the window, if need be, to be all within the visible part of
+    /// the screen that most of it is on: below the menu bar, clear of the
+    /// Dock. If it is too tall for that, its top stays in view.
+    fn keep_on_its_monitor(&self) {
+        unsafe {
+            let window = *self.window;
+            let frame = NSWindow::frame(window);
+            let screens = NSScreen::screens(nil);
+            let mut best: Option<(f64, NSRect)> = None;
+            for idx in 0..screens.count() {
+                let screen = screens.objectAtIndex(idx);
+                let area = NSScreen::frame(screen);
+                let width = (frame.origin.x + frame.size.width).min(area.origin.x + area.size.width)
+                    - frame.origin.x.max(area.origin.x);
+                let height = (frame.origin.y + frame.size.height)
+                    .min(area.origin.y + area.size.height)
+                    - frame.origin.y.max(area.origin.y);
+                let overlap = width.max(0.) * height.max(0.);
+                if overlap > best.map_or(0., |(overlap, _)| overlap) {
+                    best = Some((overlap, NSScreen::visibleFrame(screen)));
+                }
+            }
+            let visible = match best {
+                Some((_, visible)) => visible,
+                None => return,
+            };
+            let x = frame
+                .origin
+                .x
+                .min(visible.origin.x + visible.size.width - frame.size.width)
+                .max(visible.origin.x);
+            let y = frame
+                .origin
+                .y
+                .max(visible.origin.y)
+                .min(visible.origin.y + visible.size.height - frame.size.height);
+            if x != frame.origin.x || y != frame.origin.y {
+                NSWindow::setFrameOrigin_(window, NSPoint::new(x, y));
+            }
+        }
     }
 
     fn set_text_cursor_position(&mut self, cursor: Rect) {
@@ -2327,6 +2471,17 @@ impl WindowView {
         YES
     }
 
+    /// All of the view is ours, including the part under the titlebar, where
+    /// the tab bar is with integrated buttons. Otherwise AppKit moves the
+    /// window when a tab is dragged, without us hearing of it, rather than
+    /// letting the tab come off; and on macOS 27 it holds back clicks there
+    /// for a moment, to tell them from double clicks. The window is still
+    /// moved by the empty part of the tab bar: see request_drag_move.
+    /// A private method of NSView, also used by Zed (gpui).
+    extern "C" fn opaque_rect_for_window_move_when_in_titlebar(this: &Object, _sel: Sel) -> NSRect {
+        unsafe { NSView::bounds(this as *const Object as id) }
+    }
+
     // Tell the window/view/layer stuff that we only have a single opaque
     // thing in the window so that it can optimize rendering
     extern "C" fn is_opaque(_this: &Object, _sel: Sel) -> BOOL {
@@ -3296,6 +3451,12 @@ impl WindowView {
             cls.add_method(
                 sel!(isFlipped),
                 Self::is_flipped as extern "C" fn(&Object, Sel) -> BOOL,
+            );
+
+            cls.add_method(
+                sel!(_opaqueRectForWindowMoveWhenInTitlebar),
+                Self::opaque_rect_for_window_move_when_in_titlebar
+                    as extern "C" fn(&Object, Sel) -> NSRect,
             );
 
             cls.add_method(

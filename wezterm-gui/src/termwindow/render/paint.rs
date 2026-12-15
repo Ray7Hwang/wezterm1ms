@@ -268,9 +268,17 @@ impl crate::TermWindow {
             }
         }
 
+        self.paint_content_card(&mut layers)
+            .context("paint_content_card")?;
+
         if self.show_tab_bar {
             self.paint_tab_bar(&mut layers).context("paint_tab_bar")?;
+            self.paint_tab_drop_marker()
+                .context("paint_tab_drop_marker")?;
         }
+
+        self.paint_file_sidebar()
+            .context("paint_file_sidebar")?;
 
         self.paint_window_borders(&mut layers)
             .context("paint_window_borders")?;

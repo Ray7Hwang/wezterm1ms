@@ -12,7 +12,16 @@ fn main() {
             .unwrap();
         let windows_dir = repo_dir.join("assets").join("windows");
 
-        let rcfile_name = Path::new(&std::env::var_os("OUT_DIR").unwrap()).join("resource.rc");
+        // The rc compiler reads its input in the ANSI code page, which a repo
+        // path with non-ASCII characters may not survive. Refer to a copy instead.
+        let out_dir = Path::new(&std::env::var_os("OUT_DIR").unwrap()).to_path_buf();
+        std::fs::copy(
+            windows_dir.join("console.manifest"),
+            out_dir.join("console.manifest"),
+        )
+        .unwrap();
+
+        let rcfile_name = out_dir.join("resource.rc");
         let mut rcfile = std::fs::File::create(&rcfile_name).unwrap();
         write!(
             rcfile,
@@ -20,7 +29,7 @@ fn main() {
 #include <winres.h>
 1 RT_MANIFEST "{win}\\console.manifest"
 "#,
-            win = windows_dir.display().to_string().replace("\\", "\\\\"),
+            win = out_dir.display().to_string().replace("\\", "\\\\"),
         )
         .unwrap();
         drop(rcfile);

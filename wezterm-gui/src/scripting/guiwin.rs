@@ -67,6 +67,22 @@ impl UserData for GuiWin {
             this.window.set_window_position(euclid::point2(x, y));
             Ok(())
         });
+        methods.add_async_method("get_position", |_, this, _: ()| async move {
+            #[derive(FromDynamic, ToDynamic)]
+            struct Position {
+                x: isize,
+                y: isize,
+            }
+            impl_lua_conversion_dynamic!(Position);
+
+            let pos = this
+                .window
+                .get_window_position()
+                .await
+                .map_err(|e| anyhow::anyhow!("{:#}", e))
+                .map_err(luaerr)?;
+            Ok(pos.map(|p| Position { x: p.x, y: p.y }))
+        });
         methods.add_method("maximize", |_, this, _: ()| {
             this.window.maximize();
             Ok(())
@@ -83,6 +99,25 @@ impl UserData for GuiWin {
             this.window.focus();
             Ok(())
         });
+        // Shows the sidebar with a view: files, ai, snippets, hosts or
+        // settings; with toggle, puts the panel in if it shows that view
+        methods.add_method(
+            "show_sidebar",
+            |_, this, (view, toggle): (String, Option<bool>)| {
+                let view = crate::termwindow::sidebar::SidebarView::from_name(&view)
+                    .ok_or_else(|| {
+                        mlua::Error::external(format!(
+                            "show_sidebar: no view {view:?}; files, ai, snippets, hosts, settings"
+                        ))
+                    })?;
+                let toggle = toggle.unwrap_or(false);
+                this.window
+                    .notify(TermWindowNotif::Apply(Box::new(move |term_window| {
+                        term_window.show_file_sidebar_view(view, toggle);
+                    })));
+                Ok(())
+            },
+        );
         methods.add_method(
             "toast_notification",
             |_, _, (title, message, url, timeout): (String, String, Option<String>, Option<u64>)| {
@@ -121,6 +156,7 @@ impl UserData for GuiWin {
                 pixel_height: usize,
                 dpi: usize,
                 is_full_screen: bool,
+                is_maximized: bool,
             }
             impl_lua_conversion_dynamic!(Dims);
 
@@ -129,6 +165,7 @@ impl UserData for GuiWin {
                 pixel_height: dims.pixel_height,
                 dpi: dims.dpi,
                 is_full_screen: window_state.contains(WindowState::FULL_SCREEN),
+                is_maximized: window_state.contains(WindowState::MAXIMIZED),
                 // FIXME: expose other states here
             };
             Ok(dims)

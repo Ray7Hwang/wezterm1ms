@@ -6,6 +6,12 @@ publish = false
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+# The same program as a library: the single file executable on Windows
+# runs these commands itself (see wezterm-gui/src/selfextract.rs)
+[lib]
+name = "wezterm_cli"
+path = "src/lib.rs"
+
 [dependencies]
 anyhow.workspace = true
 chrono.workspace = true

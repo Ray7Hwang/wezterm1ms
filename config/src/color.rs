@@ -164,6 +164,12 @@ pub struct Palette {
     pub compose_fg: Option<RgbaColor>,
     /// The background color for composition/IME preview text (e.g., dictation)
     pub compose_bg: Option<RgbaColor>,
+    /// The color of text that has no color of its own in the area at the
+    /// bottom of Claude Code where you type: the prompt box, and the box
+    /// that asks a question with numbered answers. That area is found as
+    /// the rows below the second to last full-width row of `─` on the
+    /// screen. Unset, that text is drawn in `foreground` like the rest.
+    pub claude_code_input_fg: Option<RgbaColor>,
 
     pub copy_mode_active_highlight_fg: Option<ColorSpec>,
     pub copy_mode_active_highlight_bg: Option<ColorSpec>,
@@ -223,6 +229,7 @@ impl Palette {
             compose_cursor: overlay!(compose_cursor),
             compose_fg: overlay!(compose_fg),
             compose_bg: overlay!(compose_bg),
+            claude_code_input_fg: overlay!(claude_code_input_fg),
             copy_mode_active_highlight_fg: overlay!(copy_mode_active_highlight_fg),
             copy_mode_active_highlight_bg: overlay!(copy_mode_active_highlight_bg),
             copy_mode_inactive_highlight_fg: overlay!(copy_mode_inactive_highlight_fg),
@@ -354,6 +361,48 @@ impl TabBarColor {
             .set_foreground(TWColorSpec::TrueColor(*self.fg_color));
         attr
     }
+}
+
+/// The colors of what is drawn around the terminal, in steps, for the
+/// sidebar, its menus and the cards (see content_card_gap). Those not given
+/// are mixed from the colors of the tab bar.
+#[derive(Default, Debug, Clone, PartialEq, FromDynamic, ToDynamic)]
+pub struct UiColors {
+    /// Behind the cards: the same as the tab bar's background
+    #[dynamic(default)]
+    pub chrome: Option<RgbaColor>,
+    /// The panel of the sidebar
+    #[dynamic(default)]
+    pub surface: Option<RgbaColor>,
+    /// Under the mouse, boxes to type into, the AI's commands
+    #[dynamic(default)]
+    pub raised: Option<RgbaColor>,
+    /// What is selected
+    #[dynamic(default)]
+    pub selected: Option<RgbaColor>,
+    /// Menus
+    #[dynamic(default)]
+    pub popup: Option<RgbaColor>,
+    /// The outline of the cards, and lines inside them
+    #[dynamic(default)]
+    pub line: Option<RgbaColor>,
+    /// The outline of boxes to type into and of menus
+    #[dynamic(default)]
+    pub line_strong: Option<RgbaColor>,
+    /// Text, what comes second to it, such as icons, and what is small
+    /// print
+    #[dynamic(default)]
+    pub text: Option<RgbaColor>,
+    #[dynamic(default)]
+    pub text_secondary: Option<RgbaColor>,
+    #[dynamic(default)]
+    pub text_tertiary: Option<RgbaColor>,
+    /// The one color: what is on, and the main button
+    #[dynamic(default)]
+    pub accent: Option<RgbaColor>,
+    /// Text on the accent
+    #[dynamic(default)]
+    pub accent_text: Option<RgbaColor>,
 }
 
 /// Specifies the colors to use for the tab bar portion of the UI.

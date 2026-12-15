@@ -240,6 +240,9 @@ pub struct Element {
     pub max_width: Option<Dimension>,
     pub min_width: Option<Dimension>,
     pub min_height: Option<Dimension>,
+    /// Text that does not fit ends with an ellipsis rather than being
+    /// cut off in the middle of a word
+    pub ellipsis: bool,
 }
 
 impl Element {
@@ -263,6 +266,7 @@ impl Element {
             max_width: None,
             min_width: None,
             min_height: None,
+            ellipsis: false,
         }
     }
 
@@ -608,6 +612,10 @@ impl super::TermWindow {
                     None,
                 )?;
                 let mut computed_cells = vec![];
+                // Where each cell ends and whether it is a space, so that
+                // cells can be taken back to make room for an ellipsis
+                let mut cell_ends: Vec<(f32, bool)> = vec![];
+                let mut overflowed = false;
                 let mut glyph_cache = context.gl_state.glyph_cache.borrow_mut();
                 let mut pixel_width = 0.0;
                 let mut x_pos = context.bounds.min_x();
@@ -622,12 +630,14 @@ impl super::TermWindow {
                         .ok_or_else(|| anyhow!("info.cluster didn't map into string"))?;
                     if let Some(key) = BlockKey::from_str(grapheme) {
                         if pixel_width + context.width.pixel_cell >= max_x {
+                            overflowed = true;
                             break;
                         }
                         pixel_width += context.width.pixel_cell;
                         x_pos += context.width.pixel_cell;
                         let sprite = glyph_cache.cached_block(key, context.metrics)?;
                         computed_cells.push(ElementCell::Sprite(sprite));
+                        cell_ends.push((pixel_width, false));
                     } else {
                         let next_grapheme: Option<&str> = iter.peek().map(|s| *s);
                         let followed_by_space = next_grapheme == Some(" ");
@@ -645,9 +655,11 @@ impl super::TermWindow {
                             let x_pos = x_pos + (glyph.x_offset + glyph.bearing_x).get() as f32;
                             let width = texture.coords.size.width as f32 * glyph.scale as f32;
                             if x_pos + width >= max_x {
+                                overflowed = true;
                                 break;
                             }
                         } else if x_pos + glyph.x_advance.get() as f32 >= max_x {
+                            overflowed = true;
                             break;
                         }
 
@@ -657,6 +669,49 @@ impl super::TermWindow {
                         pixel_width += glyph.x_advance.get() as f32;
                         x_pos += glyph.x_advance.get() as f32;
 
+                        computed_cells.push(ElementCell::Glyph(glyph));
+                        cell_ends.push((pixel_width, grapheme == " "));
+                    }
+                }
+
+                if overflowed && element.ellipsis {
+                    let window = self.window.as_ref().unwrap().clone();
+                    let ellipsis = element.font.shape(
+                        "…",
+                        move || window.notify(TermWindowNotif::InvalidateShapeCache),
+                        BlockKey::filter_out_synthetic,
+                        element.presentation,
+                        direction,
+                        None,
+                        None,
+                    )?;
+                    if let Some(info) = ellipsis.first() {
+                        let glyph = glyph_cache.cached_glyph(
+                            info,
+                            style,
+                            false,
+                            &element.font,
+                            context.metrics,
+                            1,
+                        )?;
+                        let advance = glyph.x_advance.get() as f32;
+                        let extent = match glyph.texture.as_ref() {
+                            Some(texture) => advance.max(
+                                (glyph.x_offset + glyph.bearing_x).get() as f32
+                                    + texture.coords.size.width as f32 * glyph.scale as f32,
+                            ),
+                            None => advance,
+                        };
+                        // Take cells back until the ellipsis fits after
+                        // them, and don't leave a space in front of it
+                        while let Some(&(end, is_space)) = cell_ends.last() {
+                            if !is_space && context.bounds.min_x() + end + extent < max_x {
+                                break;
+                            }
+                            cell_ends.pop();
+                            computed_cells.pop();
+                        }
+                        pixel_width = cell_ends.last().map_or(0., |&(end, _)| end) + advance;
                         computed_cells.push(ElementCell::Glyph(glyph));
                     }
                 }
@@ -862,6 +917,10 @@ impl super::TermWindow {
         match &element.content {
             ComputedElementContent::Text(cells) => {
                 let mut pos_x = element.content_rect.min_x();
+                // The layout adds up the same advances in another order, so
+                // the last glyph that it fitted in can come out a hair past
+                // the end here; it used to be dropped then.
+                let max_x = element.content_rect.max_x() + 0.5;
                 for cell in cells {
                     if pos_x >= element.content_rect.max_x() {
                         break;
@@ -872,7 +931,7 @@ impl super::TermWindow {
                             let height = sprite.coords.height();
                             let pos_y = top + element.content_rect.min_y();
 
-                            if pos_x + width as f32 > element.content_rect.max_x() {
+                            if pos_x + width as f32 > max_x {
                                 break;
                             }
 
@@ -894,9 +953,7 @@ impl super::TermWindow {
                                     - (glyph.y_offset + glyph.bearing_y).get() as f32
                                     + element.baseline;
 
-                                if pos_x + glyph.x_advance.get() as f32
-                                    > element.content_rect.max_x()
-                                {
+                                if pos_x + glyph.x_advance.get() as f32 > max_x {
                                     break;
                                 }
                                 let pos_x = pos_x + (glyph.x_offset + glyph.bearing_x).get() as f32;
@@ -1025,22 +1082,31 @@ impl super::TermWindow {
         let mut bottom_right_width = 0.;
         let mut bottom_right_height = 0.;
 
-        if let Some(c) = &element.border_corners {
-            top_left_width = c.top_left.width;
-            top_left_height = c.top_left.height;
-            top_right_width = c.top_right.width;
-            top_right_height = c.top_right.height;
+        // On whole pixels: a corner drawn at a fractional position samples
+        // the edge of its sprite, which shows as a faint line across the
+        // element where the corner meets the rest of the background.
+        let border_rect: RectF = {
+            let r = element.border_rect;
+            let (x0, y0) = (r.min_x().round(), r.min_y().round());
+            euclid::rect(x0, y0, r.max_x().round() - x0, r.max_y().round() - y0)
+        };
 
-            bottom_left_width = c.bottom_left.width;
-            bottom_left_height = c.bottom_left.height;
-            bottom_right_width = c.bottom_right.width;
-            bottom_right_height = c.bottom_right.height;
+        if let Some(c) = &element.border_corners {
+            top_left_width = c.top_left.width.round();
+            top_left_height = c.top_left.height.round();
+            top_right_width = c.top_right.width.round();
+            top_right_height = c.top_right.height.round();
+
+            bottom_left_width = c.bottom_left.width.round();
+            bottom_left_height = c.bottom_left.height.round();
+            bottom_right_width = c.bottom_right.width.round();
+            bottom_right_height = c.bottom_right.height.round();
 
             if top_left_width > 0. && top_left_height > 0. {
                 self.poly_quad(
                     layers,
                     0,
-                    element.border_rect.origin,
+                    border_rect.origin,
                     c.top_left.poly,
                     element.border.top as isize,
                     euclid::size2(top_left_width, top_left_height),
@@ -1052,10 +1118,7 @@ impl super::TermWindow {
                 self.poly_quad(
                     layers,
                     0,
-                    euclid::point2(
-                        element.border_rect.max_x() - top_right_width,
-                        element.border_rect.min_y(),
-                    ),
+                    euclid::point2(border_rect.max_x() - top_right_width, border_rect.min_y()),
                     c.top_right.poly,
                     element.border.top as isize,
                     euclid::size2(top_right_width, top_right_height),
@@ -1068,8 +1131,8 @@ impl super::TermWindow {
                     layers,
                     0,
                     euclid::point2(
-                        element.border_rect.min_x(),
-                        element.border_rect.max_y() - bottom_left_height,
+                        border_rect.min_x(),
+                        border_rect.max_y() - bottom_left_height,
                     ),
                     c.bottom_left.poly,
                     element.border.bottom as isize,
@@ -1083,8 +1146,8 @@ impl super::TermWindow {
                     layers,
                     0,
                     euclid::point2(
-                        element.border_rect.max_x() - bottom_right_width,
-                        element.border_rect.max_y() - bottom_right_height,
+                        border_rect.max_x() - bottom_right_width,
+                        border_rect.max_y() - bottom_right_height,
                     ),
                     c.bottom_right.poly,
                     element.border.bottom as isize,
@@ -1111,9 +1174,9 @@ impl super::TermWindow {
                 layers,
                 0,
                 euclid::rect(
-                    element.border_rect.min_x() + top_left_width,
-                    element.border_rect.min_y(),
-                    element.border_rect.width() - (top_left_width + top_right_width) as f32,
+                    border_rect.min_x() + top_left_width,
+                    border_rect.min_y(),
+                    border_rect.width() - (top_left_width + top_right_width) as f32,
                     top_left_height.max(top_right_height),
                 ),
                 LinearRgba::TRANSPARENT,
@@ -1125,9 +1188,9 @@ impl super::TermWindow {
                 layers,
                 0,
                 euclid::rect(
-                    element.border_rect.min_x() + bottom_left_width,
-                    element.border_rect.max_y() - bottom_left_height.max(bottom_right_height),
-                    element.border_rect.width() - (bottom_left_width + bottom_right_width),
+                    border_rect.min_x() + bottom_left_width,
+                    border_rect.max_y() - bottom_left_height.max(bottom_right_height),
+                    border_rect.width() - (bottom_left_width + bottom_right_width),
                     bottom_left_height.max(bottom_right_height),
                 ),
                 LinearRgba::TRANSPARENT,
@@ -1139,10 +1202,10 @@ impl super::TermWindow {
                 layers,
                 0,
                 euclid::rect(
-                    element.border_rect.min_x(),
-                    element.border_rect.min_y() + top_left_height,
+                    border_rect.min_x(),
+                    border_rect.min_y() + top_left_height,
                     top_left_width.max(bottom_left_width),
-                    element.border_rect.height() - (top_left_height + bottom_left_height),
+                    border_rect.height() - (top_left_height + bottom_left_height),
                 ),
                 LinearRgba::TRANSPARENT,
             )?;
@@ -1153,10 +1216,10 @@ impl super::TermWindow {
                 layers,
                 0,
                 euclid::rect(
-                    element.border_rect.max_x() - top_right_width.max(bottom_right_width),
-                    element.border_rect.min_y() + top_right_height,
+                    border_rect.max_x() - top_right_width.max(bottom_right_width),
+                    border_rect.min_y() + top_right_height,
                     top_right_width.max(bottom_right_width),
-                    element.border_rect.height() - (top_right_height + bottom_right_height),
+                    border_rect.height() - (top_right_height + bottom_right_height),
                 ),
                 LinearRgba::TRANSPARENT,
             )?;
@@ -1167,10 +1230,10 @@ impl super::TermWindow {
                 layers,
                 0,
                 euclid::rect(
-                    element.border_rect.min_x() + top_left_width,
-                    element.border_rect.min_y() + top_right_height.min(top_left_height),
-                    element.border_rect.width() - (top_left_width + top_right_width),
-                    element.border_rect.height()
+                    border_rect.min_x() + top_left_width,
+                    border_rect.min_y() + top_right_height.min(top_left_height),
+                    border_rect.width() - (top_left_width + top_right_width),
+                    border_rect.height()
                         - (top_right_height.min(top_left_height)
                             + bottom_right_height.min(bottom_left_height)),
                 ),
@@ -1193,9 +1256,9 @@ impl super::TermWindow {
                 layers,
                 0,
                 euclid::rect(
-                    element.border_rect.min_x() + top_left_width as f32,
-                    element.border_rect.min_y(),
-                    element.border_rect.width() - (top_left_width + top_right_width) as f32,
+                    border_rect.min_x() + top_left_width as f32,
+                    border_rect.min_y(),
+                    border_rect.width() - (top_left_width + top_right_width) as f32,
                     element.border.top,
                 ),
                 colors.border.top,
@@ -1206,9 +1269,9 @@ impl super::TermWindow {
                 layers,
                 0,
                 euclid::rect(
-                    element.border_rect.min_x() + bottom_left_width as f32,
-                    element.border_rect.max_y() - element.border.bottom,
-                    element.border_rect.width() - (bottom_left_width + bottom_right_width) as f32,
+                    border_rect.min_x() + bottom_left_width as f32,
+                    border_rect.max_y() - element.border.bottom,
+                    border_rect.width() - (bottom_left_width + bottom_right_width) as f32,
                     element.border.bottom,
                 ),
                 colors.border.bottom,
@@ -1219,10 +1282,10 @@ impl super::TermWindow {
                 layers,
                 0,
                 euclid::rect(
-                    element.border_rect.min_x(),
-                    element.border_rect.min_y() + top_left_height as f32,
+                    border_rect.min_x(),
+                    border_rect.min_y() + top_left_height as f32,
                     element.border.left,
-                    element.border_rect.height() - (top_left_height + bottom_left_height) as f32,
+                    border_rect.height() - (top_left_height + bottom_left_height) as f32,
                 ),
                 colors.border.left,
             )?;
@@ -1232,10 +1295,10 @@ impl super::TermWindow {
                 layers,
                 0,
                 euclid::rect(
-                    element.border_rect.max_x() - element.border.right,
-                    element.border_rect.min_y() + top_right_height as f32,
+                    border_rect.max_x() - element.border.right,
+                    border_rect.min_y() + top_right_height as f32,
                     element.border.left,
-                    element.border_rect.height() - (top_right_height + bottom_right_height) as f32,
+                    border_rect.height() - (top_right_height + bottom_right_height) as f32,
                 ),
                 colors.border.right,
             )?;

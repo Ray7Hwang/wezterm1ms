@@ -7,6 +7,7 @@
 //! menus.
 use crate::commands::derive_command_from_key_assignment;
 use crate::inputmap::InputMap;
+use crate::overlay::menu::{self, MenuMouse, MouseAction};
 use crate::overlay::quickselect;
 use crate::overlay::selector::{apply_filter_edit, matcher_pattern, matcher_score};
 use crate::termwindow::TermWindowNotif;
@@ -22,7 +23,7 @@ use std::collections::BTreeMap;
 use termwiz::cell::{AttributeChange, CellAttributes};
 use termwiz::color::ColorAttribute;
 use termwiz::input::{InputEvent, KeyCode, KeyEvent, Modifiers, MouseButtons, MouseEvent};
-use termwiz::surface::{Change, Position};
+use termwiz::surface::{Change, CursorVisibility, Position};
 use termwiz::terminal::Terminal;
 use termwiz_funcs::truncate_right;
 use window::WindowOps;
@@ -187,6 +188,7 @@ struct LauncherState {
     alphabet: String,
     selection: String,
     always_fuzzy: bool,
+    mouse: MenuMouse,
 }
 
 impl LauncherState {
@@ -398,6 +400,21 @@ impl LauncherState {
         let launcher_label_fg = colors.launcher_label_fg;
         let launcher_label_bg = colors.launcher_label_bg;
 
+        // Pad every row to the widest one shown, so that the highlight
+        // is a bar of the same length whichever row it is on
+        let row_width = self
+            .filtered_entries
+            .iter()
+            .skip(self.top_row)
+            .take(max_items + 1)
+            .map(|entry| {
+                crate::tabbar::parse_status_text(&entry.label, CellAttributes::blank())
+                    .len()
+                    .min(max_width)
+            })
+            .max()
+            .unwrap_or(0);
+
         for (row_num, (entry_idx, entry)) in self
             .filtered_entries
             .iter()
@@ -448,7 +465,10 @@ impl LauncherState {
                 line.resize(max_width, termwiz::surface::SEQ_ZERO);
             }
             changes.append(&mut line.changes(&attr));
-            changes.push(Change::Text(" ".to_string()));
+            changes.push(Change::AllAttributes(attr.clone()));
+            changes.push(Change::Text(
+                " ".repeat(row_width.saturating_sub(line.len()) + 1),
+            ));
 
             if entry_idx == self.active_idx {
                 changes.push(AttributeChange::Reverse(false).into());
@@ -471,6 +491,14 @@ impl LauncherState {
             ]);
         }
 
+        // The cursor only means something while typing a filter; otherwise
+        // it is a stray block below the list
+        changes.push(Change::CursorVisibility(if self.filtering {
+            CursorVisibility::Visible
+        } else {
+            CursorVisibility::Hidden
+        }));
+
         term.render(&changes)
     }
 
@@ -488,18 +516,38 @@ impl LauncherState {
         }
     }
 
+    /// Select entry `idx` (clamped to the list) and scroll it into view
+    fn move_to(&mut self, idx: usize) {
+        (self.active_idx, self.top_row) = menu::select(
+            idx,
+            self.top_row,
+            self.max_items,
+            self.filtered_entries.len(),
+        );
+    }
+
     fn move_up(&mut self) {
-        self.active_idx = self.active_idx.saturating_sub(1);
-        if self.active_idx < self.top_row {
-            self.top_row = self.active_idx;
-        }
+        self.move_to(self.active_idx.saturating_sub(1));
     }
 
     fn move_down(&mut self) {
-        self.active_idx = (self.active_idx + 1).min(self.filtered_entries.len() - 1);
-        if self.active_idx > self.top_row + self.max_items {
-            self.top_row = self.active_idx.saturating_sub(self.max_items);
+        self.move_to(self.active_idx + 1);
+    }
+
+    fn handle_mouse(&mut self, x: u16, y: u16, mouse_buttons: MouseButtons) -> bool {
+        let len = self.filtered_entries.len();
+        let action = self.mouse.action(x, y, mouse_buttons);
+        if let MouseAction::Scroll { up } = action {
+            self.top_row = menu::scroll(self.top_row, up, self.max_items, len);
         }
+        if action == MouseAction::Nothing {
+            return false;
+        }
+        let Some(idx) = menu::entry_at_row(y, self.top_row, self.max_items, len) else {
+            return false;
+        };
+        self.active_idx = idx;
+        action == MouseAction::Activate && self.launch(idx)
     }
 
     fn run_loop(&mut self, term: &mut TermWizTerminal) -> anyhow::Result<()> {
@@ -509,8 +557,7 @@ impl LauncherState {
                     key: KeyCode::Char(c),
                     modifiers: Modifiers::NONE,
                 }) if !self.filtering && self.alphabet.contains(c) => {
-                    self.selection.push(c);
-                    if let Some(pos) = self.labels.iter().position(|x| *x == self.selection) {
+                    if let Some(pos) = menu::type_label_key(&mut self.selection, &self.labels, c) {
                         // since the number of labels is always <= self.max_items
                         // by construction, we have pos as usize <= self.max_items
                         // for free
@@ -596,38 +643,38 @@ impl LauncherState {
                 }) => {
                     self.move_down();
                 }
-                InputEvent::Mouse(MouseEvent {
-                    y, mouse_buttons, ..
-                }) if mouse_buttons.contains(MouseButtons::VERT_WHEEL) => {
-                    if mouse_buttons.contains(MouseButtons::WHEEL_POSITIVE) {
-                        self.top_row = self.top_row.saturating_sub(1);
-                    } else {
-                        self.top_row += 1;
-                        self.top_row = self.top_row.min(
-                            self.filtered_entries
-                                .len()
-                                .saturating_sub(self.max_items)
-                                .saturating_sub(1),
-                        );
-                    }
-                    if y > 0 && y as usize <= self.filtered_entries.len() {
-                        self.active_idx = self.top_row + y as usize - 1;
-                    }
+                InputEvent::Key(KeyEvent {
+                    key: KeyCode::PageUp,
+                    ..
+                }) => {
+                    self.move_to(
+                        self.active_idx
+                            .saturating_sub(menu::page_size(self.max_items)),
+                    );
+                }
+                InputEvent::Key(KeyEvent {
+                    key: KeyCode::PageDown,
+                    ..
+                }) => {
+                    self.move_to(self.active_idx + menu::page_size(self.max_items));
+                }
+                InputEvent::Key(KeyEvent {
+                    key: KeyCode::Home, ..
+                }) => {
+                    self.move_to(0);
+                }
+                InputEvent::Key(KeyEvent {
+                    key: KeyCode::End, ..
+                }) => {
+                    self.move_to(usize::MAX);
                 }
                 InputEvent::Mouse(MouseEvent {
-                    y, mouse_buttons, ..
+                    x,
+                    y,
+                    mouse_buttons,
+                    ..
                 }) => {
-                    if y > 0 && y as usize <= self.filtered_entries.len() {
-                        self.active_idx = self.top_row + y as usize - 1;
-
-                        if mouse_buttons == MouseButtons::LEFT {
-                            if self.launch(self.active_idx) {
-                                break;
-                            }
-                        }
-                    }
-                    if mouse_buttons != MouseButtons::NONE {
-                        // Treat any other mouse button as cancel
+                    if self.handle_mouse(x, y, mouse_buttons) {
                         break;
                     }
                 }
@@ -671,6 +718,7 @@ pub fn launcher(
         selection: String::new(),
         alphabet: args.alphabet.clone(),
         always_fuzzy: filtering,
+        mouse: MenuMouse::default(),
     };
 
     term.set_raw_mode()?;

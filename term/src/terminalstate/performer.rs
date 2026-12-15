@@ -725,6 +725,7 @@ impl<'a> Performer<'a> {
                         handler.alert(Alert::Progress(Progress::None));
                     }
                 }
+                self.program_status_reset();
 
                 self.screen.full_reset();
                 self.screen.activate_alt_screen(seqno);
@@ -777,6 +778,11 @@ impl<'a> Performer<'a> {
             }
             OperatingSystemCommand::SetHyperlink(link) => {
                 self.set_hyperlink(link);
+            }
+            OperatingSystemCommand::Unspecified(unspec)
+                if unspec.first().map(|code| code.as_slice()) == Some(b"7501") =>
+            {
+                self.program_status_osc(&unspec[1..]);
             }
             OperatingSystemCommand::Unspecified(unspec) => {
                 if self.config.log_unknown_escape_sequences() {
@@ -877,6 +883,7 @@ impl<'a> Performer<'a> {
             ) => {
                 self.fresh_line();
                 self.pen.set_semantic_type(SemanticType::Prompt);
+                self.program_status_prompt();
             }
             OperatingSystemCommand::FinalTermSemanticPrompt(
                 FinalTermSemanticPrompt::StartPrompt(_),
