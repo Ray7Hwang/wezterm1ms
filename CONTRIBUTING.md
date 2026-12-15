@@ -1,4 +1,27 @@
-# Contributing to wezterm
+# Contributing to wezterm1ms
+
+Issues and pull requests are welcome, in English, 繁體中文 or 简体中文.
+
+wezterm1ms is a fork of [WezTerm](https://github.com/wezterm/wezterm). If a problem
+also happens in the original WezTerm, please report it
+[upstream](https://github.com/wezterm/wezterm/issues), so that everyone gets the fix.
+
+1. For a bigger change, open an issue first so we can agree on the direction.
+2. Fork this repository and start your branch from `custom`.
+3. Get the code with its submodules: `git clone --recursive <your fork>`
+4. Keep each pull request to one topic, and open it against `custom`.
+5. Format only the code you change. Some files are not formatted with rustfmt yet, so
+   `cargo fmt --all` would also change files that have nothing to do with your work.
+
+[@Ray7Hwang](https://github.com/Ray7Hwang) reviews every pull request and decides what
+gets merged.
+
+The rest of this page is the original WezTerm guide. It explains how to build, test and
+find your way around the code.
+
+---
+
+## The original WezTerm guide
 
 Thanks for considering donating your time and energy!  I value any contribution,
 even if it is just to highlight a typo.
