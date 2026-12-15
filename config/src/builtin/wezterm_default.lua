@@ -3546,6 +3546,9 @@ local PROCESS_ICONS = {
 PROCESS_ICONS.rustc = PROCESS_ICONS.rust
 PROCESS_ICONS['rust-analyzer'] = PROCESS_ICONS.rust
 PROCESS_ICONS.python3 = PROCESS_ICONS.python
+-- agy（Google Antigravity CLI）：和第 9 節狀態圖示用的同一個字元
+PROCESS_ICONS.agy = 'Λ'
+PROCESS_ICONS.antigravity = 'Λ'
 
 -- 標題開頭是不是程式自己放的狀態圖示：一個非 ASCII、非中日韓文字的字元，後面跟空格。
 -- Claude Code 是 ✳（空閒）和 ◐◓◑◒、⠂⠐ 之類（幹活中），pi 是 π；有它就不再加程序圖示
@@ -3623,26 +3626,35 @@ local function display_title(tab, pane)
   return pi_title(title) or title
 end
 
--- 程式自己報的狀態（OSC 7501，261128）
--- Claude Code、pi 啟動時問終端認不認識 OSC 7501。自編譯版（261128 起）回答“認識”以後，
--- 它們把自己的狀態報上來，WezTerm 記在窗格的使用者變數裡：
+-- 程式自己報的狀態（OSC 7501，261128；261215 補上 Codex、agy）
+-- 程式啟動時問終端認不認識 OSC 7501，自編譯版回答“認識”以後，它們把自己的狀態報上來，
+-- WezTerm 記在窗格的使用者變數裡：
 --   program_status  idle 空閒、working 在幹活、blocked 等你、done 做完了、error 出錯；空字串是已清除
---   program_app     claude-code、pi……
+--   program_app     claude-code、codex、antigravity（agy）、pi……
 --   program_kind    等你什麼：permission 批准、question 回答、auth 登入
 --   program_msg     一句說明，比如 trust this folder
+--   program_exited  1：程式已經回到 shell、只留下做完了或出錯（自編譯版每秒看一次 shell 底下還有沒有程式）
+-- 261215 實測：Claude Code 2.1.347、pi 1.10、agy 1.5.31 先探測再報；Codex 0.177 不探測、直接報。
+-- agy 退出時只報 idle、不清除，所以自編譯版看到 shell 回到提示符，就把空閒、幹活、等你的記錄丟掉。
 -- 標籤前面的圖示照方案一（Y3S 專案 docs/design/終端狀態圖示-5種方案.html）：每個程式用自己的字元，
 -- 顏色和動畫表示狀態。官方版、舊的自編譯版不回答探測，這些變數一直是空的，照原來的方式顯示
 -- （Claude Code 自己在標題前放 ✳、◐◑）。探測被回答以後，Claude Code 就不再往標題裡放這些了。
--- Codex 0.158 不報 7501，只認它標題裡閃的「[ ! ] Action Required」，算等你批准
+-- 舊版 Codex（0.158 那時）不報 7501，只認它標題裡閃的「[ ! ] Action Required」，算等你批准
+-- sets_title：程式自己設標題（下面用來判斷它是不是崩了）。agy 不設，標題是它啟動的 MCP 伺服器設的
+-- （npm、cmd.exe、chrome-devtools-mcp），所以 agy 的標籤顯示資料夾名
 local STATUS_APPS = {
   -- Claude Code 輸入框上方那個轉圈，來回放。✳ 有彩色 emoji 的寫法：不加 U+FE0E（要文字樣式），
   -- WezTerm 會拿 emoji 字型把它畫成綠色，不管設的什麼顏色
-  ['claude-code'] = { glyph = '✳\u{FE0E}', color = '#d97757',
+  ['claude-code'] = { glyph = '✳\u{FE0E}', color = '#d97757', sets_title = true,
                       frames = { '·', '✢', '✳\u{FE0E}', '✶', '✻', '✽', '✻', '✶', '✳\u{FE0E}', '✢' } },
-  pi = { glyph = 'π', color = '#a497ff',
+  pi = { glyph = 'π', color = '#a497ff', sets_title = true,
          frames = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' } },
-  codex = { glyph = '❯', color = IS_DARK and '#e6e6ea' or '#3a3a3c' },
+  codex = { glyph = '❯', color = IS_DARK and '#e6e6ea' or '#3a3a3c', sets_title = true },
+  -- agy（Google Antigravity CLI）的 logo 是一道拱，用 Λ、Google 藍；轉圈用它自己狀態列上的 8 點盲文
+  antigravity = { glyph = 'Λ', color = IS_DARK and '#5b9cff' or '#1a73e8', sets_title = false, label = 'agy',
+                  frames = { '⣾', '⣽', '⣻', '⢿', '⡿', '⣟', '⣯', '⣷' } },
 }
+STATUS_APPS.agy = STATUS_APPS.antigravity
 local STATUS_OTHER = { glyph = '●', color = IS_DARK and '#a9b1d6' or '#5f6678' }   -- 別的程式報的 7501
 local STATUS_COLOR = IS_DARK
   and { blocked = '#ff9f0a', blocked_dim = '#8a5a17', done = '#30d158', error = '#ff453a' }
@@ -3676,6 +3688,23 @@ wezterm.on('window-focus-changed', function(window, pane)
   wezterm.GLOBAL['focused_' .. tostring(window:window_id())] = window:is_focused()
 end)
 
+-- 報狀態時沒帶 app（規範裡 app 可以不寫，子記錄也可能先到）：按前臺程序、標題猜是誰
+local function guess_status_app(pane)
+  if pane.domain_name == 'local' then
+    local p = proc_base(pane.foreground_process_name)
+    if p == 'claude' or p == 'codex' or p == 'agy' or p == 'antigravity' then
+      return p == 'claude' and 'claude-code' or p == 'agy' and 'antigravity' or p
+    end
+  end
+  local title = pane.title or ''
+  if title:lower():find('claude', 1, true) then
+    return 'claude-code'
+  elseif title:match('^π ') then
+    return 'pi'
+  end
+  return ''
+end
+
 -- 窗格現在報的狀態；沒報過 7501 的返回 nil
 local function program_status(tab, pane)
   local vars = pane.user_vars or {}
@@ -3683,24 +3712,39 @@ local function program_status(tab, pane)
   if not state or state == '' then
     return nil
   end
-  -- 程式崩了、沒來得及清除：標題已經變回 shell 的（bash.exe、MINGW64:/d/…），就不再算在幹活、等你。
-  -- 不看前臺程序：Claude Code 跑 hook、Bash 工具時前臺程序就是 bash，它其實還在幹活
-  if (state == 'working' or state == 'blocked') and is_shell_title(pane.title or '') then
+  local app = vars.program_app or ''
+  if app == '' then
+    app = guess_status_app(pane)
+  end
+  -- 程式崩了、沒來得及清除：自編譯版每秒看一次 shell 回沒回到提示符（見上面 program_exited），
+  -- 這裡再看一眼標題，馬上就能反應，SSH 這類看不到程序的窗格也管用：自己設標題的程式，標題已經變回
+  -- shell 的（bash.exe、MINGW64:/d/…）就不再算。不看前臺程序：Claude Code 跑 hook、Bash 工具時
+  -- 前臺程序就是 bash，它其實還在。agy 不設標題，不能這樣看
+  local info = STATUS_APPS[app]
+  if state ~= 'done' and state ~= 'error' and info and info.sets_title
+      and is_shell_title(pane.title or '') then
     return nil
   end
-  if state == 'done' then
+  if state == 'done' or state == 'error' then
     local key = seen_key(pane.pane_id)
-    if wezterm.GLOBAL[key] then
-      state = 'idle'
-    elseif tab.is_active and wezterm.GLOBAL['focused_' .. tostring(tab.window_id)] then
+    if not wezterm.GLOBAL[key] and tab.is_active
+        and wezterm.GLOBAL['focused_' .. tostring(tab.window_id)] then
       wezterm.GLOBAL[key] = true
-      state = 'idle'
+    end
+    if wezterm.GLOBAL[key] then
+      -- 看過了：程式已經退出的，圖示不再留著；還在的，做完了當空閒，出錯照舊紅色
+      if vars.program_exited == '1' then
+        return nil
+      elseif state == 'done' then
+        state = 'idle'
+      end
     end
   end
-  return { state = state, app = vars.program_app or '', kind = vars.program_kind or '' }
+  return { state = state, app = app, kind = vars.program_kind or '' }
 end
 
--- Codex 不報 7501：標題是「[ ! ] Action Required」（和「[ . ]」來回閃）時是等你批准，別的時候只顯示它的字元
+-- 舊版 Codex 不報 7501：標題是「[ ! ] Action Required」（和「[ . ]」來回閃）時是等你批准，別的時候只顯示它的字元。
+-- 新版（0.177）報了 7501 就走上面那條，用不到這裡
 local function codex_status(pane)
   local title = pane.title or ''
   if title:match('^%[ [!.] %] Action Required') then
@@ -3737,7 +3781,11 @@ end
 
 local function status_tab_title(tab, pane_obj, st, hover)
   local title = display_title(tab, pane_obj)
-  if st.app == 'codex' then
+  local info = STATUS_APPS[st.app]
+  if tab.tab_title == '' and info and info.sets_title == false then
+    -- agy 不設標題，pane.title 是它啟動的 MCP 伺服器設的，改顯示資料夾名
+    title = pane_folder(pane_obj) or info.label or st.app
+  elseif st.app == 'codex' then
     title = (title:gsub('^%[ [!.] %] Action Required ?|? ?', ''))
   elseif has_status_icon(title) then
     title = (title:gsub('^[^ ]+ ', '', 1))   -- 圖示自己畫，去掉標題里程式放的（pi 的 π）

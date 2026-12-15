@@ -271,6 +271,11 @@ pub trait Pane: Downcast + Send + Sync {
         HashMap::new()
     }
 
+    /// A program reported its state (OSC 7501) and may have gone back to the
+    /// shell since, without clearing it. A pane that can see its processes
+    /// checks and drops what the program left behind; others do nothing.
+    fn check_program_status_exit(&self) {}
+
     fn erase_scrollback(&self, _erase_mode: ScrollbackEraseMode) {}
 
     /// Called to advise on whether this pane has focus
