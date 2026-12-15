@@ -1,0 +1,24 @@
+name: Feature request
+description: Suggest an idea for wezterm1ms
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: "English, 繁體中文 and 简体中文 are all welcome."
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like to see?
+      description: Screenshots or links to similar features help a lot.
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to work on this myself
