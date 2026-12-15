@@ -30,6 +30,23 @@ const fn qd(cx: i8, cy: i8, x: i8, y: i8) -> PolyCommand {
     }
 }
 
+// The same on a grid of 12, whose lines fall on whole pixels at the usual
+// scales: for what is drawn in lines rather than filled
+const fn at(x: i8, y: i8) -> PolyCommand {
+    PolyCommand::MoveTo(BlockCoord::Frac(x, 12), BlockCoord::Frac(y, 12))
+}
+
+const fn to(x: i8, y: i8) -> PolyCommand {
+    PolyCommand::LineTo(BlockCoord::Frac(x, 12), BlockCoord::Frac(y, 12))
+}
+
+const fn bend(cx: i8, cy: i8, x: i8, y: i8) -> PolyCommand {
+    PolyCommand::QuadTo {
+        control: (BlockCoord::Frac(cx, 12), BlockCoord::Frac(cy, 12)),
+        to: (BlockCoord::Frac(x, 12), BlockCoord::Frac(y, 12)),
+    }
+}
+
 const Z: PolyCommand = PolyCommand::Close;
 
 const fn fill(path: &'static [PolyCommand]) -> Poly {
@@ -63,27 +80,6 @@ pub const CHEVRON_DOWN: &[Poly] = &[fill(&[
         qd(24, 50, 24, 49), qd(24, 48, 24, 47), qd(24, 46, 25, 46), qd(25, 45, 26, 45),
         qd(27, 45, 28, 45), qd(29, 45, 29, 46), ln(60, 77), ln(91, 46), qd(92, 45, 93, 45),
         qd(94, 45, 95, 46),
-])];
-
-/// A folder in the tree (Fluent `folder_20_filled`)
-pub const FOLDER: &[Poly] = &[fill(&[
-        mv(12, 33), qd(12, 27, 16, 22), qd(21, 18, 27, 18), ln(42, 18), qd(44, 18, 46, 19),
-        qd(48, 20, 49, 21), ln(57, 29), ln(45, 41), qd(44, 42, 44, 42), qd(43, 42, 43, 42),
-        ln(12, 42), Z, mv(12, 48), ln(12, 87), qd(12, 93, 16, 98), qd(21, 102, 27, 102),
-        ln(93, 102), qd(99, 102, 104, 98), qd(108, 93, 108, 87), ln(108, 45),
-        qd(108, 39, 104, 34), qd(99, 30, 93, 30), ln(64, 30), ln(49, 45), qd(48, 47, 46, 47),
-        qd(44, 48, 43, 48), Z,
-])];
-
-/// An expanded folder in the tree (Fluent `folder_open_20_filled`)
-pub const FOLDER_OPEN: &[Poly] = &[fill(&[
-        mv(27, 18), qd(21, 18, 16, 22), qd(12, 27, 12, 33), ln(12, 75), ln(21, 58),
-        qd(24, 54, 29, 51), qd(34, 48, 40, 48), ln(96, 48), ln(96, 45), qd(96, 39, 92, 34),
-        qd(87, 30, 81, 30), ln(58, 30), ln(49, 21), qd(48, 19, 46, 19), qd(44, 18, 43, 18), Z,
-        mv(27, 61), qd(29, 58, 32, 56), qd(36, 54, 40, 54), ln(102, 54), qd(105, 54, 108, 56),
-        qd(111, 57, 112, 60), qd(114, 63, 114, 66), qd(114, 69, 112, 72), ln(99, 94),
-        qd(97, 98, 94, 100), qd(90, 102, 86, 102), ln(24, 102), qd(21, 102, 18, 100),
-        qd(15, 99, 14, 96), qd(12, 93, 12, 90), qd(12, 87, 14, 84), Z,
 ])];
 
 /// A file in the tree (Fluent `document_20_regular`)
@@ -360,8 +356,41 @@ pub const TAB_NEW: &[Poly] = &[fill(&[
         qd(53, 6, 55, 4), qd(57, 2, 60, 2),
 ])];
 
-/// The button of the sidebar in the tab bar (Fluent `panel_right_16_regular`)
-pub const TAB_SIDEBAR: &[Poly] = &[fill(&[
+/// The bar of TAB_NEW that lies: one size down
+pub const MINUS: &[Poly] = &[fill(&[
+        mv(10, 53), ln(110, 53), qd(114, 53, 116, 55), qd(118, 57, 118, 60),
+        qd(118, 63, 116, 65), qd(114, 67, 110, 67), ln(10, 67), qd(6, 67, 4, 65),
+        qd(2, 63, 2, 60), qd(2, 57, 4, 55), qd(6, 53, 10, 53),
+])];
+
+/// A window with a panel on the right, as the icon of the button of the
+/// sidebar in the tab bar: the closed and the open panel, in the thin lines
+/// and on the pixel grid of the window buttons next to it
+const PANEL_FRAME: Poly = Poly {
+    path: &[
+        at(3, 1), to(10, 1), bend(12, 1, 12, 3), to(12, 9), bend(12, 11, 10, 11),
+        to(3, 11), bend(1, 11, 1, 9), to(1, 3), bend(1, 1, 3, 1), Z,
+    ],
+    intensity: BlockAlpha::Full,
+    style: PolyStyle::OutlineThin,
+};
+pub const TAB_SIDEBAR: &[Poly] = &[
+    PANEL_FRAME,
+    Poly {
+        path: &[at(8, 1), to(8, 11)],
+        intensity: BlockAlpha::Full,
+        style: PolyStyle::OutlineThin,
+    },
+];
+pub const TAB_SIDEBAR_OPEN: &[Poly] = &[
+    PANEL_FRAME,
+    fill(&[
+        at(8, 1), to(10, 1), bend(12, 1, 12, 3), to(12, 9), bend(12, 11, 10, 11), to(8, 11), Z,
+    ]),
+];
+
+/// Files in the sidebar, in the menu of a tab (Fluent `panel_right_16_regular`)
+pub const MENU_SIDEBAR: &[Poly] = &[fill(&[
         mv(118, 36), qd(117, 26, 111, 19), qd(104, 12, 94, 12), ln(26, 12), qd(16, 12, 9, 19),
         qd(3, 26, 2, 36), ln(2, 84), qd(3, 94, 9, 101), qd(16, 108, 26, 108), ln(94, 108),
         qd(104, 108, 111, 101), qd(117, 94, 118, 84), Z, mv(70, 22), ln(70, 98), ln(26, 98),
@@ -472,19 +501,6 @@ pub const SEARCH: &[Poly] = &[fill(&[
         qd(84, 78, 87, 71), qd(90, 64, 90, 57), qd(90, 45, 83, 36), qd(76, 28, 64, 25),
         qd(53, 22, 42, 27), qd(32, 32, 27, 43), qd(22, 54, 25, 65), qd(28, 76, 37, 83),
         qd(46, 90, 58, 90), qd(69, 90, 78, 82),
-])];
-
-/// Show only the groups that fit the pane (Fluent `filter_20_regular`)
-pub const FILTER: &[Poly] = &[fill(&[
-        mv(45, 78), ln(75, 78), qd(76, 78, 77, 79), qd(78, 79, 78, 81), qd(78, 82, 78, 83),
-        qd(77, 84, 76, 84), ln(45, 84), qd(44, 84, 43, 83), qd(42, 83, 42, 81),
-        qd(42, 80, 42, 79), qd(43, 78, 44, 78), Z, ln(75, 78), Z, mv(33, 54), ln(87, 54),
-        qd(88, 54, 89, 55), qd(90, 55, 90, 57), qd(90, 58, 90, 59), qd(89, 60, 88, 60),
-        ln(33, 60), qd(32, 60, 31, 59), qd(30, 59, 30, 57), qd(30, 56, 30, 55),
-        qd(31, 54, 32, 54), Z, ln(87, 54), Z, mv(21, 30), ln(99, 30), qd(100, 30, 101, 31),
-        qd(102, 31, 102, 33), qd(102, 34, 102, 35), qd(101, 36, 100, 36), ln(21, 36),
-        qd(20, 36, 19, 35), qd(18, 35, 18, 33), qd(18, 32, 18, 31), qd(19, 30, 20, 30), Z,
-        ln(99, 30), Z,
 ])];
 
 /// Log in to a host in a new tab (Fluent `plug_connected_20_regular`)

@@ -16,8 +16,8 @@ use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
 
 // The buttons' icons are Fluent UI System Icons, as in the sidebar
 use crate::termwindow::sidebar::icons::{
-    TAB_CLOSE as X_BUTTON, TAB_NEW as PLUS_BUTTON, TAB_SETTINGS as GEAR_BUTTON,
-    TAB_SIDEBAR as SIDEBAR_BUTTON,
+    TAB_CLOSE as X_BUTTON, TAB_NEW as PLUS_BUTTON, TAB_SETTINGS as GEAR_BUTTON, TAB_SIDEBAR,
+    TAB_SIDEBAR_OPEN,
 };
 
 impl crate::TermWindow {
@@ -95,13 +95,9 @@ impl crate::TermWindow {
             let new_tab_hover = colors.new_tab_hover();
             // The sidebar's button is in the accent color of the sidebar
             // while the sidebar shows
-            let sidebar_on = (item.item == TabBarItem::SidebarButton
-                && self.file_sidebar_visible())
-            .then(|| {
-                palette
-                    .resolve_fg(wezterm_term::color::ColorAttribute::PaletteIndex(12))
-                    .to_linear()
-            });
+            // Its icon tells whether the sidebar is open: the panel is filled
+            let sidebar_open =
+                item.item == TabBarItem::SidebarButton && self.file_sidebar_visible();
             let active_tab = colors.active_tab();
             let is_bottom = self.config.tab_bar_at_bottom;
 
@@ -168,10 +164,10 @@ impl crate::TermWindow {
                         line_width: (metrics.cell_size.height as f32 / 16.).round().max(1.)
                             as isize,
                         poly: SizedPoly {
-                            poly: if item.item == TabBarItem::SidebarButton {
-                                SIDEBAR_BUTTON
-                            } else {
-                                GEAR_BUTTON
+                            poly: match item.item {
+                                TabBarItem::SidebarButton if sidebar_open => TAB_SIDEBAR_OPEN,
+                                TabBarItem::SidebarButton => TAB_SIDEBAR,
+                                _ => GEAR_BUTTON,
                             },
                             width: Dimension::Pixels(metrics.cell_size.height as f32 / 2.),
                             height: Dimension::Pixels(metrics.cell_size.height as f32 / 2.),
@@ -184,14 +180,12 @@ impl crate::TermWindow {
                 .colors(ElementColors {
                     border: BorderColor::default(),
                     bg: new_tab.bg_color.to_linear().into(),
-                    text: sidebar_on.unwrap_or(new_tab.fg_color.to_linear()).into(),
+                    text: new_tab.fg_color.to_linear().into(),
                 })
                 .hover_colors(Some(ElementColors {
                     border: BorderColor::default(),
                     bg: new_tab_hover.bg_color.to_linear().into(),
-                    text: sidebar_on
-                        .unwrap_or(new_tab_hover.fg_color.to_linear())
-                        .into(),
+                    text: new_tab_hover.fg_color.to_linear().into(),
                 })),
                 TabBarItem::Tab { active, .. } if active => element
                     .vertical_align(tab_vertical_alignment)
@@ -448,22 +442,13 @@ impl crate::TermWindow {
                         tab_bar_height,
                     ))
                 }
-                TabBarItem::SidebarButton => {
-                    let mut elem = card_settings_button(
-                        item_to_elem(item),
-                        &metrics,
-                        self.dimensions.dpi as f32,
-                        tab_bar_height,
-                    );
-                    // Lit while the sidebar shows
-                    if self.file_sidebar_visible() {
-                        let accent = palette
-                            .resolve_fg(ColorAttribute::PaletteIndex(12))
-                            .to_linear();
-                        elem.colors.text = accent.into();
-                    }
-                    right_eles.push(elem)
-                }
+                // Lit while the sidebar shows, see sidebar_on
+                TabBarItem::SidebarButton => right_eles.push(card_settings_button(
+                    item_to_elem(item),
+                    &metrics,
+                    self.dimensions.dpi as f32,
+                    tab_bar_height,
+                )),
             }
         }
 
@@ -841,6 +826,8 @@ const X_PADDING: f32 = 0.22;
 const PLUS_GLYPH: f32 = 0.46;
 // The gear has more detail than the plus, so it is drawn a little larger
 const GEAR_GLYPH: f32 = 0.6;
+// The icon of the sidebar's button, a little larger than the window buttons'
+const SIDEBAR_GLYPH_PT: f32 = 9.;
 // 7.5pt of icon between 7.5pt of padding, for the Windows style buttons
 const WINDOW_BUTTON_HEIGHT_PT: f32 = 22.5;
 // The empty bar kept in front of the buttons on the right when the tabs fill
@@ -1048,22 +1035,32 @@ fn card_settings_button(
         height -= 1.;
     }
     let inner = height - 2.; // 1px border on either side
-    let mut glyph = (GEAR_GLYPH * cell_height).round();
-    if (inner - glyph) % 2. != 0. {
-        glyph += 1.;
-    }
+    let lines = matches!(elem.item_type, Some(UIItemType::TabBar(TabBarItem::SidebarButton)));
+    let glyph = if lines {
+        // Drawn in lines on a grid: any other size would blur them
+        (SIDEBAR_GLYPH_PT * dpi / 72.).round()
+    } else {
+        let glyph = (GEAR_GLYPH * cell_height).round();
+        glyph + (inner - glyph).abs() % 2.
+    };
     if let ElementContent::Poly { poly, .. } = &mut elem.content {
         poly.width = Dimension::Pixels(glyph);
         poly.height = Dimension::Pixels(glyph);
     }
-    let padding = ((inner - glyph) / 2.).max(0.);
+    let before = ((inner - glyph) / 2.).floor().max(0.);
+    let after = (inner - glyph - before).max(0.);
     elem.margin = BoxDimension {
         left: Dimension::Points(3.),
         right: Dimension::Points(6.),
         top: Dimension::Pixels(0.),
         bottom: Dimension::Pixels(0.),
     };
-    elem.padding = BoxDimension::new(Dimension::Pixels(padding));
+    elem.padding = BoxDimension {
+        left: Dimension::Pixels(before),
+        right: Dimension::Pixels(after),
+        top: Dimension::Pixels(before),
+        bottom: Dimension::Pixels(after),
+    };
     round_card(&mut elem);
     elem
 }

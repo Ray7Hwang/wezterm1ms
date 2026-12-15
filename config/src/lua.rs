@@ -373,7 +373,15 @@ end
                 Ok(crate::builtin::python().map(|p| p.to_string_lossy().to_string()))
             })?,
         )?;
-        wezterm_mod.set("python_missing_hint", crate::builtin::python_missing_hint())?;
+        // What to tell someone without Python 3, in a language of ui_language
+        wezterm_mod.set(
+            "python_missing_hint",
+            lua.create_function(|_, lang: String| {
+                use std::convert::TryFrom;
+                let lang = crate::UiLanguage::try_from(lang).unwrap_or_default();
+                Ok(crate::builtin::python_missing_hint(lang))
+            })?,
+        )?;
         // The build number of Windows, nil elsewhere
         wezterm_mod.set(
             "windows_build",

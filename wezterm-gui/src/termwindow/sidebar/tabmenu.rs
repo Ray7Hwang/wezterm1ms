@@ -1,9 +1,7 @@
 //! The menu of a tab (261212): a right click on a tab shows it at the
 //! mouse, in place of the tab navigator that wezterm shows there.
 //!
-//! What is in it follows what runs in the tab. A card at the top tells
-//! what the tab is: the program, the whole directory or the host, and the
-//! status the program reports (OSC 7501). The first group is for that
+//! What is in it follows what runs in the tab. The first group is for that
 //! kind of tab: Claude Code gets the command that resumes its session,
 //! ssh the host, a shell its directory. Then come what any tab has
 //! (duplicate, rename, split, windows, all tabs) and closing.
@@ -30,12 +28,11 @@ use crate::spawn::SpawnWhere;
 use crate::termwindow::box_model::*;
 use crate::termwindow::modal::Modal;
 use crate::termwindow::{TermWindow, TermWindowNotif};
-use crate::utilsprites::RenderMetrics;
 use config::keyassignment::{
     ClipboardCopyDestination, KeyAssignment, PaneDirection, SpawnCommand, SpawnTabDomain,
     SplitPane, SplitSize,
 };
-use config::{Dimension, TermConfig};
+use config::{t, tf, Dimension, TermConfig};
 use mux::pane::{CachePolicy, CloseReason, PaneId};
 use mux::tab::TabId;
 use mux::window::WindowId as MuxWindowId;
@@ -55,8 +52,7 @@ const ROW: f32 = 28.;
 const GROUP: f32 = 24.;
 const SEP: f32 = 9.;
 const ICON: f32 = 16.;
-const TILE: f32 = 36.;
-const MIN_WIDTH: f32 = 270.;
+const MIN_WIDTH: f32 = 232.;
 const MAX_WIDTH: f32 = 460.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -74,8 +70,6 @@ struct Info {
     pane_id: PaneId,
     kind: Kind,
     title: String,
-    /// The program in front, when it is no shell
-    program: String,
     /// program_status: idle, working, blocked, done or error
     status: Option<String>,
     /// The directory, for a pane on this computer, with the separators of
@@ -242,6 +236,7 @@ struct Palette {
     bg: LinearRgba,
     edge: LinearRgba,
     text: LinearRgba,
+    icon: LinearRgba,
     dim: LinearRgba,
     hover: LinearRgba,
     danger: LinearRgba,
@@ -272,10 +267,6 @@ fn text_colors(c: LinearRgba) -> ElementColors {
         bg: LinearRgba::TRANSPARENT.into(),
         text: c.into(),
     }
-}
-
-fn is_light(c: LinearRgba) -> bool {
-    0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2 > 0.3
 }
 
 /// The argument of ssh that is the destination: the first that is no
@@ -365,17 +356,6 @@ fn open_dir(dir: String) {
             std::thread::spawn(move || child.wait());
         }
         Err(err) => log::error!("opening {dir}: {err:#}"),
-    }
-}
-
-fn status_label(status: &str) -> Option<&'static str> {
-    match status {
-        "working" => Some("正在執行"),
-        "blocked" => Some("等你確認"),
-        "done" => Some("已完成"),
-        "error" => Some("出錯"),
-        "idle" => Some("空閒"),
-        _ => None,
     }
 }
 
@@ -514,58 +494,33 @@ impl TabMenu {
         w
     }
 
-    /// A key label such as Shift+Alt+→: in the monospace font every char
-    /// is a cell, and one that isn't ASCII, as → is, two; shaping alone
-    /// makes → narrower than the line of text it is laid out in
+    /// A key label such as Shift+Alt+→: → comes from another font than the
+    /// rest, and shaping alone makes it narrower than the line of text it
+    /// is laid out in, so that such a label is given a cell for a char and
+    /// two for the →
     fn keys_width(&self, term: &TermWindow, kit: &Kit, keys: &str) -> f32 {
+        if keys.is_ascii() {
+            return self.measure(term, kit, keys);
+        }
         let cell = kit.font.metrics().cell_width.get() as f32;
         let cells: usize = keys.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
         self.measure(term, kit, keys).max(cells as f32 * cell)
     }
 
-    /// The text, cut at the front to fit: a directory's end matters most
-    fn fit_front(&self, term: &TermWindow, kit: &Kit, text: &str, width: f32) -> String {
-        if self.measure(term, kit, text) <= width {
-            return text.to_string();
-        }
-        let chars: Vec<char> = text.chars().collect();
-        let (mut lo, mut hi) = (1, chars.len());
-        // The fewest characters to drop for "…" and the rest to fit
-        while lo < hi {
-            let mid = (lo + hi) / 2;
-            let s: String = std::iter::once('…').chain(chars[mid..].iter().copied()).collect();
-            if term.sidebar_measure(kit, &s) <= width {
-                hi = mid;
-            } else {
-                lo = mid + 1;
-            }
-        }
-        std::iter::once('…').chain(chars[lo.min(chars.len())..].iter().copied()).collect()
-    }
-
     fn palette(kit: &Kit) -> Palette {
         let c = &kit.colors;
-        let light = is_light(c.bg);
-        let toward = if light {
-            LinearRgba(0., 0., 0., 1.)
-        } else {
-            LinearRgba(1., 1., 1., 1.)
-        };
-        let bg = if light {
-            mix(c.bg, toward, 0.0)
-        } else {
-            mix(c.bg, c.text, 0.06)
-        };
-        let danger = if light { c.ansi[1] } else { c.ansi[9] };
+        let bg = c.popup;
+        let danger = c.danger;
         Palette {
             bg,
-            edge: mix(bg, c.text, 0.22),
-            text: mix(c.text, toward, 0.45),
-            dim: mix(bg, c.text, 0.68),
-            hover: mix(bg, c.text, 0.12),
+            edge: c.edge_strong,
+            text: c.text,
+            icon: c.icon,
+            dim: c.dim,
+            hover: c.selected,
             danger,
-            armed: mix(bg, danger, 0.22),
-            sep: mix(bg, c.text, 0.14),
+            armed: mix(bg, danger, 0.18),
+            sep: c.edge,
         }
     }
 
@@ -630,13 +585,15 @@ impl TabMenu {
         width: f32,
     ) -> anyhow::Result<ComputedElement> {
         let mut element = Element::new(&kit.font, ElementContent::Text(text.to_string()))
-            .max_width(Some(Dimension::Pixels(width.max(0.))))
+            // A pixel more, as in `Kit::text`: what was measured can come out
+            // a fraction short
+            .max_width(Some(Dimension::Pixels(width.max(0.).ceil() + 1.)))
             .colors(text_colors(color));
         element.ellipsis = true;
         kit.layout(
             term,
             &element,
-            euclid::rect(x, y, width.max(0.) + kit.px(2.), kit.cell_height()),
+            euclid::rect(x, y, width.max(0.) + kit.px(4.), kit.cell_height()),
         )
     }
 
@@ -715,7 +672,7 @@ impl TabMenu {
                     } else if armed || (item.danger && is_selected) {
                         pal.danger
                     } else {
-                        pal.dim
+                        pal.icon
                     };
                     let icon = kit.px(ICON);
                     let ix = x + kit.px(10.);
@@ -771,44 +728,28 @@ impl TabMenu {
     }
 
     fn compute(&self, term: &mut TermWindow) -> anyhow::Result<Vec<ComputedElement>> {
-        let font = term.fonts.sidebar_font()?;
-        let metrics = RenderMetrics::with_font_metrics(&font.metrics());
         let colors = term.file_sidebar_colors();
         let scale = ui_scale(&term.config, term.dimensions.dpi);
-        let kit = Kit {
-            font,
-            metrics,
-            colors,
-            scale,
-            zindex: 100,
-            line_width: (1.3 * scale).round().max(1.) as isize,
-        };
+        let kit = Kit::new(term, colors, scale, 100)?;
         let pal = Self::palette(&kit);
         let term = &*term;
-        let info = &self.info;
-        let cell = kit.cell_height();
         let win_w = term.dimensions.pixel_width as f32;
         let win_h = term.dimensions.pixel_height as f32;
         let pad = kit.px(PAD);
 
-        // ---- Width: the widest row, or the card's title and status
+        // ---- Width: the widest row
         let mut width = kit.px(MIN_WIDTH);
         for row in &self.rows {
             if let Row::Item(item) = row {
                 width = width.max(self.row_width(term, &kit, item));
             }
         }
-        let status = info.status.as_deref().and_then(status_label);
-        let pill_w = status.map_or(0., |s| self.measure(term, &kit, s) + kit.px(16.));
-        let card_text_x = kit.px(8.) + kit.px(TILE) + kit.px(12.);
-        width = width
-            .max(card_text_x + self.measure(term, &kit, &info.title) + kit.px(8.) + pill_w + kit.px(12.))
+        let width = width
             .min(kit.px(MAX_WIDTH))
             .min(win_w - kit.px(8.) - 2. * pad);
         let panel_w = width + 2. * pad;
 
-        let card_h = (kit.px(8.) * 2. + cell * 2. + kit.px(2.)).max(kit.px(TILE) + kit.px(16.));
-        let panel_h = pad * 2. + card_h + kit.px(SEP) + Self::rows_height(&kit, &self.rows);
+        let panel_h = pad * 2. + Self::rows_height(&kit, &self.rows);
 
         let x = self.anchor.0.min(win_w - panel_w - kit.px(4.)).max(kit.px(4.));
         let mut y = self.anchor.1 + kit.px(4.);
@@ -821,94 +762,7 @@ impl TabMenu {
         let mut hits = vec![];
         Self::panel(term, &kit, &pal, main, &mut out)?;
 
-        // ---- The card
-        let cx = x + pad;
-        let cy = y + pad;
-        let (tile_poly, tint) = match info.kind {
-            Kind::Claude => (AI_VIEW, LinearRgba::with_srgba(0xd9, 0x77, 0x57, 0xff)),
-            Kind::Ssh => (HOSTS_VIEW, kit.colors.ansi[14]),
-            Kind::Program => (TERMINAL, kit.colors.ansi[11]),
-            Kind::Shell => (TERMINAL, pal.text),
-        };
-        let tile = kit.px(TILE);
-        let tile_rect = euclid::rect(
-            cx + kit.px(8.),
-            cy + ((card_h - tile) / 2.).round(),
-            tile,
-            tile,
-        );
-        out.push(kit.layout(
-            term,
-            &field::rounded(&kit, &tile_rect, mix(pal.bg, tint, 0.2), kit.px(8.)),
-            tile_rect,
-        )?);
-        let glyph = kit.px(20.);
-        let glyph_rect = euclid::rect(
-            tile_rect.min_x() + ((tile - glyph) / 2.).round(),
-            tile_rect.min_y() + ((tile - glyph) / 2.).round(),
-            glyph,
-            glyph,
-        );
-        out.push(kit.layout(term, &kit.icon(tile_poly, glyph, tint), glyph_rect)?);
-
-        let tx = cx + card_text_x;
-        let text_w = x + panel_w - pad - kit.px(10.) - tx;
-        let line1 = cy + ((card_h - cell * 2. - kit.px(2.)) / 2.).floor();
-        let title_w = self
-            .measure(term, &kit, &info.title)
-            .min(text_w - if pill_w > 0. { pill_w + kit.px(8.) } else { 0. });
-        out.push(Self::text(term, &kit, &info.title, pal.text, tx, line1, title_w)?);
-        if let Some(label) = status {
-            let color = match info.status.as_deref() {
-                Some("working") => kit.colors.accent,
-                Some("blocked") => kit.colors.ansi[11],
-                Some("done") => kit.colors.ansi[10],
-                Some("error") => pal.danger,
-                _ => pal.dim,
-            };
-            let pill = euclid::rect(tx + title_w + kit.px(8.), line1, pill_w, cell);
-            out.push(kit.layout(
-                term,
-                &field::rounded(&kit, &pill, mix(pal.bg, color, 0.18), (cell / 2.).floor()),
-                pill,
-            )?);
-            out.push(Self::text(
-                term,
-                &kit,
-                label,
-                color,
-                pill.min_x() + kit.px(8.),
-                line1,
-                pill_w - kit.px(16.),
-            )?);
-        }
-        let place = match (&info.ssh, &info.cwd) {
-            (Some(ssh), _) => ssh.target.clone(),
-            (None, Some(cwd)) => cwd.clone(),
-            (None, None) if !info.program.is_empty() => format!("執行 {}", info.program),
-            _ => String::new(),
-        };
-        let place = self.fit_front(term, &kit, &place, text_w);
-        out.push(Self::text(
-            term,
-            &kit,
-            &place,
-            pal.dim,
-            tx,
-            line1 + cell + kit.px(2.),
-            text_w,
-        )?);
-
-        // ---- The rows
-        let sep_y = cy + card_h;
-        let line = euclid::rect(
-            x + pad + kit.px(4.),
-            sep_y + (kit.px(SEP) / 2.).floor(),
-            width - kit.px(8.),
-            1.,
-        );
-        out.push(kit.layout(term, &rule(&kit, line.width(), pal.sep), line)?);
-        let rows_y = sep_y + kit.px(SEP);
+        let rows_y = y + pad;
         self.draw_rows(
             term, &kit, &pal, Level::Main, &self.rows, x + pad, rows_y, width, &mut out, &mut hits,
         )?;
@@ -1362,7 +1216,6 @@ impl TermWindow {
             pane_id,
             kind,
             title,
-            program: if is_shell { String::new() } else { base },
             status,
             cwd,
             ssh,
@@ -1385,76 +1238,72 @@ impl TermWindow {
         let has_dir = info.cwd.is_some();
         let dir_items = |rows: &mut Vec<Row>, files: bool| {
             rows.push(Row::Item(
-                Item::new("開啟所在資料夾", FILES_VIEW, Act::OpenDir).enabled(has_dir),
+                Item::new(t!("Open folder", "開啟所在資料夾", "打开所在文件夹"), FILES_VIEW, Act::OpenDir).enabled(has_dir),
             ));
             if files && sidebar {
                 rows.push(Row::Item(
-                    Item::new("在側邊欄顯示檔案", TAB_SIDEBAR, Act::ShowFiles)
+                    Item::new(t!("Show files in sidebar", "在側邊欄顯示檔案", "在侧边栏显示文件"), MENU_SIDEBAR, Act::ShowFiles)
                         .keys(self.tab_menu_keys(&KeyAssignment::ToggleFileSidebar))
                         .enabled(has_dir),
                 ));
             }
             rows.push(Row::Item(
-                Item::new("複製目錄路徑", MENU_LINK, Act::CopyDir).enabled(has_dir),
+                Item::new(t!("Copy folder path", "複製目錄路徑", "复制目录路径"), MENU_LINK, Act::CopyDir).enabled(has_dir),
             ));
         };
         match info.kind {
             Kind::Claude => {
-                rows.push(Row::Group("Claude Code".to_string()));
                 let session = info.session.as_ref();
                 rows.push(Row::Item(
-                    Item::new("複製會話恢復命令", MENU_KEY, Act::CopyResume)
+                    Item::new(t!("Copy resume command", "複製會話恢復命令", "复制会话恢复命令"), MENU_KEY, Act::CopyResume)
                         .hint("claude --resume")
                         .enabled(session.is_some()),
                 ));
                 rows.push(Row::Item(
-                    Item::new("開啟會話記錄所在資料夾", MENU_HISTORY, Act::RevealTranscript)
+                    Item::new(t!("Open transcript folder", "開啟會話記錄所在資料夾", "打开会话记录所在文件夹"), MENU_HISTORY, Act::RevealTranscript)
                         .enabled(session.map_or(false, |s| !s.transcript.is_empty())),
                 ));
                 rows.push(Row::Item(
-                    Item::new("開啟所在資料夾", FILES_VIEW, Act::OpenDir).enabled(has_dir),
+                    Item::new(t!("Open folder", "開啟所在資料夾", "打开所在文件夹"), FILES_VIEW, Act::OpenDir).enabled(has_dir),
                 ));
             }
             Kind::Ssh => {
-                rows.push(Row::Group("SSH".to_string()));
                 let ssh = info.ssh.as_ref();
                 rows.push(Row::Item(
-                    Item::new("複製 ssh 命令", COPY, Act::CopySsh)
+                    Item::new(t!("Copy ssh command", "複製 ssh 命令", "复制 ssh 命令"), COPY, Act::CopySsh)
                         .enabled(ssh.map_or(false, |s| !s.argv.is_empty())),
                 ));
-                rows.push(Row::Item(Item::new("複製主機地址", MENU_LINK, Act::CopyHost)));
+                rows.push(Row::Item(Item::new(t!("Copy host address", "複製主機地址", "复制主机地址"), MENU_LINK, Act::CopyHost)));
                 if sidebar {
                     rows.push(Row::Item(Item::new(
-                        "在側邊欄主機裡顯示",
+                        t!("Show in sidebar hosts", "在側邊欄主機裡顯示", "在侧边栏主机里显示"),
                         HOSTS_VIEW,
                         Act::ShowHosts,
                     )));
                 }
             }
             Kind::Program => {
-                rows.push(Row::Group(info.program.clone()));
                 rows.push(Row::Item(
-                    Item::new("中斷程式", STOP, Act::Interrupt).hint("Ctrl+C"),
+                    Item::new(t!("Interrupt program", "中斷程式", "中断程序"), STOP, Act::Interrupt).hint("Ctrl+C"),
                 ));
                 dir_items(&mut rows, false);
             }
             Kind::Shell => {
-                rows.push(Row::Group("目錄".to_string()));
                 dir_items(&mut rows, true);
             }
         }
 
         // ---- What any tab has
-        rows.push(Row::Group("標籤".to_string()));
+        rows.push(Row::Sep);
         let dup_hint = match info.kind {
-            Kind::Ssh => "再連一次",
-            _ if has_dir => "同一目錄",
+            Kind::Ssh => t!("connects again", "再連一次", "再连一次"),
+            _ if has_dir => t!("same folder", "同一目錄", "同一目录"),
             _ => "",
         };
         rows.push(Row::Item(
-            Item::new("複製標籤", COPY, Act::Duplicate).hint(dup_hint),
+            Item::new(t!("Duplicate tab", "複製標籤", "复制标签"), COPY, Act::Duplicate).hint(dup_hint),
         ));
-        rows.push(Row::Item(Item::new("重新命名…", MENU_RENAME, Act::Rename)));
+        rows.push(Row::Item(Item::new(t!("Rename…", "重新命名…", "重命名…"), MENU_RENAME, Act::Rename)));
 
         let split = |direction: PaneDirection| {
             KeyAssignment::SplitPane(SplitPane {
@@ -1465,15 +1314,15 @@ impl TermWindow {
             })
         };
         rows.push(Row::Item(Item::submenu(
-            "分屏",
+            t!("Split", "分屏", "分屏"),
             SPLIT,
             vec![
                 Row::Item(
-                    Item::new("左右分屏", SPLIT, Act::Split(PaneDirection::Right))
+                    Item::new(t!("Split right", "左右分屏", "左右分屏"), SPLIT, Act::Split(PaneDirection::Right))
                         .keys(self.tab_menu_keys(&split(PaneDirection::Right))),
                 ),
                 Row::Item(
-                    Item::new("上下分屏", MENU_SPLIT_DOWN, Act::Split(PaneDirection::Down))
+                    Item::new(t!("Split down", "上下分屏", "上下分屏"), MENU_SPLIT_DOWN, Act::Split(PaneDirection::Down))
                         .keys(self.tab_menu_keys(&split(PaneDirection::Down))),
                 ),
             ],
@@ -1481,13 +1330,13 @@ impl TermWindow {
 
         let mut windows = vec![
             Row::Item(Item::new(
-                "在新視窗中複製",
+                t!("Duplicate in new window", "在新視窗中複製", "在新窗口中复制"),
                 MENU_WINDOW_NEW,
                 Act::DuplicateInNewWindow,
             )),
             Row::Item(
-                Item::new("移到新視窗", MENU_WINDOW_MOVE, Act::MoveToNewWindow)
-                    .hint(if count < 2 { "只有這一個標籤" } else { "" })
+                Item::new(t!("Move to new window", "移到新視窗", "移到新窗口"), MENU_WINDOW_MOVE, Act::MoveToNewWindow)
+                    .hint(if count < 2 { t!("only tab", "只有這一個標籤", "只有这一个标签") } else { "" })
                     .enabled(count >= 2),
             ),
         ];
@@ -1498,7 +1347,7 @@ impl TermWindow {
             .filter(|id| *id != self.mux_window_id)
             .collect();
         if !others.is_empty() {
-            windows.push(Row::Group("移到視窗".to_string()));
+            windows.push(Row::Group(t!("Move to window", "移到視窗", "移到窗口").to_string()));
         }
         for id in others {
             let (title, n) = match mux.get_window(id) {
@@ -1520,12 +1369,15 @@ impl TermWindow {
             };
             windows.push(Row::Item(
                 Item::new(&title, MENU_WINDOW, Act::MoveToWindow(id))
-                    .hint(&format!("{n} 個標籤")),
+                    .hint(&match n {
+                        1 => t!("1 tab", "1 個標籤", "1 个标签").to_string(),
+                        _ => tf!("{n} tabs", "{n} 個標籤", "{n} 个标签"),
+                    }),
             ));
         }
-        rows.push(Row::Item(Item::submenu("視窗", MENU_WINDOW, windows)));
+        rows.push(Row::Item(Item::submenu(t!("Window", "視窗", "窗口"), MENU_WINDOW, windows)));
         rows.push(Row::Item(
-            Item::new("所有標籤…", MENU_TABS, Act::Navigator)
+            Item::new(t!("All tabs…", "所有標籤…", "所有标签…"), MENU_TABS, Act::Navigator)
                 .keys(self.tab_menu_keys(&KeyAssignment::ShowTabNavigator)),
         ));
 
@@ -1542,21 +1394,28 @@ impl TermWindow {
         let this = vec![info.tab_id];
         let close_confirm = (busy(&this) > 0).then(|| {
             let why = match info.status.as_deref() {
-                Some("working") => "程式正在執行",
-                Some("blocked") => "程式在等你確認",
-                _ => "有程式在執行",
+                Some("working") => t!("still working", "程式正在執行", "程序正在执行"),
+                Some("blocked") => t!("waiting for you", "程式在等你確認", "程序在等你确认"),
+                _ => t!("a program is running", "有程式在執行", "有程序在执行"),
             };
-            format!("再點一次關閉（{why}）")
+            tf!("Click again to close ({why})", "再點一次關閉（{why}）", "再点一次关闭（{why}）")
         });
         rows.push(Row::Item(
-            Item::new("關閉標籤", DISMISS, Act::Close(this))
+            Item::new(t!("Close tab", "關閉標籤", "关闭标签"), DISMISS, Act::Close(this))
                 .danger()
                 .confirm(close_confirm),
         ));
         let many = |label: &str, ids: Vec<TabId>| {
             let n = busy(&ids);
             let confirm = (n > 0)
-                .then(|| format!("再點一次：關閉 {} 個，{n} 個有程式在執行", ids.len()));
+                .then(|| {
+                    tf!(
+                        "Click again: closes {}, {n} still running",
+                        "再點一次：關閉 {} 個，{n} 個有程式在執行",
+                        "再点一次：关闭 {} 个，{n} 个有程序在执行",
+                        ids.len()
+                    )
+                });
             Item::new(label, MENU_CLOSE_MANY, Act::Close(ids.clone()))
                 .enabled(!ids.is_empty())
                 .danger()
@@ -1568,8 +1427,8 @@ impl TermWindow {
             .filter(|id| *id != info.tab_id)
             .collect();
         let right: Vec<TabId> = tab_ids.iter().skip(tab_idx + 1).copied().collect();
-        rows.push(Row::Item(many("關閉其他標籤", others)));
-        rows.push(Row::Item(many("關閉右側標籤", right)));
+        rows.push(Row::Item(many(t!("Close other tabs", "關閉其他標籤", "关闭其他标签"), others)));
+        rows.push(Row::Item(many(t!("Close tabs to the right", "關閉右側標籤", "关闭右侧标签"), right)));
         rows
     }
 

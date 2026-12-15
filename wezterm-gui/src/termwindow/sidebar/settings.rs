@@ -36,17 +36,30 @@
 //! dozens): a search box over at most two lines of chips, which the wheel
 //! scrolls a line at a time, with a thin scroll bar. Enter in its search
 //! box picks the first match.
+//!
+//! A row takes one line: its name on the left, what sets it on the right.
+//! A choice that doesn't fit there goes under the name. Other rows:
+//!
+//! - `switch`: a choice between two options, off and on
+//! - `step`: a choice with a button to the option before and the one after
+//! - `themes`: a choice with a swatch for each option, whose `colors` are
+//!   the background and then the dots on it
+//! - `keys`: the options are a name and a key each, to read only
+//!
+//! A button that is `plain` is a label alone, one that is `last` stands at
+//! the right end. A choice can have an `add` op: a button to add an option.
 
-use super::field::TextField;
+use super::field::{rounded, TextField};
 use super::icons::*;
 use super::{Focus, Kit, SidebarItem};
 use crate::scripting::guiwin::GuiWin;
 use crate::termwindow::box_model::*;
 use crate::termwindow::{TermWindowNotif, UIItemType};
-use config::Dimension;
+use config::{t, tf, Dimension, RgbaColor};
 use mux_lua::MuxPane;
 use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
+use std::convert::TryFrom;
 use std::hash::{Hash, Hasher};
 use window::color::LinearRgba;
 use window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, RectF, WindowOps};
@@ -54,10 +67,11 @@ use window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, RectF, 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsItem {
     Background,
-    Refresh,
     /// A row, an option of it
     Choice(usize, usize),
     Button(usize, usize),
+    /// The button of a choice that adds an option
+    Add(usize),
     Input(usize),
     /// The chips of a models row, around them: the wheel scrolls them
     Models(usize),
@@ -83,6 +97,7 @@ struct ModelScroll {
 struct Opt {
     label: String,
     value: String,
+    colors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Hash, Deserialize)]
@@ -93,6 +108,8 @@ struct Button {
     value: String,
     danger: bool,
     primary: bool,
+    plain: bool,
+    last: bool,
 }
 
 #[derive(Debug, Clone, Default, Hash, Deserialize)]
@@ -108,6 +125,7 @@ struct SettingRow {
     text: String,
     secret: bool,
     placeholder: String,
+    add: String,
 }
 
 #[derive(Debug, Clone, Default, Hash, Deserialize)]
@@ -267,7 +285,7 @@ impl crate::TermWindow {
             }
             return;
         }
-        view.busy = Some(busy.unwrap_or_else(|| "正在讀取設定…".to_string()));
+        view.busy = Some(busy.unwrap_or_else(|| t!("Loading…", "正在讀取設定…", "正在读取设置…").to_string()));
         let gui_win = GuiWin::new(self);
         let request = serde_json::json!({ "op": op, "value": value }).to_string();
         let op = op.to_string();
@@ -354,16 +372,21 @@ impl crate::TermWindow {
                     }
                 }
                 Err(err) => {
-                    view.message = Some((format!("sidebar-settings 返回的不是要的 JSON：{err}"), true))
+                    view.message = Some((tf!("sidebar-settings did not return the JSON expected: {err}", "sidebar-settings 返回的不是要的 JSON：{err}", "sidebar-settings 返回的不是要的 JSON：{err}"), true))
                 }
             },
             Ok(None) => {
                 view.message = Some((
-                    "Lua 配置裡沒有處理 sidebar-settings 事件，設定沒法顯示".to_string(),
+                    t!(
+                        "The Lua configuration has no handler for sidebar-settings, so there is nothing to show",
+                        "Lua 配置裡沒有處理 sidebar-settings 事件，設定沒法顯示",
+                        "Lua 配置里没有处理 sidebar-settings 事件，设置没法显示",
+                    )
+                    .to_string(),
                     true,
                 ))
             }
-            Err(err) => view.message = Some((format!("sidebar-settings 出錯：{err}"), true)),
+            Err(err) => view.message = Some((tf!("sidebar-settings failed: {err}", "sidebar-settings 出錯：{err}", "sidebar-settings 出错：{err}"), true)),
         }
         if let Some(window) = self.window.as_ref() {
             window.invalidate();
@@ -403,21 +426,21 @@ impl crate::TermWindow {
             });
             if let Some(opt) = first {
                 if opt.value != row.value {
-                    self.settings_request(&row.op, &opt.value, Some(format!("正在換成 {}…", opt.label)));
+                    self.settings_request(&row.op, &opt.value, Some(tf!("Switching to {}…", "正在換成 {}…", "正在换成 {}…", opt.label)));
                 }
             }
             return true;
         }
         if text.is_empty() || (!row.secret && text == row.value) {
             if enter && !text.is_empty() {
-                view.message = Some((format!("{}沒有改動", row.label), false));
+                view.message = Some((tf!("{}: nothing changed", "{}沒有改動", "{}没有改动", row.label), false));
                 if let Some(window) = self.window.as_ref() {
                     window.invalidate();
                 }
             }
             return true;
         }
-        self.settings_request(&row.op, &text, Some(format!("正在儲存{}…", row.label)));
+        self.settings_request(&row.op, &text, Some(tf!("Saving {}…", "正在儲存{}…", "正在保存{}…", row.label)));
         true
     }
 
@@ -488,11 +511,12 @@ impl crate::TermWindow {
         focus: Option<Focus>,
     ) -> anyhow::Result<(Vec<ComputedElement>, Option<RectF>)> {
         let colors = kit.colors.clone();
+        let small = kit.small();
         let cell_height = kit.cell_height();
-        let margin = kit.px(14.);
+        let margin = kit.px(16.);
         let width = area.width() - 2. * margin;
-        let line = (cell_height + kit.px(5.)).round();
-        let header_height = kit.px(super::list::HEADER_HEIGHT).max(cell_height + kit.px(12.));
+        let left = area.min_x() + margin;
+        let right = area.max_x() - margin;
         let mut out = vec![];
         let mut caret = None;
 
@@ -503,164 +527,193 @@ impl crate::TermWindow {
             area,
         )?);
 
-        // ---- The header
-        out.push(kit.layout(
-            self,
-            &Element::new(&kit.font, ElementContent::Text("設定".to_string()))
-                .display(DisplayType::Block)
-                .padding(BoxDimension {
-                    left: Dimension::Pixels(kit.px(14.)),
-                    top: Dimension::Pixels(((header_height - cell_height) / 2.).floor()),
-                    ..BoxDimension::default()
-                })
-                .colors(text_colors(colors.bright)),
-            euclid::rect(area.min_x(), area.min_y(), area.width() / 2., header_height),
-        )?);
-        let button = kit.px(26.);
-        out.push(kit.layout(
-            self,
-            &kit.button(
-                REFRESH,
-                button,
-                kit.px(16.),
-                colors.dim,
-                false,
-                SidebarItem::Settings(SettingsItem::Refresh),
-            ),
-            euclid::rect(
-                area.max_x() - kit.px(8.) - button,
-                area.min_y() + ((header_height - button) / 2.).round(),
-                button,
-                button,
-            ),
-        )?);
-
-        // ---- The message at the bottom
-        let mut bottom = area.max_y() - kit.px(4.);
+        // ---- The message at the bottom, in a box of its own
+        let small_line = (small.cell_height() + kit.px(3.)).round();
+        let mut bottom = area.max_y() - kit.px(8.);
         let footer = match (&view.busy, &view.message) {
             (Some(busy), _) => Some((busy.clone(), colors.dim)),
             (None, Some((text, error))) => Some((
                 text.clone(),
-                if *error { colors.ansi[9] } else { colors.ansi[10] },
+                if *error { colors.danger } else { colors.icon },
             )),
             _ => None,
         };
         if let Some((text, color)) = footer {
-            let wrapped = super::ai::wrap(&kit.font, window, &text, width);
+            let pad = kit.px(10.);
+            let rect_w = area.width() - 2. * kit.px(12.);
+            let wrapped = super::ai::wrap(&small.font, window, &text, rect_w - 2. * pad);
             let lines = wrapped.lines.len().clamp(1, 4);
-            let h = lines as f32 * line + kit.px(8.);
-            let top = bottom - h;
-            let rule: RectF =
-                euclid::rect(area.min_x() + kit.px(8.), top, area.width() - kit.px(16.), 1.);
-            out.push(kit.layout(self, &kit.block(&rule, colors.edge, None), rule)?);
-            let back = euclid::rect(area.min_x(), top + 1., area.width(), h - 1.);
+            let h = lines as f32 * small_line + 2. * kit.px(7.);
+            let rect = euclid::rect(area.min_x() + kit.px(12.), bottom - h, rect_w, h);
             out.push(kit.layout(
                 self,
-                &kit.block(&back, LinearRgba::TRANSPARENT, None)
+                &rounded(kit, &rect, colors.hover, kit.px(super::RADIUS))
                     .item_type(item(SettingsItem::Message)),
-                back,
+                rect,
             )?);
             for (i, l) in wrapped.lines.iter().take(lines).enumerate() {
-                out.push(kit.layout(
+                out.push(small.text(
                     self,
-                    &Element::new(&kit.font, ElementContent::Text(text[l.start..l.end].to_string()))
-                        .colors(text_colors(color)),
-                    euclid::rect(
-                        area.min_x() + margin,
-                        top + kit.px(4.) + i as f32 * line + ((line - cell_height) / 2.).floor(),
-                        width + kit.px(4.),
-                        cell_height,
-                    ),
+                    &text[l.start..l.end],
+                    color,
+                    rect.min_x() + pad,
+                    rect.min_y() + kit.px(7.) + i as f32 * small_line,
+                    rect_w - 2. * pad + kit.px(2.),
+                    small_line,
                 )?);
             }
-            bottom = top - kit.px(2.);
+            bottom = rect.min_y() - kit.px(4.);
         }
 
         // ---- The sections, scrolled; only what fits whole is drawn
         let body: RectF = euclid::rect(
             area.min_x(),
-            area.min_y() + header_height,
+            area.min_y() + kit.px(4.),
             area.width(),
-            (bottom - area.min_y() - header_height).max(0.),
+            (bottom - area.min_y() - kit.px(4.)).max(0.),
         );
         let visible =
             |top: f32, h: f32| top >= body.min_y() - 0.5 && top + h <= body.max_y() + 0.5;
         let mut y = body.min_y() - view.scroll;
-        let label_height = (cell_height + kit.px(6.)).round();
+        let control_h = kit.px(28.).max(cell_height + kit.px(8.)).round();
+        let row_h = kit.px(36.).max(control_h + kit.px(6.)).round();
         let chip_h = (cell_height + kit.px(8.)).round();
-        let button_h = (cell_height + kit.px(12.)).round();
-        let input_h = (cell_height + kit.px(12.)).round();
+        let input_h = kit.px(30.).max(cell_height + kit.px(10.)).round();
+        let title_h = kit.px(28.);
         let sections = view.sections.clone();
+        // The names of the boxes to type into take one column
+        let mut name_w: f32 = 0.;
+        for row in sections.iter().flat_map(|s| s.rows.iter()) {
+            if row.kind == "input" {
+                name_w = name_w.max(self.sidebar_measure(kit, &row.label));
+            }
+        }
+        let name_w = (name_w + kit.px(16.)).clamp(kit.px(64.), width * 0.4);
         if sections.is_empty() && view.busy.is_none() && view.message.is_none() {
-            out.push(kit.layout(
-                self,
-                &Element::new(&kit.font, ElementContent::Text("沒有設定可顯示".to_string()))
-                    .colors(text_colors(colors.dim)),
-                euclid::rect(area.min_x() + margin, y + kit.px(6.), width, line),
-            )?);
+            out.push(kit.text(self, t!("No settings to show", "沒有設定可顯示", "没有设置可显示"), colors.dim, left, y, width, row_h)?);
         }
         let mut idx = 0;
-        for section in &sections {
-            y += kit.px(4.);
-            if visible(y, label_height) {
-                out.push(kit.layout(
-                    self,
-                    &Element::new(&kit.font, ElementContent::Text(section.title.clone()))
-                        .colors(text_colors(colors.accent)),
-                    euclid::rect(area.min_x() + margin, y + kit.px(3.), width, label_height),
-                )?);
+        for (n, section) in sections.iter().enumerate() {
+            if n > 0 {
+                y += kit.px(12.);
             }
-            y += label_height + kit.px(2.);
+            if visible(y, title_h) {
+                out.push(small.text(self, &section.title, colors.dim, left, y, width, title_h)?);
+            }
+            y += title_h;
             for row in &section.rows {
                 let row_idx = idx;
                 idx += 1;
-                if !row.label.is_empty() {
-                    if visible(y, label_height) {
-                        out.push(kit.layout(
-                            self,
-                            &Element::new(&kit.font, ElementContent::Text(row.label.clone()))
-                                .colors(text_colors(colors.text)),
-                            euclid::rect(area.min_x() + margin, y, width, label_height),
-                        )?);
+                // What stands on the right of the name, and how wide it is
+                let option_w = |opt: &Opt| self.sidebar_measure(kit, &opt.label) + kit.px(16.) + 2.;
+                let button_w = |b: &Button| self.sidebar_measure(kit, &b.text) + kit.px(24.) + 2.;
+                let label_w = self.sidebar_measure(kit, &row.label);
+                let add_w = if row.add.is_empty() { 0. } else { control_h + kit.px(4.) };
+                let control_w = match row.kind.as_str() {
+                    "choice" => row.options.iter().map(|o| option_w(o)).sum::<f32>() + 4. + add_w,
+                    "buttons" => {
+                        row.buttons.iter().map(|b| button_w(b)).sum::<f32>()
+                            + kit.px(4.) * row.buttons.len().saturating_sub(1) as f32
                     }
-                    y += label_height;
+                    "switch" => kit.px(34.),
+                    "step" => 2. * control_h + kit.px(32.),
+                    _ => 0.,
+                };
+                let beside = !row.label.is_empty()
+                    && control_w > 0.
+                    && label_w + kit.px(12.) + control_w <= width;
+
+                // ---- The name, with the note under it
+                let named = !row.label.is_empty() && row.kind != "input";
+                let mut control_y = y + ((row_h - control_h) / 2.).round();
+                if named {
+                    let note_w = if beside { width - control_w - kit.px(12.) } else { width };
+                    let note = if row.note.is_empty() {
+                        None
+                    } else {
+                        Some(super::ai::wrap(&small.font, window, &row.note, note_w))
+                    };
+                    let notes = note.as_ref().map_or(0, |n| n.lines.len().min(3));
+                    if visible(y, row_h) {
+                        out.push(kit.text(self, &row.label, colors.text, left, y, note_w, row_h)?);
+                    }
+                    // The name moves up for the note by what is free under it
+                    let mut ny = y + ((row_h + cell_height) / 2.).round();
+                    if let Some(note) = &note {
+                        for l in note.lines.iter().take(notes) {
+                            if visible(ny, small_line) {
+                                out.push(small.text(
+                                    self,
+                                    &row.note[l.start..l.end],
+                                    colors.dim,
+                                    left,
+                                    ny,
+                                    note_w + kit.px(2.),
+                                    small_line,
+                                )?);
+                            }
+                            ny += small_line;
+                        }
+                    }
+                    let h = row_h.max(if notes > 0 { ny + kit.px(6.) - y } else { 0. });
+                    if beside {
+                        control_y = y + ((h - control_h) / 2.).round();
+                    }
+                    y += h;
                 }
-                let mut texts = vec![];
-                if !row.note.is_empty() {
-                    texts.push(row.note.clone());
+
+                if !row.add.is_empty() && visible(control_y, control_h) {
+                    out.push(kit.layout(
+                        self,
+                        &kit.button(
+                            ADD,
+                            control_h,
+                            kit.px(16.),
+                            colors.icon,
+                            false,
+                            SidebarItem::Settings(SettingsItem::Add(row_idx)),
+                        ),
+                        euclid::rect(right - control_h + kit.px(4.), control_y, control_h, control_h),
+                    )?);
                 }
-                if row.kind == "info" && !row.text.is_empty() {
-                    texts.push(row.text.clone());
-                }
-                for text in texts {
-                    let wrapped = super::ai::wrap(&kit.font, window, &text, width);
-                    for l in &wrapped.lines {
-                        if visible(y, line) {
+
+                match row.kind.as_str() {
+                    "choice" if beside => {
+                        // The options side by side in one box
+                        let w = control_w - add_w;
+                        let x0 = right - control_w;
+                        if visible(control_y, control_h) {
+                            let rect = euclid::rect(x0, control_y, w, control_h);
                             out.push(kit.layout(
                                 self,
-                                &Element::new(
-                                    &kit.font,
-                                    ElementContent::Text(text[l.start..l.end].to_string()),
-                                )
-                                .colors(text_colors(colors.dim)),
-                                euclid::rect(
-                                    area.min_x() + margin,
-                                    y + ((line - cell_height) / 2.).floor(),
-                                    width + kit.px(4.),
-                                    cell_height,
-                                ),
+                                &rounded(kit, &rect, colors.hover, kit.px(super::RADIUS)),
+                                rect,
                             )?);
+                            let mut x = x0 + 2.;
+                            for (o, opt) in row.options.iter().enumerate() {
+                                let w = option_w(opt);
+                                let segment = self.sidebar_segment(
+                                    kit,
+                                    &opt.label,
+                                    opt.value == row.value,
+                                    control_h - 4.,
+                                    item(SettingsItem::Choice(row_idx, o)),
+                                );
+                                out.push(kit.layout(
+                                    self,
+                                    &segment,
+                                    kit.pill_rect(x, control_y + 2., w, control_h - 4.),
+                                )?);
+                                x += w;
+                            }
                         }
-                        y += line;
                     }
-                }
-                match row.kind.as_str() {
                     "choice" => {
-                        let mut x = area.min_x() + margin;
+                        let mut x = left;
                         for (o, opt) in row.options.iter().enumerate() {
-                            let w = self.sidebar_measure(kit, &opt.label) + kit.px(16.) + 2.;
-                            if x + w > area.max_x() - margin && x > area.min_x() + margin {
-                                x = area.min_x() + margin;
+                            let w = option_w(opt);
+                            if x + w > right && x > left {
+                                x = left;
                                 y += chip_h + kit.px(4.);
                             }
                             if visible(y, chip_h) {
@@ -676,39 +729,279 @@ impl crate::TermWindow {
                             }
                             x += w + kit.px(4.);
                         }
-                        y += chip_h + kit.px(4.);
+                        y += chip_h + kit.px(8.);
+                    }
+                    "themes" => {
+                        const COLUMNS: usize = 3;
+                        let gap = kit.px(10.);
+                        let w = ((width - gap * (COLUMNS - 1) as f32) / COLUMNS as f32).floor();
+                        let h = kit.px(34.);
+                        let name_h = (small.cell_height() + kit.px(6.)).round();
+                        let cell = h + name_h + kit.px(8.);
+                        // Room for the ring around the first line
+                        y += kit.px(4.);
+                        for (o, opt) in row.options.iter().enumerate() {
+                            let x = left + (o % COLUMNS) as f32 * (w + gap);
+                            let cy = y + (o / COLUMNS) as f32 * cell;
+                            if !visible(cy, h + name_h) {
+                                continue;
+                            }
+                            let on = opt.value == row.value;
+                            let target = euclid::rect(x, cy, w, h + name_h);
+                            out.push(kit.layout(
+                                self,
+                                &kit.block(&target, LinearRgba::TRANSPARENT, None)
+                                    .item_type(item(SettingsItem::Choice(row_idx, o))),
+                                target,
+                            )?);
+                            let color = |i: usize| {
+                                opt.colors
+                                    .get(i)
+                                    .and_then(|c| RgbaColor::try_from(c.clone()).ok())
+                                    .map(|c| c.to_linear())
+                                    .unwrap_or(colors.dim)
+                            };
+                            let swatch: RectF = euclid::rect(x, cy, w, h);
+                            let radius = kit.px(super::RADIUS);
+                            if on {
+                                let ring = swatch.inflate(3., 3.);
+                                out.push(kit.layout(
+                                    self,
+                                    &rounded(kit, &ring, colors.accent, radius + 3.),
+                                    ring,
+                                )?);
+                                let ring = swatch.inflate(2., 2.);
+                                out.push(kit.layout(
+                                    self,
+                                    &rounded(kit, &ring, colors.bg, radius + 2.),
+                                    ring,
+                                )?);
+                            }
+                            out.push(kit.layout(
+                                self,
+                                &rounded(kit, &swatch, colors.edge_strong, radius),
+                                swatch,
+                            )?);
+                            let inner = swatch.inflate(-1., -1.);
+                            out.push(kit.layout(
+                                self,
+                                &rounded(kit, &inner, color(0), radius - 1.),
+                                inner,
+                            )?);
+                            let dot = kit.px(8.);
+                            for i in 1..opt.colors.len() {
+                                out.push(kit.layout(
+                                    self,
+                                    &kit.icon(DOT, dot, color(i)),
+                                    euclid::rect(
+                                        x + kit.px(9.) + (i - 1) as f32 * (dot + kit.px(3.)),
+                                        swatch.max_y() - kit.px(8.) - dot,
+                                        dot,
+                                        dot,
+                                    ),
+                                )?);
+                            }
+                            out.push(small.text(
+                                self,
+                                &opt.label,
+                                if on { colors.text } else { colors.icon },
+                                x,
+                                cy + h + kit.px(3.),
+                                w,
+                                name_h,
+                            )?);
+                        }
+                        y += ((row.options.len() + COLUMNS - 1) / COLUMNS) as f32 * cell;
+                    }
+                    "switch" => {
+                        let on = row.options.last().map_or(false, |o| o.value == row.value);
+                        let h = kit.px(20.);
+                        let sy = control_y + ((control_h - h) / 2.).round();
+                        if visible(sy, h) {
+                            let rect = euclid::rect(right - control_w, sy, control_w, h);
+                            let track = if on { colors.accent } else { colors.selected };
+                            out.push(kit.layout(
+                                self,
+                                &rounded(&small, &rect, track, (h / 2.).floor())
+                                    .item_type(item(SettingsItem::Choice(
+                                        row_idx,
+                                        if on { 0 } else { row.options.len().saturating_sub(1) },
+                                    ))),
+                                rect,
+                            )?);
+                            let knob = kit.px(14.);
+                            let pad = (h - knob) / 2.;
+                            let x = if on { rect.max_x() - pad - knob } else { rect.min_x() + pad };
+                            out.push(kit.layout(
+                                self,
+                                &kit.icon(DOT, knob, if on { colors.accent_text } else { colors.icon }),
+                                euclid::rect(x, sy + pad, knob, knob),
+                            )?);
+                        }
+                    }
+                    "step" => {
+                        if visible(control_y, control_h) {
+                            let rect = euclid::rect(right - control_w, control_y, control_w, control_h);
+                            out.push(kit.layout(
+                                self,
+                                &rounded(kit, &rect, colors.hover, kit.px(super::RADIUS)),
+                                rect,
+                            )?);
+                            let at = row.options.iter().position(|o| o.value == row.value);
+                            let before = at.filter(|a| *a > 0).map(|a| a - 1);
+                            let after = at.map(|a| a + 1).filter(|a| *a < row.options.len());
+                            for (poly, to, x) in [
+                                (MINUS, before, rect.min_x() + 2.),
+                                (TAB_NEW, after, rect.max_x() - 2. - (control_h - 4.)),
+                            ] {
+                                let size = control_h - 4.;
+                                let button_rect = euclid::rect(x, control_y + 2., size, size);
+                                match to {
+                                    Some(to) => out.push(kit.layout(
+                                        self,
+                                        &kit.on_hover().button(
+                                            poly,
+                                            size,
+                                            kit.px(12.),
+                                            colors.icon,
+                                            false,
+                                            SidebarItem::Settings(SettingsItem::Choice(row_idx, to)),
+                                        ),
+                                        button_rect,
+                                    )?),
+                                    None => {
+                                        let glyph = kit.px(12.);
+                                        let pad = ((size - glyph) / 2.).floor();
+                                        out.push(kit.layout(
+                                            self,
+                                            &kit.icon(poly, glyph, colors.edge_strong),
+                                            euclid::rect(x + pad, control_y + 2. + pad, glyph, glyph),
+                                        )?);
+                                    }
+                                }
+                            }
+                            let label = at.map(|a| row.options[a].label.as_str()).unwrap_or(&row.value);
+                            let w = self.sidebar_measure(kit, label);
+                            out.push(kit.text(
+                                self,
+                                label,
+                                colors.text,
+                                (rect.min_x() + (control_w - w) / 2.).round(),
+                                control_y,
+                                w + kit.px(2.),
+                                control_h,
+                            )?);
+                        }
                     }
                     "buttons" => {
-                        let mut x = area.min_x() + margin;
-                        for (b, btn) in row.buttons.iter().enumerate() {
-                            let w = self.sidebar_measure(kit, &btn.text) + kit.px(24.) + 2.;
-                            if x + w > area.max_x() - margin && x > area.min_x() + margin {
-                                x = area.min_x() + margin;
-                                y += button_h + kit.px(4.);
-                            }
-                            if visible(y, button_h) {
-                                let element = self.sidebar_button(
-                                    kit,
-                                    &btn.text,
-                                    btn.primary,
-                                    btn.danger,
-                                    button_h,
-                                    w,
-                                    item(SettingsItem::Button(row_idx, b)),
-                                );
-                                out.push(kit.layout(self, &element, kit.pill_rect(x, y, w, button_h))?);
-                            }
-                            x += w + kit.px(6.);
+                        let mut x = if beside { right - control_w } else { left };
+                        if !beside {
+                            control_y = y + kit.px(4.);
                         }
-                        y += button_h + kit.px(4.);
+                        for (b, btn) in row.buttons.iter().enumerate() {
+                            let w = button_w(btn);
+                            if !beside {
+                                if btn.last && x < right - w {
+                                    x = right - w;
+                                }
+                                if x + w > right + 1. && x > left {
+                                    x = left;
+                                    control_y += control_h + kit.px(4.);
+                                }
+                            }
+                            if visible(control_y, control_h) {
+                                let which = item(SettingsItem::Button(row_idx, b));
+                                let element = if btn.plain {
+                                    self.sidebar_text_button(kit, &btn.text, control_h, which)
+                                } else {
+                                    self.sidebar_button(
+                                        kit,
+                                        &btn.text,
+                                        btn.primary,
+                                        btn.danger,
+                                        control_h,
+                                        w,
+                                        which,
+                                    )
+                                };
+                                out.push(kit.layout(
+                                    self,
+                                    &element,
+                                    kit.pill_rect(x, control_y, w, control_h),
+                                )?);
+                            }
+                            x += w + kit.px(4.);
+                        }
+                        if !beside {
+                            y = control_y + control_h + kit.px(4.);
+                        }
+                    }
+                    "keys" => {
+                        for opt in &row.options {
+                            let h = kit.px(28.);
+                            if visible(y, h) {
+                                let w = self.sidebar_measure(&small, &opt.value);
+                                out.push(kit.text(
+                                    self,
+                                    &opt.label,
+                                    colors.text,
+                                    left,
+                                    y,
+                                    width - w - kit.px(12.),
+                                    h,
+                                )?);
+                                out.push(small.text(
+                                    self,
+                                    &opt.value,
+                                    colors.dim,
+                                    right - w,
+                                    y,
+                                    w + kit.px(2.),
+                                    h,
+                                )?);
+                            }
+                            y += h;
+                        }
+                    }
+                    "info" => {
+                        let wrapped = super::ai::wrap(&small.font, window, &row.text, width);
+                        for l in &wrapped.lines {
+                            if visible(y, small_line) {
+                                out.push(small.text(
+                                    self,
+                                    &row.text[l.start..l.end],
+                                    colors.dim,
+                                    left,
+                                    y,
+                                    width + kit.px(2.),
+                                    small_line,
+                                )?);
+                            }
+                            y += small_line;
+                        }
+                        y += kit.px(6.);
                     }
                     "input" => {
                         let field = view.input_mut(row_idx).cloned().unwrap_or_default();
-                        if visible(y, input_h) {
+                        if visible(y, row_h) {
+                            out.push(kit.text(
+                                self,
+                                &row.label,
+                                colors.icon,
+                                left,
+                                y,
+                                name_w - kit.px(8.),
+                                row_h,
+                            )?);
                             let focused = focus == Some(Focus::Setting(row_idx));
                             let drawn = self.draw_field(
                                 kit,
-                                euclid::rect(area.min_x() + margin, y, width, input_h),
+                                euclid::rect(
+                                    left + name_w,
+                                    y + ((row_h - input_h) / 2.).round(),
+                                    width - name_w,
+                                    input_h,
+                                ),
                                 &field,
                                 focused,
                                 &row.placeholder,
@@ -720,7 +1013,7 @@ impl crate::TermWindow {
                                 caret = drawn.caret;
                             }
                         }
-                        y += input_h + kit.px(4.);
+                        y += row_h;
                     }
                     "models" => {
                         // The search box
@@ -728,13 +1021,13 @@ impl crate::TermWindow {
                         if visible(y, input_h) {
                             let focused = focus == Some(Focus::Setting(row_idx));
                             let placeholder = if row.placeholder.is_empty() {
-                                "搜尋模型"
+                                t!("Search models", "搜尋模型", "搜索模型")
                             } else {
                                 row.placeholder.as_str()
                             };
                             let drawn = self.draw_field(
                                 kit,
-                                euclid::rect(area.min_x() + margin, y, width, input_h),
+                                euclid::rect(left, y, width, input_h),
                                 &field,
                                 focused,
                                 placeholder,
@@ -782,7 +1075,6 @@ impl crate::TermWindow {
                         let first = state.first;
                         let shown = lines.len().clamp(1, MODEL_LINES);
                         let box_h = shown as f32 * (chip_h + gap) - gap;
-                        let left = area.min_x() + margin;
                         if visible(y, box_h) {
                             // Under the chips, for the wheel between them
                             let back = euclid::rect(left, y, width, box_h);
@@ -794,9 +1086,9 @@ impl crate::TermWindow {
                             )?);
                             if lines.is_empty() {
                                 let text = if row.options.is_empty() {
-                                    "還沒有模型列表"
+                                    t!("No model list yet", "還沒有模型列表", "还没有模型列表")
                                 } else {
-                                    "沒有匹配的模型"
+                                    t!("No model matches", "沒有匹配的模型", "没有匹配的模型")
                                 };
                                 out.push(kit.layout(
                                     self,
@@ -849,14 +1141,13 @@ impl crate::TermWindow {
                                 )?);
                             }
                         }
-                        y += box_h + kit.px(4.);
+                        y += box_h + kit.px(8.);
                     }
                     _ => {}
                 }
-                y += kit.px(8.);
             }
-            y += kit.px(6.);
         }
+        y += kit.px(12.);
         let content = y + view.scroll - body.min_y();
         view.max_scroll = (content - body.height()).max(0.);
         view.scroll = view.scroll.min(view.max_scroll);
@@ -900,9 +1191,11 @@ impl crate::TermWindow {
             WMEK::Press(MousePress::Left) => {
                 match settings_item {
                     SettingsItem::Background | SettingsItem::Models(_) => {}
-                    SettingsItem::Refresh => {
-                        self.file_sidebar.settings.message = None;
-                        self.settings_request("state", "", None);
+                    SettingsItem::Add(idx) => {
+                        if let Some(op) = self.file_sidebar.settings.row(idx).map(|r| r.add.clone()) {
+                            self.file_sidebar_blur();
+                            self.settings_request(&op, "", None);
+                        }
                     }
                     SettingsItem::Message => self.file_sidebar.settings.message = None,
                     SettingsItem::Input(idx) => {
@@ -920,7 +1213,7 @@ impl crate::TermWindow {
                         if let Some((op, value, label, same)) = found {
                             if !same {
                                 self.file_sidebar_blur();
-                                self.settings_request(&op, &value, Some(format!("正在換成 {label}…")));
+                                self.settings_request(&op, &value, Some(tf!("Switching to {label}…", "正在換成 {label}…", "正在换成 {label}…")));
                             }
                         }
                     }

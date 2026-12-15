@@ -403,6 +403,9 @@ pub struct UiColors {
     /// Text on the accent
     #[dynamic(default)]
     pub accent_text: Option<RgbaColor>,
+    /// What deletes or can do harm, and errors
+    #[dynamic(default)]
+    pub danger: Option<RgbaColor>,
 }
 
 /// Specifies the colors to use for the tab bar portion of the UI.

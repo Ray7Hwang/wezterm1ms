@@ -9,7 +9,7 @@
 //! rest, with the corners, is painted over them by paint_content_card().
 
 use crate::customglyph::*;
-use crate::quad::TripleLayerQuadAllocator;
+use crate::quad::{QuadTrait, TripleLayerQuadAllocator};
 use config::ConfigHandle;
 use window::color::LinearRgba;
 use window::RectF;
@@ -159,8 +159,8 @@ impl crate::TermWindow {
         .to_linear()
     }
 
-    /// Paints what is around the card over the panes, its outline and its
-    /// corners
+    /// Paints what is around the cards over the panes, with the panel of
+    /// the sidebar as the second one, their outlines and their corners
     pub fn paint_content_card(
         &mut self,
         layers: &mut TripleLayerQuadAllocator,
@@ -177,56 +177,75 @@ impl crate::TermWindow {
             .and_then(|c| c.line)
             .map(|c| c.to_linear())
             .unwrap_or_else(|| self.palette().split.to_linear());
-        let card = self.content_area();
         let width = self.dimensions.pixel_width as f32;
         let height = self.dimensions.pixel_height as f32;
 
-        for rect in [
-            euclid::rect(0., 0., width, card.min_y()),
-            euclid::rect(0., card.max_y(), width, height - card.max_y()),
-            euclid::rect(0., card.min_y(), card.min_x(), card.height()),
-            euclid::rect(card.max_x(), card.min_y(), width - card.max_x(), card.height()),
-        ] {
+        // From left to right, as tall as each other
+        let mut cards = vec![self.content_area()];
+        if let Some(panel) = self.file_sidebar_geometry().and_then(|g| g.panel) {
+            // As see-through as the terminal, so that they match
+            let surface = self
+                .file_sidebar_surface_color()
+                .mul_alpha(self.config.window_background_opacity);
+            self.filled_rectangle(layers, 0, panel, surface)?;
+            cards.push(panel);
+        }
+        let (top, bottom) = (cards[0].min_y(), cards[0].max_y());
+
+        let mut around = vec![
+            euclid::rect(0., 0., width, top),
+            euclid::rect(0., bottom, width, height - bottom),
+        ];
+        let mut x = 0.;
+        for card in &cards {
+            around.push(euclid::rect(x, top, card.min_x() - x, bottom - top));
+            x = card.max_x();
+        }
+        around.push(euclid::rect(x, top, width - x, bottom - top));
+        for rect in around {
             if rect.width() > 0. && rect.height() > 0. {
                 self.filled_rectangle(layers, LAYER, rect, chrome)?;
             }
         }
-        for rect in [
-            euclid::rect(card.min_x(), card.min_y(), card.width(), 1.),
-            euclid::rect(card.min_x(), card.max_y() - 1., card.width(), 1.),
-            euclid::rect(card.min_x(), card.min_y(), 1., card.height()),
-            euclid::rect(card.max_x() - 1., card.min_y(), 1., card.height()),
-        ] {
-            self.filled_rectangle(layers, LAYER, rect, line)?;
-        }
 
-        // Each corner twice: the outline fills what is outside of the inner
-        // circle, then the chrome what is outside of the outer one, which
-        // leaves a ring a pixel wide
         let radius = self.content_card_radius();
-        for (inset, color) in [(1., line), (0., chrome)] {
-            let r = radius - inset;
-            if r < 2. {
-                continue;
-            }
-            let (x0, y0) = (card.min_x() + inset, card.min_y() + inset);
-            let (x1, y1) = (card.max_x() - inset - r, card.max_y() - inset - r);
-            for (x, y, poly) in [
-                (x0, y0, OUTSIDE_TOP_LEFT),
-                (x1, y0, OUTSIDE_TOP_RIGHT),
-                (x0, y1, OUTSIDE_BOTTOM_LEFT),
-                (x1, y1, OUTSIDE_BOTTOM_RIGHT),
+        for card in &cards {
+            for rect in [
+                euclid::rect(card.min_x(), card.min_y(), card.width(), 1.),
+                euclid::rect(card.min_x(), card.max_y() - 1., card.width(), 1.),
+                euclid::rect(card.min_x(), card.min_y(), 1., card.height()),
+                euclid::rect(card.max_x() - 1., card.min_y(), 1., card.height()),
             ] {
-                self.poly_quad(
-                    layers,
-                    LAYER,
-                    euclid::point2(x, y),
-                    poly,
-                    1,
-                    euclid::size2(r, r),
-                    color,
-                )?
-                .set_grayscale();
+                self.filled_rectangle(layers, LAYER, rect, line)?;
+            }
+
+            // Each corner twice: the outline fills what is outside of the
+            // inner circle, then the chrome what is outside of the outer
+            // one, which leaves a ring a pixel wide
+            for (inset, color) in [(1., line), (0., chrome)] {
+                let r = radius - inset;
+                if r < 2. {
+                    continue;
+                }
+                let (x0, y0) = (card.min_x() + inset, card.min_y() + inset);
+                let (x1, y1) = (card.max_x() - inset - r, card.max_y() - inset - r);
+                for (x, y, poly) in [
+                    (x0, y0, OUTSIDE_TOP_LEFT),
+                    (x1, y0, OUTSIDE_TOP_RIGHT),
+                    (x0, y1, OUTSIDE_BOTTOM_LEFT),
+                    (x1, y1, OUTSIDE_BOTTOM_RIGHT),
+                ] {
+                    self.poly_quad(
+                        layers,
+                        LAYER,
+                        euclid::point2(x, y),
+                        poly,
+                        1,
+                        euclid::size2(r, r),
+                        color,
+                    )?
+                    .set_grayscale();
+                }
             }
         }
         Ok(())

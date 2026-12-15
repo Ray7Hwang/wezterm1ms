@@ -65,14 +65,15 @@ end
 -- =================================================
 -- 0. 設定頁存的偏好（~/.wezterm-theme.json）
 -- =================================================
--- { "theme": "termius", "mode": "system", "opacity": true }
+-- { "language": "en", "theme": "pine", "mode": "system", "opacity": true }
+--   language   界面的語言：en（出廠）、zh-TW、zh-CN
 --   theme      主題，見第 3 節 THEMES 的 id
 --   mode       system 跟隨系統的深色/淺色，dark 一直深色，light 一直淺色
 --   opacity    視窗半透明（Windows 11 的雲母效果、macOS 的毛玻璃）
 -- 檔案不存在或寫錯時用下面的預設值。WEZTERM_THEME_FILE 給測試換檔案，不動真的偏好。
 -- 261213 以前字號也存在這裡（font_size），261214 起改寫在配置檔案裡（見下面），這裡的舊值不再讀
 local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
-local DEFAULT_PREFS = { theme = 'termius', mode = 'system', opacity = true }
+local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', opacity = true }
 
 local function read_prefs()
   local prefs = {}
@@ -98,10 +99,21 @@ local function read_prefs()
   if prefs.mode ~= 'dark' and prefs.mode ~= 'light' then
     prefs.mode = 'system'
   end
+  if prefs.language ~= 'zh-TW' and prefs.language ~= 'zh-CN' then
+    prefs.language = 'en'
+  end
   return prefs
 end
 
 local PREFS = read_prefs()
+
+-- 界面的文案：英文、繁體、簡體，用哪種看設定頁“外觀”裡的“語言”（261215）。
+-- 側邊欄、標籤選單是程式自己畫的，它們的文案在原始碼裡（config/src/i18n.rs 的 t!、tf!），語言用 config.ui_language
+local LANG = PREFS.language
+local function T(en, tw, cn)
+  return LANG == 'zh-TW' and tw or LANG == 'zh-CN' and cn or en
+end
+pcall(function() config.ui_language = LANG end)
 
 -- 改一項偏好：寫回檔案，重新載入配置，所有視窗一起變
 local function save_pref(key, value)
@@ -109,10 +121,11 @@ local function save_pref(key, value)
   prefs[key] = value
   local f = io.open(THEME_FILE, 'w')
   if not f then
-    return false, '寫不進 ' .. THEME_FILE
+    return false, T('Cannot write to ', '寫不進 ', '写不进 ') .. THEME_FILE
   end
   f:write(wezterm.json_encode(prefs))
   f:close()
+  LANG = prefs.language   -- 新配置載入好之前，接下來的話已經用新的語言說
   wezterm.reload_configuration()
   return true
 end
@@ -169,15 +182,15 @@ local function save_font_size(size)
   if not text then
     local template = builtin_fn('user_config_template')()
     if not template then
-      return false, '這個版本的程式不能替你建配置檔案'
+      return false, T('This version can\'t create a configuration file for you', '這個版本的程式不能替你建配置檔案', '这个版本的程序不能替你建配置文件')
     end
     new = set_line(template)
   else
     local current, lines = font_size_line(text)
     if lines > 1 then
-      return false, path .. ' 裡有不止一行 config.font_size，請直接在檔案裡改'
+      return false, path .. T(' has more than one line with config.font_size, please change it there', ' 裡有不止一行 config.font_size，請直接在檔案裡改', ' 里有不止一行 config.font_size，请直接在文件里改')
     elseif lines == 1 and not current then
-      return false, path .. ' 裡的 config.font_size 不是一個數字，請直接在檔案裡改'
+      return false, path .. T(': config.font_size isn\'t a plain number, please change it there', ' 裡的 config.font_size 不是一個數字，請直接在檔案裡改', ' 里的 config.font_size 不是一个数字，请直接在文件里改')
     elseif lines == 1 then
       new = set_line(text)
     else
@@ -190,7 +203,7 @@ local function save_font_size(size)
         at, from = i, i + 1
       end
       if not at then
-        return false, path .. ' 裡找不到 return config，請自己加一行 config.font_size = ' .. value
+        return false, path .. T(' has no line “return config”. Add this line yourself: config.font_size = ', ' 裡找不到 return config，請自己加一行 config.font_size = ', ' 里找不到 return config，请自己加一行 config.font_size = ') .. value
       end
       local eol = text:find('\r\n', 1, true) and '\r\n' or '\n'
       -- s 裡第 at 個字元是 return 前面的換行，text 裡 return 從第 at 個字元開始
@@ -200,7 +213,7 @@ local function save_font_size(size)
   -- 二進位制方式寫：Windows 上文字方式會把 \n 都寫成 \r\n
   local f = io.open(path, 'wb')
   if not f then
-    return false, '寫不進 ' .. path
+    return false, T('Cannot write to ', '寫不進 ', '写不进 ') .. path
   end
   f:write(new)
   f:close()
@@ -210,16 +223,31 @@ end
 
 -- AI 服務（261215）：存在配置檔案（~/.wezterm.lua）裡“AI 服務”那一段，跟字號一樣，使用者自己的設定都在自己的
 -- 配置檔案裡，升級程式不丟、換電腦帶著走。可以有好幾家（都是 OpenAI 相容介面），ai_service 是現在用的那家：
---   -- >>> AI 服務 ...
+--   -- >>> AI services ...
 --   local ai_service = 'OpenAI'
 --   local ai_services = {
 --     { name = 'OpenAI', base_url = 'https://api.openai.com/v1', model = 'gpt-5.6-luna', api_key = 'sk-…' },
 --   }
---   -- <<< AI 服務
+--   -- <<< AI services
 -- 這兩個 local 設定本身不用：設定頁（這裡）和 AI 指令碼 snip_ai.py 讀這一段的文字。snip_ai.py 只認這種
 -- 一家一行、值用引號括起來的寫法，手改時照這個樣子。設定頁改了哪項就把整段重寫一遍
-local AI_BLOCK_BEGIN = '-- >>> AI 服務'
-local AI_BLOCK_END = '-- <<< AI 服務'
+local AI_BLOCK_NAME = 'AI services'
+-- 段的名字，後兩個是 261215 當天的版本寫的，照樣認得，重寫時換成第一個
+local AI_BLOCK_NAMES = { AI_BLOCK_NAME, 'AI 服務', 'AI 服务' }
+
+-- 那一段在哪裡：開頭、結尾那一行的開頭和末尾；沒有就是 nil
+local function find_ai_block(text)
+  for _, name in ipairs(AI_BLOCK_NAMES) do
+    local from = text:find('-- >>> ' .. name, 1, true)
+    if from then
+      local to, last = text:find('-- <<< ' .. name, from, true)
+      if to then
+        return from, to, last
+      end
+    end
+  end
+end
+
 -- 出廠附帶的兩家，沒有 key；第一次開啟設定時寫進設定檔，之後可以改、刪、再加別家
 local AI_PRESETS = {
   { name = 'OpenAI', base_url = 'https://api.openai.com/v1', model = 'gpt-5.6-luna', api_key = '' },
@@ -236,13 +264,12 @@ local function read_ai_services()
   if not text then
     return nil
   end
-  local from = text:find(AI_BLOCK_BEGIN, 1, true)
-  local to = from and text:find(AI_BLOCK_END, from, true)
-  if not to then
+  local from, to = find_ai_block(text)
+  if not from then
     return nil
   end
   local chunk = text:sub(from, to - 1) .. '\nreturn ai_service, ai_services'
-  local fn = load(chunk, '=AI 服務', 't', {})
+  local fn = load(chunk, '=' .. AI_BLOCK_NAME, 't', {})
   local ok, active, list = pcall(fn or error)
   if not ok or type(list) ~= 'table' then
     return nil
@@ -267,13 +294,17 @@ local function write_ai_services(active, services)
   if not text then
     text = builtin_fn('user_config_template')()
     if not text then
-      return false, '這個版本的程式不能替你建配置檔案'
+      return false, T('This version can\'t create a configuration file for you', '這個版本的程式不能替你建配置檔案', '这个版本的程序不能替你建配置文件')
     end
   end
   local eol = text:find('\r\n', 1, true) and '\r\n' or '\n'
   local lines = {
-    AI_BLOCK_BEGIN .. '（設定頁自動維護這一段；也可以手改，一家一行，都是 OpenAI 相容介面）',
-    '-- ai_service：現在用哪家（下面的 name）；api_key 只存在這裡，別把這個檔案發給別人',
+    '-- >>> ' .. AI_BLOCK_NAME .. T(' (kept by the settings page; can be edited by hand, one service per line, all OpenAI-compatible)',
+      '（設定頁自動維護這一段；也可以手改，一家一行，都是 OpenAI 相容介面）',
+      '（设置页自动维护这一段；也可以手改，一家一行，都是 OpenAI 兼容接口）'),
+    T('-- ai_service: the one in use (a name below). The API keys are only kept here: do not share this file',
+      '-- ai_service：現在用哪家（下面的 name）；api_key 只存在這裡，別把這個檔案發給別人',
+      '-- ai_service：现在用哪家（下面的 name）；api_key 只存在这里，别把这个文件发给别人'),
     'local ai_service = ' .. lua_quote(active),
     'local ai_services = {',
   }
@@ -282,13 +313,12 @@ local function write_ai_services(active, services)
       lua_quote(s.name), lua_quote(s.base_url), lua_quote(s.model), lua_quote(s.api_key)))
   end
   table.insert(lines, '}')
-  table.insert(lines, AI_BLOCK_END)
+  table.insert(lines, '-- <<< ' .. AI_BLOCK_NAME)
   local block = table.concat(lines, eol)
   local new
-  local from = text:find(AI_BLOCK_BEGIN, 1, true)
-  local to = from and text:find(AI_BLOCK_END, from, true)
-  if to then
-    new = text:sub(1, from - 1) .. block .. text:sub(to + #AI_BLOCK_END)
+  local from, _, last = find_ai_block(text)
+  if from then
+    new = text:sub(1, from - 1) .. block .. text:sub(last + 1)
   else
     local s, at, pos = '\n' .. text, nil, 1
     while true do
@@ -297,13 +327,13 @@ local function write_ai_services(active, services)
       at, pos = i, i + 1
     end
     if not at then
-      return false, path .. ' 裡找不到 return config，沒法寫進 AI 服務'
+      return false, path .. T(' has no line “return config”, so the AI services cannot be saved', ' 裡找不到 return config，沒法寫進 AI 服務', ' 里找不到 return config，没法写进 AI 服务')
     end
     new = text:sub(1, at - 1) .. block .. eol .. eol .. text:sub(at)
   end
   local f = io.open(path, 'wb')
   if not f then
-    return false, '寫不進 ' .. path
+    return false, T('Cannot write to ', '寫不進 ', '写不进 ') .. path
   end
   f:write(new)
   f:close()
@@ -395,137 +425,150 @@ config.cursor_blink_ease_out = 'Constant'
 -- =================================================
 -- 3. 外觀：主題 × 深色/淺色
 -- =================================================
--- 每個主題一對顏色，系統是深色時用 dark、淺色時用 light（設定頁可以固定成一邊）。
--- 每一邊管三樣：終端配色（scheme）、標籤欄和側邊欄（ui，第 8 節 colors.tab_bar 和 window_frame），
--- 側邊欄的強調色（accent：選中、按鈕、你發的訊息）。系統換深淺色時 WezTerm 會重新載入配置，跟著變。
--- 出廠預設是 Termius（261204 從 5 種方案裡選的，設計稿在 261204出廠配置與深淺主題\設計稿\）。
+-- 每個主題一對配色，系統是深色時用 dark、淺色時用 light（設定頁可以固定成一邊）。
+-- 一套配色十幾個顏色，終端、標籤欄、側邊欄、選單全部由它算出來，所以整個視窗總是一個調子：
+--   bg      終端和面板這兩張卡片的底      chrome  卡片外面那一圈，標籤欄也在上面
+--   raise   滑鼠移上去、輸入框            sel     選中              pop   選單
+--   line    卡片的邊、分隔線              line2   選單的邊
+--   fg      文字      fg2  圖示、次要文字      fg3  小字說明
+--   acc     強調色，只給主按鈕、目前所在的圖示、輸入框焦點      accfg  強調色上面的字
+--   red grn yel blu mag cyn  終端的六種顏色
+-- scheme 有寫的，終端的 16 色用 WezTerm 自帶或下面定義的那套，其餘照樣用這裡的。
+-- 文字和底色的對比度都在 4.5 以上。出廠預設是松煙（261215 選的，設計稿在 261215界面重設計\設計稿\）。
 local THEMES = {
   {
-    id = 'termius', name = 'Termius', note = 'Termius 的樣子：深色是深海藍底、綠字，淺色是白底、綠色強調',
+    id = 'pine', name = { 'Pine', '松煙', '松烟' },
+    dark = {
+      bg = '#131817', chrome = '#0b0f0e', raise = '#1c2321', sel = '#27302d', pop = '#1a201e',
+      line = '#212927', line2 = '#303a37', fg = '#dfe6e2', fg2 = '#9ca9a3', fg3 = '#7f8d87',
+      acc = '#63c49d', accfg = '#0d1412',
+      red = '#e2887e', grn = '#7fc79f', yel = '#d4b574', blu = '#86b3d6', mag = '#bd9fd0', cyn = '#79c2bd',
+    },
+    light = {
+      bg = '#fcfdfc', chrome = '#eef2f0', raise = '#eef2f0', sel = '#dee5e1', pop = '#fcfdfc',
+      line = '#e2e8e5', line2 = '#d0d8d4', fg = '#18211d', fg2 = '#4f5d57', fg3 = '#63716b',
+      acc = '#1b7656', accfg = '#ffffff',
+      red = '#b03d33', grn = '#22734f', yel = '#855f0a', blu = '#2b638f', mag = '#7c4a92', cyn = '#1a6f6b',
+    },
+  },
+  {
+    id = 'graphite', name = { 'Graphite', '石墨', '石墨' },
+    dark = {
+      bg = '#17181a', chrome = '#0f1011', raise = '#212225', sel = '#2d2e32', pop = '#1e1f22',
+      line = '#26272a', line2 = '#34353a', fg = '#e3e4e6', fg2 = '#a2a4aa', fg3 = '#888a91',
+      acc = '#e3e4e6', accfg = '#17181a',
+      red = '#e5857f', grn = '#93c193', yel = '#d8b372', blu = '#8bb1e0', mag = '#c49bd8', cyn = '#82bfc1',
+    },
+    light = {
+      bg = '#ffffff', chrome = '#f1f1f3', raise = '#f1f1f3', sel = '#e3e3e6', pop = '#ffffff',
+      line = '#e7e7ea', line2 = '#d6d7db', fg = '#1b1c1e', fg2 = '#55575d', fg3 = '#6b6d74',
+      acc = '#1b1c1e', accfg = '#ffffff',
+      red = '#b53a35', grn = '#2c7440', yel = '#8a5d00', blu = '#2a5fae', mag = '#86439b', cyn = '#1a6f79',
+    },
+  },
+  {
+    id = 'neutral', name = { 'Neutral', '系統', '系统' },
+    dark = {
+      bg = '#1c1c1e', chrome = '#111113', raise = '#29292c', sel = '#363639', pop = '#262629',
+      line = '#2c2c2f', line2 = '#3d3d41', fg = '#e8e8ec', fg2 = '#a8a8b0', fg3 = '#909098',
+      acc = '#5aa7ff', accfg = '#0b1a2b',
+      red = '#ff8178', grn = '#77cf80', yel = '#f0c060', blu = '#70b1ff', mag = '#d79cf5', cyn = '#72cbe0',
+    },
+    light = {
+      bg = '#ffffff', chrome = '#ebebee', raise = '#f1f1f4', sel = '#e2e2e7', pop = '#ffffff',
+      line = '#e5e5e9', line2 = '#d3d3d9', fg = '#1d1d1f', fg2 = '#55555c', fg3 = '#696970',
+      acc = '#0a63d1', accfg = '#ffffff',
+      red = '#c4231c', grn = '#1f7a37', yel = '#8f5a00', blu = '#0a5fc7', mag = '#8541a6', cyn = '#0b7184',
+    },
+  },
+  {
+    id = 'ink', name = { 'Indigo', '靛夜', '靛夜' },
+    dark = {
+      bg = '#151722', chrome = '#0f1019', raise = '#1f2230', sel = '#2a2e40', pop = '#1c1f2c',
+      line = '#242838', line2 = '#343950', fg = '#dfe2ef', fg2 = '#9da3ba', fg3 = '#848aa3',
+      acc = '#97a8ff', accfg = '#12141f',
+      red = '#ec8a92', grn = '#8dc9a1', yel = '#dcb97c', blu = '#8fb0f5', mag = '#c3a0ec', cyn = '#80c4d6',
+    },
+    light = {
+      bg = '#fcfcfe', chrome = '#eeeff6', raise = '#eff0f7', sel = '#dfe1ee', pop = '#fcfcfe',
+      line = '#e4e5ef', line2 = '#d1d3e2', fg = '#1a1d2b', fg2 = '#51566c', fg3 = '#666b82',
+      acc = '#4254c5', accfg = '#ffffff',
+      red = '#b5353f', grn = '#25744a', yel = '#855c08', blu = '#3257b8', mag = '#7a45a8', cyn = '#1b6c82',
+    },
+  },
+  {
+    id = 'termius', name = 'Termius',
     dark = {
       scheme = 'Termius Dark',
-      ui = {
-        bar = '#141729', title_fg = '#e2e3e8', title_fg_inactive = '#8d91a5',
-        active_bg = '#173736', active_fg = '#21b568',
-        inactive_bg = '#222538', inactive_fg = '#8d91a5',
-        hover_bg = '#2a2e44', hover_fg = '#e2e3e8',
-        button_fg = '#8d91a5', button_hover_bg = '#222538', button_hover_fg = '#e2e3e8',
-        plus_fg = '#8d91a5', accent = '#21b568',
-      },
+      bg = '#141729', chrome = '#0f1120', raise = '#222538', sel = '#2a2e44', pop = '#1d2034',
+      line = '#23273c', line2 = '#343851', fg = '#e2e3e8', fg2 = '#9ea2b5', fg3 = '#8d91a5',
+      acc = '#21b568', accfg = '#0b1a14',
+      red = '#ff7375', grn = '#21b568', yel = '#eca855', blu = '#44a7ff',
     },
     light = {
       scheme = 'Termius Light',
-      ui = {
-        bar = '#eceef4', title_fg = '#1f2a3d', title_fg_inactive = '#5f6678',
-        active_bg = '#d6efe1', active_fg = '#0f6e40',
-        inactive_bg = '#e1e4ec', inactive_fg = '#5f6678',
-        hover_bg = '#d8dce6', hover_fg = '#1f2a3d',
-        button_fg = '#5f6678', button_hover_bg = '#dde1ea', button_hover_fg = '#1f2a3d',
-        plus_fg = '#5f6678', accent = '#14995a',
-      },
+      bg = '#f7f8fb', chrome = '#eceef4', raise = '#eaecf2', sel = '#d8dce6', pop = '#ffffff',
+      line = '#e1e4ec', line2 = '#cfd3de', fg = '#1f2a3d', fg2 = '#545b6d', fg3 = '#636a7c',
+      acc = '#0f7a47', accfg = '#ffffff',
+      red = '#b02a2d', grn = '#117a48', yel = '#8f560a', blu = '#0b5fa5',
     },
   },
   {
-    id = 'neutral', name = '中性灰', note = '和 macOS、Windows 11 自己的視窗一個路子：近黑或白底，只用系統藍點綴',
-    dark = {
-      scheme = 'Neutral Dark',
-      ui = {
-        bar = '#151517', title_fg = '#e5e5ea', title_fg_inactive = '#98989f',
-        active_bg = '#2c2c2f', active_fg = '#f2f2f7',
-        inactive_bg = '#151517', inactive_fg = '#98989f',
-        hover_bg = '#232326', hover_fg = '#e5e5ea',
-        button_fg = '#98989f', button_hover_bg = '#2c2c2f', button_hover_fg = '#f2f2f7',
-        plus_fg = '#98989f', accent = '#0a84ff',
-      },
-    },
-    light = {
-      scheme = 'Neutral Light',
-      ui = {
-        bar = '#f2f2f4', title_fg = '#1d1d1f', title_fg_inactive = '#6e6e73',
-        active_bg = '#ffffff', active_fg = '#1d1d1f',
-        inactive_bg = '#f2f2f4', inactive_fg = '#6e6e73',
-        hover_bg = '#e6e6ea', hover_fg = '#1d1d1f',
-        button_fg = '#6e6e73', button_hover_bg = '#e6e6ea', button_hover_fg = '#1d1d1f',
-        plus_fg = '#6e6e73', accent = '#007aff',
-      },
-    },
-  },
-  {
-    id = 'tokyo-night', name = 'Tokyo Night', note = '深藍紫底、淺藍白字；淺色是同一作者的 Day 版',
+    id = 'tokyo-night', name = 'Tokyo Night',
     dark = {
       scheme = 'Tokyo Night',
-      ui = {
-        bar = '#16161e', title_fg = '#c0caf5', title_fg_inactive = '#737aa2',
-        active_bg = '#292e42', active_fg = '#c0caf5',
-        inactive_bg = '#16161e', inactive_fg = '#737aa2',
-        hover_bg = '#1f2335', hover_fg = '#a9b1d6',
-        button_fg = '#a9b1d6', button_hover_bg = '#292e42', button_hover_fg = '#c0caf5',
-        plus_fg = '#737aa2', accent = '#7aa2f7',
-      },
+      bg = '#1a1b26', chrome = '#13141c', raise = '#24283b', sel = '#2f354d', pop = '#1f2335',
+      line = '#262a3e', line2 = '#3b4261', fg = '#c0caf5', fg2 = '#a0a8cc', fg3 = '#8a91b4',
+      acc = '#7aa2f7', accfg = '#15161e',
+      red = '#f7768e', grn = '#9ece6a', yel = '#e0af68', blu = '#7aa2f7',
     },
     light = {
       scheme = 'Tokyo Night Day',
-      ui = {
-        bar = '#d0d5e3', title_fg = '#3760bf', title_fg_inactive = '#6172b0',
-        active_bg = '#e9e9ed', active_fg = '#3760bf',
-        inactive_bg = '#d0d5e3', inactive_fg = '#6172b0',
-        hover_bg = '#c4c8da', hover_fg = '#3760bf',
-        button_fg = '#6172b0', button_hover_bg = '#c4c8da', button_hover_fg = '#3760bf',
-        plus_fg = '#6172b0', accent = '#2e7de9',
-      },
+      bg = '#e1e2e7', chrome = '#d0d5e3', raise = '#d3d6e1', sel = '#c4c8da', pop = '#e9e9ed',
+      line = '#cfd2de', line2 = '#b4b9d0', fg = '#343b59', fg2 = '#475079', fg3 = '#505a86',
+      acc = '#2e5fc4', accfg = '#ffffff',
+      red = '#9c2244', grn = '#4a6a2a', yel = '#7a5c30', blu = '#2e5fc4',
     },
   },
   {
-    id = 'github', name = 'GitHub', note = 'GitHub 網頁的配色：深色是藍黑，淺色是白底黑字，看 diff、日誌清楚',
+    id = 'github', name = 'GitHub',
     dark = {
       scheme = 'GitHub Dark',
-      ui = {
-        bar = '#010409', title_fg = '#e6edf3', title_fg_inactive = '#7d8590',
-        active_bg = '#161b22', active_fg = '#e6edf3',
-        inactive_bg = '#010409', inactive_fg = '#7d8590',
-        hover_bg = '#161b22', hover_fg = '#c9d1d9',
-        button_fg = '#7d8590', button_hover_bg = '#161b22', button_hover_fg = '#e6edf3',
-        plus_fg = '#7d8590', accent = '#2f81f7',
-      },
+      bg = '#0d1117', chrome = '#010409', raise = '#161b22', sel = '#21262d', pop = '#161b22',
+      line = '#21262d', line2 = '#30363d', fg = '#e6edf3', fg2 = '#9da7b3', fg3 = '#848d97',
+      acc = '#4493f8', accfg = '#010409',
+      red = '#ff7b72', grn = '#3fb950', yel = '#d29922', blu = '#58a6ff',
     },
     light = {
       scheme = 'GitHub Light',
-      ui = {
-        bar = '#f6f8fa', title_fg = '#1f2328', title_fg_inactive = '#656d76',
-        active_bg = '#ffffff', active_fg = '#1f2328',
-        inactive_bg = '#f6f8fa', inactive_fg = '#656d76',
-        hover_bg = '#eaeef2', hover_fg = '#1f2328',
-        button_fg = '#656d76', button_hover_bg = '#eaeef2', button_hover_fg = '#1f2328',
-        plus_fg = '#656d76', accent = '#0969da',
-      },
+      bg = '#ffffff', chrome = '#f1f4f7', raise = '#f3f5f8', sel = '#e4e8ed', pop = '#ffffff',
+      line = '#e1e5ea', line2 = '#d0d7de', fg = '#1f2328', fg2 = '#4f5861', fg3 = '#59636e',
+      acc = '#0969da', accfg = '#ffffff',
+      red = '#c71f2b', grn = '#1a7f37', yel = '#9a6700', blu = '#0969da',
     },
   },
   {
-    id = 'catppuccin', name = 'Catppuccin', note = '柔和的粉彩：深色 Mocha、淺色 Latte',
+    id = 'catppuccin', name = 'Catppuccin',
     dark = {
       scheme = 'Catppuccin Mocha',
-      ui = {
-        bar = '#181825', title_fg = '#cdd6f4', title_fg_inactive = '#9399b2',
-        active_bg = '#313244', active_fg = '#cdd6f4',
-        inactive_bg = '#181825', inactive_fg = '#9399b2',
-        hover_bg = '#252536', hover_fg = '#cdd6f4',
-        button_fg = '#9399b2', button_hover_bg = '#313244', button_hover_fg = '#cdd6f4',
-        plus_fg = '#9399b2', accent = '#cba6f7',
-      },
+      bg = '#1e1e2e', chrome = '#14141f', raise = '#28293c', sel = '#363749', pop = '#242437',
+      line = '#2b2c3f', line2 = '#45475a', fg = '#cdd6f4', fg2 = '#a6adc8', fg3 = '#9399b2',
+      acc = '#cba6f7', accfg = '#1e1e2e',
+      red = '#f38ba8', grn = '#a6e3a1', yel = '#f9e2af', blu = '#89b4fa',
     },
     light = {
       scheme = 'Catppuccin Latte',
-      ui = {
-        bar = '#e6e9ef', title_fg = '#4c4f69', title_fg_inactive = '#6c6f85',
-        active_bg = '#eff1f5', active_fg = '#4c4f69',
-        inactive_bg = '#e6e9ef', inactive_fg = '#6c6f85',
-        hover_bg = '#dce0e8', hover_fg = '#4c4f69',
-        button_fg = '#6c6f85', button_hover_bg = '#dce0e8', button_hover_fg = '#4c4f69',
-        plus_fg = '#6c6f85', accent = '#8839ef',
-      },
+      bg = '#eff1f5', chrome = '#e3e6ec', raise = '#e4e7ee', sel = '#d3d7e0', pop = '#f7f8fa',
+      line = '#dfe2e9', line2 = '#ccd0da', fg = '#4c4f69', fg2 = '#565a74', fg3 = '#5f627a',
+      acc = '#8839ef', accfg = '#ffffff',
+      red = '#b5163a', grn = '#2f7a20', yel = '#8f5a10', blu = '#1a5fe8',
     },
   },
 }
+
+local function theme_name(t)
+  return type(t.name) == 'table' and T(table.unpack(t.name)) or t.name
+end
 
 -- WezTerm 沒帶的終端配色。16 色順序：黑 紅 綠 黃 藍 品紅 青 白，然後是亮色版
 config.color_schemes = {
@@ -549,22 +592,6 @@ config.color_schemes = {
     ansi = { '#3a4459', '#d93b3d', '#117a48', '#a8650a', '#0b5fa5', '#a8296f', '#0e7fc4', '#8a90a3' },
     brights = { '#5f6678', '#e5534b', '#14995a', '#c27c0e', '#2f7fc1', '#c03b86', '#2496d6', '#6b7285' },
     split = '#d9dce6', scrollbar_thumb = '#c3c7d4', compose_cursor = '#c27c0e',
-  },
-  ['Neutral Dark'] = {
-    foreground = '#e5e5ea', background = '#1c1c1e',
-    cursor_bg = '#e5e5ea', cursor_fg = '#1c1c1e', cursor_border = '#e5e5ea',
-    selection_bg = 'rgba(10, 132, 255, 0.35)', selection_fg = 'none',
-    ansi = { '#3a3a3c', '#ff6961', '#5fd068', '#ffcc4d', '#5aa9ff', '#d68cff', '#5ac8e0', '#e5e5ea' },
-    brights = { '#6c6c70', '#ff8a80', '#7ee787', '#ffd866', '#7cbcff', '#e2a8ff', '#7fdcf0', '#ffffff' },
-    split = '#2c2c30', scrollbar_thumb = '#48484a', compose_cursor = '#ffcc4d',
-  },
-  ['Neutral Light'] = {
-    foreground = '#1d1d1f', background = '#ffffff',
-    cursor_bg = '#1d1d1f', cursor_fg = '#ffffff', cursor_border = '#1d1d1f',
-    selection_bg = 'rgba(0, 122, 255, 0.22)', selection_fg = 'none',
-    ansi = { '#1d1d1f', '#d70015', '#248a3d', '#a05a00', '#0063e0', '#8944ab', '#00788a', '#8e8e93' },
-    brights = { '#6e6e73', '#ff3b30', '#34c759', '#c27c00', '#007aff', '#af52de', '#0fa3b1', '#aeaeb2' },
-    split = '#dedee3', scrollbar_thumb = '#c7c7cc', compose_cursor = '#c27c00',
   },
   ['GitHub Light'] = {
     foreground = '#1f2328', background = '#ffffff',
@@ -596,9 +623,35 @@ for _, t in ipairs(THEMES) do
   end
 end
 local IS_DARK = PREFS.mode == 'dark' or (PREFS.mode == 'system' and system_is_dark())
-local VARIANT = IS_DARK and THEME.dark or THEME.light
-local UI = VARIANT.ui
-config.color_scheme = VARIANT.scheme
+local UI = IS_DARK and THEME.dark or THEME.light
+
+-- 兩個 #rrggbb 之間的顏色，t 是第二個佔多少
+local function mix(a, b, t)
+  local out = '#'
+  for i = 2, 6, 2 do
+    local x, y = tonumber(a:sub(i, i + 1), 16), tonumber(b:sub(i, i + 1), 16)
+    out = out .. string.format('%02x', math.floor(x + (y - x) * t + 0.5))
+  end
+  return out
+end
+
+-- 沒寫 scheme 的主題：終端的 16 色由它那套配色算出來
+if not UI.scheme then
+  UI.scheme = THEME.name[1] .. (IS_DARK and ' Dark' or ' Light')
+  -- 亮色版：深色主題往白色、淺色主題往黑色靠一點，都更醒目
+  local function bright(c) return mix(c, IS_DARK and '#ffffff' or '#000000', IS_DARK and 0.22 or 0.12) end
+  config.color_schemes[UI.scheme] = {
+    foreground = UI.fg, background = UI.bg,
+    cursor_bg = UI.fg, cursor_fg = UI.bg, cursor_border = UI.fg,
+    selection_bg = mix(UI.bg, UI.acc, IS_DARK and 0.30 or 0.20), selection_fg = 'none',
+    ansi = { IS_DARK and UI.line2 or UI.fg, UI.red, UI.grn, UI.yel, UI.blu, UI.mag, UI.cyn,
+             IS_DARK and mix(UI.fg, UI.fg2, 0.3) or UI.fg3 },
+    brights = { UI.fg3, bright(UI.red), bright(UI.grn), bright(UI.yel), bright(UI.blu), bright(UI.mag),
+                bright(UI.cyn), IS_DARK and '#ffffff' or UI.fg2 },
+    split = UI.line, scrollbar_thumb = UI.line2, compose_cursor = UI.yel,
+  }
+end
+config.color_scheme = UI.scheme
 
 -- 261213：固定用內建的 Maple Mono NF CN v7.9，不讓系統裡同名的舊版替代。
 local BUNDLED_MAPLE = 'Maple Mono NF CN (WezTerm bundled)'
@@ -612,12 +665,17 @@ local MAPLE_FEATURES = {
   'cv61=0', 'cv62=0', 'cv63=0', 'cv64=0', 'cv65=0', 'cv98=0', 'cv99=0',
   'ss01=0', 'ss02=0', 'ss03=0', 'ss04=0', 'ss05=0', 'ss06=0', 'ss07=0', 'ss08=0',
 }
+-- 系統的中文字型：界面是簡體時先用簡體的，別的時候先用繁體的，另一種補它沒有的字
+local CJK_FONTS = IS_MAC and { 'PingFang TC', 'PingFang SC' } or { 'Microsoft JhengHei UI', 'Microsoft YaHei UI' }
+if LANG == 'zh-CN' then
+  CJK_FONTS = { CJK_FONTS[2], CJK_FONTS[1] }
+end
 config.font = wezterm.font_with_fallback {
   { family = BUNDLED_MAPLE, harfbuzz_features = MAPLE_FEATURES },
   { family = 'JetBrains Mono', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } },
   'Symbols Nerd Font Mono',
-  IS_MAC and 'PingFang TC' or 'Microsoft JhengHei UI',
-  IS_MAC and 'PingFang SC' or 'Microsoft YaHei UI',
+  CJK_FONTS[1],
+  CJK_FONTS[2],
 }
 -- 字號見第 0 節末尾：配置檔案那一行寫的，沒有就是 13；命令面板（Ctrl+Shift+P）、
 -- 字元選擇（Ctrl+Shift+U）原來是 14、18，也統一成 13（261214）
@@ -634,7 +692,9 @@ config.window_decorations = 'INTEGRATED_BUTTONS|RESIZE'
 -- Windows 10 沒有云母效果，用不透明的
 local WIN_BUILD = IS_WIN and builtin_fn('windows_build')() or nil
 local CAN_BLUR = IS_MAC or (IS_WIN and (WIN_BUILD or 0) >= 22000)
-if PREFS.opacity and CAN_BLUR then
+-- 透出來的底子跟著系統的深淺色：界面固定成另一邊時（系統深色、界面淺色），白底會發灰、黑底會發白，
+-- 兩張卡片也分不清，這時不透明（261215）
+if PREFS.opacity and CAN_BLUR and IS_DARK == system_is_dark() then
   config.window_background_opacity = IS_DARK and 0.90 or 0.94
   if IS_WIN then
     config.win32_system_backdrop = 'Mica'
@@ -656,12 +716,30 @@ config.skip_close_confirmation_for_processes_named = {
 -- 雙擊標籤上的 × 直接關，單擊照舊問一下
 pcall(function() config.tab_close_button_double_click_closes = true end)
 pcall(function() config.tab_close_button_second_click_ms = 1000 end)
--- 標籤至少 20 個字寬，標籤多了再一起變窄
-pcall(function() config.tab_min_width = 20 end)
+-- 標籤平時一樣寬，標籤多了再一起變窄（界面字型的字寬有大有小，這裡按平均寬度算）
+pcall(function() config.tab_min_width = 12 end)
 -- 標籤前面的圖示占固定寬度，轉圈、換圖示時標籤不跟著變寬變窄
-pcall(function() config.tab_icon_width = 1.75 end)
--- 側邊欄的強調色跟主題
-pcall(function() config.file_sidebar_accent_color = UI.accent end)
+pcall(function() config.tab_icon_width = 1.5 end)
+-- 終端和側邊欄的面板是兩張圓角卡片，浮在深一級的底上，標籤和圖示留在底上（261215）。
+-- 間距、圓角按 96 dpi 的畫素寫，螢幕縮放時跟著放大；間距設成 0 就回到以前鋪滿的樣子
+pcall(function()
+  config.content_card_gap = 8
+  config.content_card_radius = 10
+  config.ui_colors = {
+    chrome = UI.chrome, surface = UI.bg, raised = UI.raise, selected = UI.sel, popup = UI.pop,
+    line = UI.line, line_strong = UI.line2,
+    text = UI.fg, text_secondary = UI.fg2, text_tertiary = UI.fg3,
+    accent = UI.acc, accent_text = UI.accfg, danger = UI.red,
+  }
+  -- 標籤欄和標籤多高，是界面字高的多少倍
+  config.fancy_tab_bar_height = 2.15
+  config.fancy_tab_height = 1.5
+  config.file_sidebar_width = 312
+  config.file_sidebar_font_size = 11
+  config.file_sidebar_small_scale = 0.91
+end)
+-- 內邊距按字的大小算，換螢幕、改字號時比例不變
+config.window_padding = { left = '1.8cell', right = '1.8cell', top = '0.6cell', bottom = '0.4cell' }
 
 -- 不在前臺的窗格暗一點，正在用的那個更顯眼；淺色主題暗得少一點
 config.inactive_pane_hsb = IS_DARK and { saturation = 0.75, brightness = 0.65 }
@@ -683,7 +761,7 @@ if IS_WIN then
     table.insert(config.launch_menu, { label = 'PowerShell 7', args = { PWSH, '-NoLogo' } })
   end
   table.insert(config.launch_menu, { label = 'Windows PowerShell', args = { 'powershell.exe', '-NoLogo' } })
-  table.insert(config.launch_menu, { label = '命令提示符', args = { 'cmd.exe' } })
+  table.insert(config.launch_menu, { label = T('Command Prompt', '命令提示符', '命令提示符'), args = { 'cmd.exe' } })
 end
 
 -- =================================================
@@ -714,7 +792,7 @@ local function load_snippets_json()
   local f = io.open(SIDEBAR_DATA .. '/snippets.json', 'r')
   if not f and not file_exists(SNIPPETS_FILE) then
     -- 還沒在側邊欄改過命令：用程式帶的入門命令（側邊欄“命令”欄這時顯示的也是它們）
-    local ok, path = pcall(wezterm.builtin_file or error, 'snippets.json')
+    local ok, path = pcall(wezterm.builtin_file or error, 'snippets.' .. LANG .. '.json')
     f = ok and path and io.open(path, 'r') or nil
   end
   if not f then
@@ -724,7 +802,7 @@ local function load_snippets_json()
   f:close()
   local ok, data = pcall(wezterm.json_parse, text)
   if not (ok and type(data) == 'table') then
-    return nil, 'snippets.json 格式不對：' .. tostring(data)
+    return nil, T('snippets.json is not valid: ', 'snippets.json 格式不對：', 'snippets.json 格式不对：') .. tostring(data)
   end
   local groups, by_name = {}, {}
   for _, g in ipairs(data.groups or {}) do
@@ -766,10 +844,10 @@ end
 local function ai_command(...)
   local py, script = python(), ai_script()
   if not py then
-    return nil, wezterm.python_missing_hint or '沒有找到 Python 3，AI 功能要用它'
+    return nil, wezterm.python_missing_hint(LANG)
   end
   if not script then
-    return nil, '找不到 AI 指令碼 snip_ai.py'
+    return nil, T('The AI script snip_ai.py is missing', '找不到 AI 指令碼 snip_ai.py', '找不到 AI 脚本 snip_ai.py')
   end
   make_dir(AI_DIR)
   local cmd = { py, '-I', '-X', 'utf8', script }
@@ -780,10 +858,10 @@ local function ai_command(...)
 end
 
 -- AI 說還沒設好（沒有 API Key、模型或介面地址）：開啟側邊欄的設定，那裡能填
-local function is_missing_key(text)
-  text = tostring(text or '')
-  return text:find('還沒有', 1, true) ~= nil
-    and (text:find('API Key', 1, true) ~= nil or text:find('開啟設定', 1, true) ~= nil)
+-- （snip_ai.py 給的 code；使用者自己放的舊版指令碼沒有 code，看它說的話）
+local function is_missing_key(res)
+  local text = tostring(res.error or '')
+  return res.code == 'setup' or (text:find('還沒有', 1, true) ~= nil and text:find('API Key', 1, true) ~= nil)
 end
 
 local function show_ai_setup(window, text)
@@ -803,7 +881,7 @@ local function load_snippets(window)
     ok, data = pcall(dofile, SNIPPETS_FILE)
   end
   if not (ok and type(data) == 'table') then
-    window:toast_notification('WezTerm', '命令庫載入失敗：' .. tostring(data), nil, 6000)
+    window:toast_notification('WezTerm', T('Cannot load the commands: ', '命令庫載入失敗：', '命令库加载失败：') .. tostring(data), nil, 6000)
     return nil
   end
   local ok_ai, ai = pcall(dofile, AI_SNIPPETS_FILE)
@@ -854,7 +932,8 @@ end
 --   macos:   macOS 本機的 zsh/bash（12-02 起；Windows 上的本機 shell 才是 gitbash）
 --   其他本地程式（Claude Code、vim 等 TUI）：WezTerm 預設 shell 就是本機 bash，
 --   所以按 gitbash 過濾分組；但第二個返回值為 false，不清空當前行，免得干擾 TUI
-local ENV_LABELS = { linux = 'Linux 遠端', gitbash = '本機 bash', pwsh = 'PowerShell', macos = '本機 macOS' }
+local ENV_LABELS = { linux = T('Linux, remote', 'Linux 遠端', 'Linux 远程'), gitbash = T('Git Bash', '本機 bash', '本机 bash'),
+  pwsh = 'PowerShell', macos = T('macOS', '本機 macOS', '本机 macOS') }
 local LOCAL_ENV = IS_MAC and 'macos' or 'gitbash'
 local PROC_ENV = {
   ssh = 'linux',
@@ -878,12 +957,12 @@ local TUI_APPS = {
   { id = 'vim', label = 'Vim/Neovim', snippets = false, names = { 'vim', 'nvim', 'gvim', 'vi' } },
   { id = 'python', label = 'Python REPL', snippets = false, names = { 'python', 'python3', 'ipython', 'py' }, repl = true },
   { id = 'node', label = 'Node.js REPL', snippets = false, names = { 'node' }, repl = true },
-  { id = 'sql', label = '資料庫客戶端', snippets = false,
+  { id = 'sql', label = T('Database client', '資料庫客戶端', '数据库客户端'), snippets = false,
     names = { 'mysql', 'mariadb', 'psql', 'sqlite3', 'duckdb', 'redis-cli', 'mongosh' } },
   { id = 'pager', label = 'less/man', snippets = false, names = { 'less', 'more', 'man' } },
-  { id = 'monitor', label = '系統監視器', snippets = false, names = { 'htop', 'btop', 'top', 'btm', 'ntop' } },
+  { id = 'monitor', label = T('System monitor', '系統監視器', '系统监视器'), snippets = false, names = { 'htop', 'btop', 'top', 'btm', 'ntop' } },
   { id = 'lazygit', label = 'lazygit', snippets = false, names = { 'lazygit', 'gitui', 'tig' } },
-  { id = 'filemgr', label = '檔案管理器', snippets = false, names = { 'yazi', 'ranger', 'lf', 'nnn', 'mc' } },
+  { id = 'filemgr', label = T('File manager', '檔案管理器', '文件管理器'), snippets = false, names = { 'yazi', 'ranger', 'lf', 'nnn', 'mc' } },
   { id = 'tmux', label = 'tmux', names = { 'tmux', 'zellij' } },
 }
 local SHELL_PROCS = { bash = true, sh = true, zsh = true, fish = true, nu = true,
@@ -1144,12 +1223,12 @@ local function show_ai_results(window, pane, env, is_shell, query, commands)
       label = (c.danger and '⚠ ' or '✎ ') .. c.cmd .. '    # ' .. c.desc,
     })
   end
-  table.insert(choices, { id = 'retry', label = '↻ 修改問題重新問' })
+  table.insert(choices, { id = 'retry', label = T('↻ Change the question', '↻ 修改問題重新問', '↻ 修改问题重新问') })
 
   window:perform_action(act.InputSelector {
-    title = '🤖 ' .. query .. env_title(env, pane_tui[pane:pane_id()]),
+    title = 'AI · ' .. query .. env_title(env, pane_tui[pane:pane_id()]),
     choices = choices,
-    description = 'Enter/單擊 = 填入命令列（不執行）   Esc = 關閉   ⚠ = 危險操作，執行前務必確認',
+    description = T('Enter or click: insert, without running it   Esc: close   ⚠ changes or deletes data, check it first', 'Enter/單擊 = 填入命令列（不執行）   Esc = 關閉   ⚠ = 危險操作，執行前務必確認', 'Enter/单击 = 填入命令行（不执行）   Esc = 关闭   ⚠ = 危险操作，执行前务必确认'),
     action = wezterm.action_callback(function(win, p, id)
       if not id then
         return
@@ -1167,7 +1246,7 @@ end
 local function run_ai(window, pane, env, is_shell, query, groups)
   window:set_right_status(wezterm.format {
     { Foreground = { AnsiColor = 'Yellow' } },
-    { Text = '  🤖 AI 思考中…  ' },
+    { Text = '  ' .. T('AI is thinking…', 'AI 思考中…', 'AI 思考中…') .. '  ' },
   })
   local args, why = ai_command('ask', '--env', env)
   if not args then
@@ -1190,34 +1269,34 @@ local function run_ai(window, pane, env, is_shell, query, groups)
 
   local parsed_ok, res = pcall(wezterm.json_parse, out or '')
   if not (ok and parsed_ok and type(res) == 'table') then
-    window:toast_notification('WezTerm AI', '呼叫失敗：' .. tostring(err ~= '' and err or out), nil, 8000)
+    window:toast_notification('WezTerm AI', T('The AI failed: ', '呼叫失敗：', '调用失败：') .. tostring(err ~= '' and err or out), nil, 8000)
     return
   end
-  if not res.ok and is_missing_key(res.error) then
+  if not res.ok and is_missing_key(res) then
     show_ai_setup(window, res.error)
     return
   end
   if not res.ok or not res.commands or #res.commands == 0 then
-    window:toast_notification('WezTerm AI', 'AI 沒有給出命令：' .. tostring(res.error or '空結果'), nil, 8000)
+    window:toast_notification('WezTerm AI', T('The AI gave no command: ', 'AI 沒有給出命令：', 'AI 没有给出命令：') .. tostring(res.error or T('empty answer', '空結果', '空结果')), nil, 8000)
     return
   end
   show_ai_results(window, pane, env, is_shell, query, res.commands)
 end
 
 local function show_search_results(window, pane, env, is_shell, query, hits, groups)
-  local choices, lookup = { { id = 'ai', label = '🤖 讓 AI 回答：' .. query } }, {}
+  local choices, lookup = { { id = 'ai', label = T('Ask AI: ', '讓 AI 回答：', '让 AI 回答：') .. query } }, {}
   for i, h in ipairs(hits) do
     local id = tostring(i)
     lookup[id] = h.item
     table.insert(choices, { id = id, label = snippet_label(h.item, h.group) })
   end
-  table.insert(choices, { id = 'retry', label = '↻ 重新輸入' })
+  table.insert(choices, { id = 'retry', label = T('↻ Type something else', '↻ 重新輸入', '↻ 重新输入') })
 
   window:perform_action(act.InputSelector {
-    title = '命令 · 搜尋：' .. query .. env_title(env, pane_tui[pane:pane_id()]),
+    title = T('Commands · ', '命令 · 搜尋：', '命令 · 搜索：') .. query .. env_title(env, pane_tui[pane:pane_id()]),
     choices = choices,
-    description = 'Enter/單擊 = 選擇   Esc = 關閉   / = 繼續過濾   ✎ 填入命令列  ▶ 直接執行',
-    fuzzy_description = '過濾：',
+    description = T('Enter or click: choose   Esc: close   /: filter   ✎ inserts   ▶ runs', 'Enter/單擊 = 選擇   Esc = 關閉   / = 繼續過濾   ✎ 填入命令列  ▶ 直接執行', 'Enter/单击 = 选择   Esc = 关闭   / = 继续过滤   ✎ 填入命令行  ▶ 直接执行'),
+    fuzzy_description = T('Filter: ', '過濾：', '过滤：'),
     action = wezterm.action_callback(function(win, p, id)
       if not id then
         return
@@ -1239,7 +1318,7 @@ local function show_snippets(window, pane, groups, group_index)
   local env, is_shell = pane_env(pane)
   local choices, lookup = {}, {}
   if group_index then
-    table.insert(choices, { id = 'back', label = '← 返回分組' })
+    table.insert(choices, { id = 'back', label = T('← Back to groups', '← 返回分組', '← 返回分组') })
   end
   for i, g in ipairs(groups) do
     if group_index == i or (not group_index and group_matches(g, env)) then
@@ -1255,11 +1334,12 @@ local function show_snippets(window, pane, groups, group_index)
   end
 
   window:perform_action(act.InputSelector {
-    title = (group_index and ('命令 · ' .. groups[group_index].group) or '命令 · 全部') .. env_title(env, pane_tui[pane:pane_id()]),
+    title = (T('Commands · ', '命令 · ', '命令 · ')
+      .. (group_index and groups[group_index].group or T('All', '全部', '全部'))) .. env_title(env, pane_tui[pane:pane_id()]),
     choices = choices,
     fuzzy = not group_index,
-    description = 'Enter/單擊 = 選擇   Esc = 關閉   / = 搜尋   ✎ 填入命令列  ▶ 直接執行',
-    fuzzy_description = '搜尋命令：',
+    description = T('Enter or click: choose   Esc: close   /: search   ✎ inserts   ▶ runs', 'Enter/單擊 = 選擇   Esc = 關閉   / = 搜尋   ✎ 填入命令列  ▶ 直接執行', 'Enter/单击 = 选择   Esc = 关闭   / = 搜索   ✎ 填入命令行  ▶ 直接执行'),
+    fuzzy_description = T('Search commands: ', '搜尋命令：', '搜索命令：'),
     action = wezterm.action_callback(function(win, p, id)
       if not id then
         return
@@ -1294,24 +1374,24 @@ show_snippet_groups = function(window, pane, groups)
   end
   local env = pane_env(pane)
   local choices = {
-    { id = 'search', label = '🔍 搜尋命令 / 🤖 問 AI' },
-    { id = 'all', label = '📋 全部命令（實時模糊過濾）' },
-    { id = 'ai_analyze', label = '🤖 AI 分析常用命令，更新 AI· 分組' },
+    { id = 'search', label = T('Search commands or ask AI', '搜尋命令或問 AI', '搜索命令或问 AI') },
+    { id = 'all', label = T('All commands', '全部命令', '全部命令') },
+    { id = 'ai_analyze', label = T('Let AI collect your frequent commands', '讓 AI 整理常用命令', '让 AI 整理常用命令') },
   }
   for i, g in ipairs(groups) do
     if group_matches(g, env) then
       table.insert(choices, {
         id = tostring(i),
-        label = pad(g.group, 28) .. #(g.items or {}) .. ' 條',
+        label = pad(g.group, 28) .. #(g.items or {}) .. T('', ' 條', ' 条'),
       })
     end
   end
 
   window:perform_action(act.InputSelector {
-    title = '命令 · 分組' .. env_title(env, pane_tui[pane:pane_id()]),
+    title = T('Commands · Groups', '命令 · 分組', '命令 · 分组') .. env_title(env, pane_tui[pane:pane_id()]),
     choices = choices,
-    description = 'Enter/單擊 = 開啟   Esc = 關閉   / = 搜尋',
-    fuzzy_description = '搜尋分組：',
+    description = T('Enter or click: open   Esc: close   /: search', 'Enter/單擊 = 開啟   Esc = 關閉   / = 搜尋', 'Enter/单击 = 打开   Esc = 关闭   / = 搜索'),
+    fuzzy_description = T('Search groups: ', '搜尋分組：', '搜索分组：'),
     action = wezterm.action_callback(function(win, p, id)
       if not id then
         return
@@ -1419,9 +1499,9 @@ open_command_panel = function(window, pane, initial)
   window:perform_action(act.PromptInputLine {
     description = wezterm.format {
       { Foreground = { AnsiColor = 'Aqua' } },
-      { Text = '🔍 搜尋命令 / 🤖 用自然語言問 AI' .. env_title(env, pane_tui[pane:pane_id()]) },
+      { Text = T('Search commands, or ask AI in a sentence', '搜尋命令，或用一句話問 AI', '搜索命令，或用一句话问 AI') .. env_title(env, pane_tui[pane:pane_id()]) },
       { Foreground = { AnsiColor = 'Grey' } },
-      { Text = '\r\n   關鍵詞 Enter = 搜命令庫（沒找到自動問 AI）   ? 開頭 = 直接問 AI   ↑/↓ = 歷史提問   直接 Enter = 瀏覽分組   Esc = 取消' },
+      { Text = '\r\n' .. T('Enter: search   ? first: ask AI   ↑↓: history   empty: groups   Esc: cancel', 'Enter 搜尋   ? 開頭問 AI   ↑↓ 歷史   留空看分組   Esc 取消', 'Enter 搜索   ? 开头问 AI   ↑↓ 历史   留空看分组   Esc 取消') },
     },
     prompt = '> ',
     initial_value = initial,
@@ -1587,7 +1667,7 @@ local function ai_settings_call(window, busy_text, args)
   end
   local ok, res = pcall(wezterm.json_parse, out or '')
   if not (ok and type(res) == 'table') then
-    return nil, (err and err ~= '') and err or (out ~= '' and out or '沒有輸出')
+    return nil, (err and err ~= '') and err or (out ~= '' and out or T('no output', '沒有輸出', '没有输出'))
   end
   if not res.ok then
     return nil, tostring(res.error)
@@ -1595,36 +1675,13 @@ local function ai_settings_call(window, busy_text, args)
   return res
 end
 
--- 改 AI 設定（set 子命令）後給人看的結果：只要格式對就已經儲存了，再說一句測得怎麼樣。
--- 返回 (ok, 文字, 已儲存)，直接交給 done()：儲存了但測試沒過時 ok 是 false，已儲存是 true，框裡照樣清空
-local function ai_save_message(r, e, what)
-  if not r then
-    return false, '沒儲存：' .. tostring(e)
-  end
-  if r.test_error then
-    -- 缺項就直接說缺哪幾項（人已經在設定頁了，不用後臺那句“開啟設定……”）
-    local missing = {}
-    if (r.base_url or '') == '' then table.insert(missing, '介面地址') end
-    if r.has_key == false then table.insert(missing, 'API Key') end
-    if (r.model or '') == '' then table.insert(missing, '模型') end
-    if #missing > 0 then
-      return false, what .. '；還要填上' .. table.concat(missing, '和') .. '才能用', true
-    end
-    return false, what .. '；但現在還用不了：' .. tostring(r.test_error), true
-  end
-  local t = r.test or {}
-  if t.model_ok == false then
-    return false, what .. '；介面和 key 能用，但這家沒有模型 ' .. tostring(t.model) .. '，點“選模型”換一個', true
-  end
-  return true, what .. string.format('，測試連線正常（%.1f 秒）', (t.ms or 0) / 1000)
-end
-
 -- 齒輪和 Ctrl+Shift+, 的入口：側邊欄顯示“設定”，已經顯示著就收起
 local function open_settings(window, pane)
   local ok, err = pcall(function() window:show_sidebar('settings', true) end)
   if not ok then
-    window:toast_notification('WezTerm 設定',
-      '這個版本的 WezTerm 還沒有側邊欄設定，重啟換上新版再用（' .. tostring(err) .. '）', nil, 8000)
+    window:toast_notification('WezTerm',
+      T('The settings need a newer WezTerm, restart it first', '這個版本的 WezTerm 還沒有側邊欄設定，重啟換上新版再用', '这个版本的 WezTerm 还没有侧边栏设置，重启换上新版再用')
+        .. ' (' .. tostring(err) .. ')', nil, 8000)
   end
 end
 
@@ -1976,7 +2033,7 @@ end
 
 local function save_session(reason)
   if not ensure_session_dir() then
-    return false, '建不了 ' .. SESSION_DIR
+    return false, T('Cannot create ', '建不了 ', '建不了 ') .. SESSION_DIR
   end
   local g = wezterm.GLOBAL
   if not g.session_rotated then
@@ -2098,11 +2155,13 @@ local function spawn_args(p, snap)
   local when = (snap.saved_at or ''):sub(6, 16)
   local note
   if p.kind == 'remote' then
-    note = '這裡原來是 SSH 窗格（' .. tostring(p.domain) .. '），連上伺服器後它在自己的標籤裡'
+    note = string.format(T('An SSH pane was here (%s); once connected, it is in its own tab', '這裡原來是 SSH 窗格（%s），連上伺服器後它在自己的標籤裡', '这里原来是 SSH 窗格（%s），连上服务器后它在自己的标签里'),
+      tostring(p.domain))
   elseif p.kind == 'other' then
-    note = '以上是 ' .. when .. ' 儲存的內容，當時在執行 ' .. tostring(p.program)
+    note = string.format(T('Above: saved %s, while running %s', '以上是 %s 儲存的內容，當時在執行 %s', '以上是 %s 保存的内容，当时在执行 %s'),
+      when, tostring(p.program))
   else
-    note = '以上是 ' .. when .. ' 儲存的內容'
+    note = string.format(T('Above: saved %s', '以上是 %s 儲存的內容', '以上是 %s 保存的内容'), when)
   end
   -- 開頭先 \27[0m：儲存的最後一行可能沒有收尾的顏色復位，說明行會沾上提示符的顏色
   local text = (p.screen and (p.screen:gsub('\r?\n', '\r\n') .. '\r\n') or '')
@@ -2231,7 +2290,7 @@ local function restore_session(snap)
     if ok then
       tabs = tabs + n
     else
-      wezterm.log_error('恢復視窗失敗：' .. tostring(n))
+      wezterm.log_error(T('Cannot restore a window: ', '恢復視窗失敗：', '恢复窗口失败：') .. tostring(n))
     end
   end
   for _, name in ipairs((snap and snap.domains) or {}) do
@@ -2301,19 +2360,19 @@ local function restart_now(window)
   stop_waiting()
   local ok, err = save_session('restart')
   if not ok then
-    window:toast_notification('WezTerm 重啟', '沒重啟：儲存不了視窗（' .. tostring(err) .. '）', nil, 8000)
+    window:toast_notification('WezTerm', T('Not restarted, the windows can\'t be saved: ', '沒重啟，儲存不了視窗：', '没重启，保存不了窗口：') .. tostring(err), nil, 8000)
     return
   end
   write_text(RESTORE_PENDING, tostring(os.time()))
   -- 新的一份由程式自己啟動，命令列和這個程序一樣（--config-file、--class 這些都帶上）
   local spawn = wezterm.spawn_replacement
-  local okh, e = false, '這個版本的 WezTerm 不能自己重啟'
+  local okh, e = false, T('this version of WezTerm can\'t restart itself', '這個版本的 WezTerm 不能自己重啟', '这个版本的 WezTerm 不能自己重启')
   if type(spawn) == 'function' then
     okh, e = pcall(spawn)
   end
   if not okh then
     os.remove(RESTORE_PENDING)
-    window:toast_notification('WezTerm 重啟', '沒重啟：' .. tostring(e), nil, 8000)
+    window:toast_notification('WezTerm', T('Not restarted: ', '沒重啟：', '没重启：') .. tostring(e), nil, 8000)
     return
   end
   -- 用這時啟用的窗格：點“重啟”的那一刻的窗格可能已經關了，perform_action 給它會報“pane id 無效”
@@ -2353,7 +2412,8 @@ local function wait_loop(token)
     end
     return
   end
-  show_wait_status('等 ' .. #busy .. ' 個窗格空閒後重啟')
+  show_wait_status(string.format(#busy == 1 and T('Restarting when 1 pane is idle', '等 1 個窗格空閒後重啟', '等 1 个窗格空闲后重启')
+    or T('Restarting when %d panes are idle', '等 %d 個窗格空閒後重啟', '等 %d 个窗格空闲后重启'), #busy))
   wezterm.time.call_after(3, function() wait_loop(token) end)
 end
 
@@ -2368,13 +2428,15 @@ local function busy_label(b)
   local st = b.state
   local what
   if st.kind == 'claude' then
-    what = st.busy == nil and 'Claude Code 看不出忙不忙' or 'Claude Code 在幹活'
+    what = st.busy == nil and T('Claude Code, maybe busy', 'Claude Code 看不出忙不忙', 'Claude Code 看不出忙不忙')
+      or T('Claude Code is working', 'Claude Code 在幹活', 'Claude Code 在干活')
   elseif st.kind == 'pi' then
-    what = st.busy == nil and 'pi 看不出忙不忙（裝擴充套件之前開的）' or 'pi 在幹活'
+    what = st.busy == nil and T('pi, maybe busy', 'pi 看不出忙不忙', 'pi 看不出忙不忙')
+      or T('pi is working', 'pi 在幹活', 'pi 在干活')
   else
-    what = '在執行 ' .. tostring(st.program)
+    what = T('Running ', '在執行 ', '在执行 ') .. tostring(st.program)
   end
-  return what .. '：' .. wezterm.truncate_right(b.pane:get_title(), 40)
+  return what .. T(': ', '：', '：') .. wezterm.truncate_right(b.pane:get_title(), 40)
 end
 
 local function jump_to(pane_id)
@@ -2403,19 +2465,19 @@ session.cancel_wait = function()
 end
 
 -- 選單裡“重啟”那一行的說明
-session.restart_note = function()
+-- 新裝了、還沒換上的版本
+session.new_version = function()
   local v = installed_version()
-  if v and v ~= wezterm.version then
-    return '換上新裝的 ' .. v .. '：先儲存所有視窗，空閒時重啟，照原樣開啟'
-  end
-  return '儲存所有視窗，重啟 WezTerm 後照原樣開啟（現在是 ' .. wezterm.version .. '，沒有新裝的版本）'
+  return v and v ~= wezterm.version and v or nil
 end
 
 session.previous = function()
   local s = previous_session()
   if s and count_tabs(s) > 0 and s.saved_at ~= wezterm.GLOBAL.restored_saved_at then
-    return s, string.format('開啟 %s 儲存的 %d 個視窗、%d 個標籤（WezTerm 崩潰、關機前的樣子）',
-      (s.saved_at or ''):sub(6, 16), #s.windows, count_tabs(s))
+    local windows, tabs = #s.windows, count_tabs(s)
+    local en = (windows == 1 and '%d window, ' or '%d windows, ') .. (tabs == 1 and '%d tab, %s' or '%d tabs, %s')
+    return s, string.format(T(en, '%d 個視窗，%d 個標籤，%s', '%d 个窗口，%d 个标签，%s'),
+      windows, tabs, (s.saved_at or ''):sub(6, 16))
   end
 end
 
@@ -2445,7 +2507,7 @@ end
 session.restore_previous = function(window)
   local n = restore_session(previous_session())
   if n == 0 then
-    window:toast_notification('WezTerm 恢復視窗', '沒有能恢復的視窗', nil, 6000)
+    window:toast_notification('WezTerm', T('There are no windows to restore', '沒有能恢復的視窗', '没有能恢复的窗口'), nil, 6000)
   end
 end
 
@@ -2516,7 +2578,7 @@ local function ai_model_known(name, model)
 end
 
 local function key_tail(key)
-  return #key > 12 and (key:sub(1, 3) .. '…' .. key:sub(-4)) or '太短，可能填錯了'
+  return #key > 12 and (key:sub(1, 3) .. '…' .. key:sub(-4)) or T('too short, is it right?', '太短，可能填錯了', '太短，可能填错了')
 end
 
 local function norm_base_url(url)
@@ -2542,7 +2604,7 @@ local function ensure_ai_services(window)
     table.insert(services, copy_service(p))
   end
   active = 'OpenAI'
-  local note = '已把 AI 服務寫進 ' .. CONFIG_FILE .. '（OpenAI、OpenRouter 兩家，填上 API Key 就能用）'
+  local note = string.format(T('OpenAI and OpenRouter were added to %s. Enter an API key to use them', '已把 OpenAI、OpenRouter 兩家寫進 %s，填上 API Key 就能用', '已把 OpenAI、OpenRouter 两家写进 %s，填上 API Key 就能用'), CONFIG_FILE)
   local old = python() and ai_settings_call(window, nil, { 'legacy' }) or nil
   if old and ((old.api_key or '') ~= '' or (old.base_url or '') ~= '' or (old.model or '') ~= '') then
     -- 以前的預設介面是 OpenAI：沒寫位址的就是它
@@ -2560,8 +2622,7 @@ local function ensure_ai_services(window)
     if (old.model or '') ~= '' then target.model = old.model end
     if (old.api_key or '') ~= '' then target.api_key = old.api_key end
     active = target.name
-    note = '已把以前的 AI 設定（' .. tostring(old.env_file or '.env') .. '）搬進 ' .. CONFIG_FILE
-      .. ' 的“AI 服務”，現在用 ' .. active .. '；以後都在這裡改'
+    note = string.format(T('The AI settings in %s were moved to %s. %s is in use; change them here from now on', '以前在 %s 的 AI 設定已搬進 %s，現在用 %s；以後都在這裡改', '以前在 %s 的 AI 设置已搬进 %s，现在用 %s；以后都在这里改'), tostring(old.env_file or '.env'), CONFIG_FILE, active)
   end
   local ok, e = write_ai_services(active, services)
   if not ok then
@@ -2583,28 +2644,48 @@ end
 local function ai_settings_section(window)
   local active, services, err, note = ensure_ai_services(window)
   if not services then
-    return { title = 'AI', rows = { { kind = 'info', label = '讀不到 AI 設定', text = tostring(err) } } }
+    return { title = 'AI', rows = { { kind = 'info', label = T('Cannot read the AI settings', '讀不到 AI 設定', '读不到 AI 设置'), text = tostring(err) } } }
   end
   local cur = find_service(services, active) or services[1]
   local rows = {}
   -- 自己放的 ~/.wezterm-ai/snip_ai.py 比 261215 舊：它只讀 .env，讀不到配置檔案裡的這一段
   local own = read_file(AI_DIR .. '/snip_ai.py')
-  if own and not own:find(AI_BLOCK_BEGIN, 1, true) then
-    table.insert(rows, { kind = 'info', label = '注意',
-      text = AI_DIR .. '/snip_ai.py 是舊版，AI 讀不到這裡的設定。刪掉它（或改個名）就會用程式自帶的那份' })
+  if own and not own:find('AI_BLOCK_NAMES', 1, true) then
+    table.insert(rows, { kind = 'info', label = T('Note', '注意', '注意'),
+      text = AI_DIR .. T('/snip_ai.py is an old copy that can\'t read these settings. Delete or rename it to use the one in WezTerm', '/snip_ai.py 是舊版，AI 讀不到這裡的設定。刪掉它（或改個名）就會用程式自帶的那份', '/snip_ai.py 是旧版，AI 读不到这里的设置。删掉它（或改个名）就会用程序自带的那份') })
   end
   local opts = {}
   for _, s in ipairs(services) do
-    table.insert(opts, { label = s.name .. (s.api_key == '' and '（沒 key）' or ''), value = s.name })
+    table.insert(opts, { label = s.name, value = s.name })
   end
-  if #opts > 0 then
-    table.insert(rows, { kind = 'choice', label = '用哪家（點一下就切換）', op = 'ai_use',
-      value = cur and cur.name or '', options = opts })
-  end
-  local buttons = { { text = '新增一家', op = 'ai_add' } }
+  table.insert(rows, { kind = 'choice', label = T('In use', '目前使用', '当前使用'), op = 'ai_use',
+    value = cur and cur.name or '', options = opts, add = 'ai_add' })
+
   if cur then
+    table.insert(rows, { kind = 'input', label = T('Name', '名稱', '名称'), op = 'ai_name', value = cur.name,
+      placeholder = T('A name for it', '給它起個名字', '给它起个名字') })
+    table.insert(rows, { kind = 'input', label = T('Address', '地址', '地址'), op = 'ai_base_url', value = cur.base_url,
+      placeholder = 'https://api.openai.com/v1' })
+    table.insert(rows, { kind = 'input', label = 'API Key', op = 'ai_key', secret = true,
+      placeholder = cur.api_key == '' and T('None yet. Paste it here, it saves itself', '還沒有，貼上後自動儲存', '还没有，粘贴后自动保存') or (T('Saved: ', '已存 ', '已存 ') .. key_tail(cur.api_key)) })
+    table.insert(rows, { kind = 'input', label = T('Model', '模型', '模型'), op = 'ai_model', value = cur.model,
+      placeholder = T('Name of the model', '模型名稱', '模型名称') })
+    local models = wezterm.GLOBAL[ai_models_key(cur.name)]
+    local open = wezterm.GLOBAL.ai_models_open == cur.name
+    if open and models and #models > 0 then
+      local mopts = {}
+      for _, m in ipairs(models) do
+        table.insert(mopts, { label = m, value = m })
+      end
+      table.insert(rows, { kind = 'models', op = 'ai_model',
+        value = cur.model, options = mopts, placeholder = string.format(T('Search %d models', '搜尋 %d 個模型', '搜索 %d 个模型'), #models) })
+    end
     local armed = wezterm.GLOBAL.ai_delete_armed == cur.name
-    table.insert(buttons, { text = armed and ('確認刪除 ' .. cur.name) or '刪除這家', op = 'ai_delete', danger = true })
+    table.insert(rows, { kind = 'buttons', buttons = {
+      { text = T('Test', '測試連線', '测试连接'), op = 'test' },
+      { text = open and T('Hide models', '收起模型', '收起模型') or T('Models', '選模型', '选模型'), op = 'models', plain = true },
+      { text = armed and T('Confirm', '確認刪除', '确认删除') or T('Delete', '刪除', '删除'), op = 'ai_delete', plain = not armed, danger = armed, last = true },
+    } })
   end
   local missing = {}
   for _, p in ipairs(AI_PRESETS) do
@@ -2613,41 +2694,11 @@ local function ai_settings_section(window)
     end
   end
   if #missing > 0 then
-    table.insert(buttons, { text = '補回 ' .. table.concat(missing, '、'), op = 'ai_reset' })
+    table.insert(rows, { kind = 'buttons', buttons = {
+      { text = T('Add back ', '補回 ', '补回 ') .. table.concat(missing, T(', ', '、', '、')), op = 'ai_reset', plain = true },
+    } })
   end
-  table.insert(rows, { kind = 'buttons', label = '', buttons = buttons })
-
-  if cur then
-    table.insert(rows, { kind = 'input', label = '名稱', op = 'ai_name', value = cur.name,
-      placeholder = '給這家起個名字' })
-    table.insert(rows, { kind = 'input', label = '介面地址（Base URL）', op = 'ai_base_url', value = cur.base_url,
-      placeholder = '例如 https://api.openai.com/v1',
-      note = 'OpenAI 相容的介面，填各家文件裡的 base_url（多數到 /v1 為止）' })
-    table.insert(rows, { kind = 'input', label = 'API Key', op = 'ai_key', secret = true,
-      placeholder = cur.api_key == '' and '貼上 API Key' or '貼上新的 API Key 換掉',
-      note = cur.api_key == '' and '還沒有 key' or ('現在的 key：' .. key_tail(cur.api_key)) })
-    table.insert(rows, { kind = 'input', label = '模型', op = 'ai_model', value = cur.model,
-      placeholder = '模型名，或者點下面的“選模型”',
-      note = ALT_NAME .. '+S 和 AI 欄提問時用' })
-    local models = wezterm.GLOBAL[ai_models_key(cur.name)]
-    local open = wezterm.GLOBAL.ai_models_open == cur.name
-    if open and models and #models > 0 then
-      local mopts = {}
-      for _, m in ipairs(models) do
-        table.insert(mopts, { label = m, value = m })
-      end
-      table.insert(rows, { kind = 'models', label = '新的、強的在上面，點一下就換', op = 'ai_model',
-        value = cur.model, options = mopts, placeholder = '搜尋 ' .. #models .. ' 個模型' })
-    end
-    table.insert(rows, { kind = 'buttons', label = '',
-      note = '改完點別處、按 Tab 或 Enter 就儲存，寫在 ' .. CONFIG_FILE .. ' 的“AI 服務”那一段',
-      buttons = {
-        { text = '測試連線', op = 'test' },
-        { text = open and '收起模型'
-            or ((models and #models > 0) and ('選模型（' .. #models .. ' 個）') or '選模型'), op = 'models' },
-      } })
-  end
-  return { title = 'AI（' .. (cur and cur.name or '沒有服務') .. '）', rows = rows }
+  return { title = T('AI', 'AI 服務', 'AI 服务'), rows = rows }
 end
 
 -- 查現在這家的模型列表（也就測了介面地址和 key），記下來。返回 (列表, 出錯原因)
@@ -2669,7 +2720,7 @@ local function ai_settings_op(window, op, value)
   end
   local active, services, err = ensure_ai_services(window)
   if not services then
-    return false, '沒儲存：' .. tostring(err)
+    return false, T('Not saved: ', '沒儲存：', '没保存：') .. tostring(err)
   end
   local cur = find_service(services, active) or services[1]
   if op ~= 'ai_delete' then
@@ -2678,7 +2729,7 @@ local function ai_settings_op(window, op, value)
   local function save(what)
     local ok, e = write_ai_services(active, services)
     if not ok then
-      return false, '沒儲存：' .. tostring(e)
+      return false, T('Not saved: ', '沒儲存：', '没保存：') .. tostring(e)
     end
     return true, what
   end
@@ -2690,57 +2741,60 @@ local function ai_settings_op(window, op, value)
     end
     if cur.base_url == '' or cur.api_key == '' then
       local need = {}
-      if cur.base_url == '' then table.insert(need, '介面地址') end
-      if cur.api_key == '' then table.insert(need, 'API Key') end
-      return false, what .. '；還要填上' .. table.concat(need, '和') .. '才能用', true
+      if cur.base_url == '' then table.insert(need, T('the address', '介面地址', '接口地址')) end
+      if cur.api_key == '' then table.insert(need, T('the API key', 'API Key', 'API Key')) end
+      return false, what .. string.format(T('. Still missing: %s', '；還要填上%s才能用', '；还要填上%s才能用'),
+        table.concat(need, T(' and ', '和', '和'))), true
     end
     local models, e = fetch_ai_models(window, cur.name)
     if not models then
-      return false, what .. '；但現在連不上：' .. tostring(e), true
+      return false, what .. T('. But it cannot be reached: ', '；但現在連不上：', '；但现在连不上：') .. tostring(e), true
     end
     local tail = ''
     if cur.model ~= '' and not ai_model_known(cur.name, cur.model) then
-      return false, what .. '；連線正常，但這家沒有模型 ' .. cur.model .. '，點“選模型”換一個', true
+      return false, what .. string.format(T('. The connection works, but there is no model %s: pick another under “Models”', '；連線正常，但這家沒有模型 %s，點“選模型”換一個', '；连接正常，但这家没有模型 %s，点“选模型”换一个'),
+        cur.model), true
     elseif cur.model == '' then
-      tail = '，點“選模型”挑一個'
+      tail = T('. Pick one under “Models”', '，點“選模型”挑一個', '，点“选模型”挑一个')
     end
-    return true, what .. '，連線正常，這家有 ' .. #models .. ' 個模型' .. tail
+    return true, what .. string.format(T('. The connection works, with %d models', '，連線正常，這家有 %d 個模型', '，连接正常，这家有 %d 个模型'), #models) .. tail
   end
 
   if op == 'ai_use' then
     local s = find_service(services, value)
     if not s then
-      return false, '沒有叫 ' .. value .. ' 的服務'
+      return false, string.format(T('There is no service named %s', '沒有叫 %s 的服務', '没有叫 %s 的服务'), value)
     end
     active, cur = s.name, s
     wezterm.GLOBAL.ai_models_open = nil
     if s.api_key ~= '' and s.base_url ~= '' and not wezterm.GLOBAL[ai_models_key(s.name)] then
-      return save_and_check('已換成 ' .. s.name)
+      return save_and_check(T('Now using ', '已換成 ', '已换成 ') .. s.name)
     end
-    return save('已換成 ' .. s.name)
+    return save(T('Now using ', '已換成 ', '已换成 ') .. s.name)
   elseif op == 'ai_add' then
-    local name, n = '新服務', 1
+    local new = T('New service', '新服務', '新服务')
+    local name, n = new, 1
     while find_service(services, name) do
       n = n + 1
-      name = '新服務 ' .. n
+      name = new .. ' ' .. n
     end
     table.insert(services, { name = name, base_url = '', model = '', api_key = '' })
     active = name
-    return save('加了一家“' .. name .. '”，填上名稱、介面地址、API Key 和模型')
+    return save(string.format(T('Added “%s”. Fill in its name, address, API key and model', '加了一家“%s”，填上名稱、介面地址、API Key 和模型', '加了一家“%s”，填上名称、接口地址、API Key 和模型'), name))
   elseif op == 'ai_delete' then
     if not cur then
-      return false, '沒有可刪的'
+      return false, T('Nothing to delete', '沒有可刪的', '没有可删的')
     end
     if wezterm.GLOBAL.ai_delete_armed ~= cur.name then
       wezterm.GLOBAL.ai_delete_armed = cur.name
-      return false, '再點一次“確認刪除 ' .. cur.name .. '”就刪掉它和它的 API Key'
+      return false, string.format(T('Click “Confirm” to delete %s and its API key', '再點一次“確認刪除”就刪掉 %s 和它的 API Key', '再点一次“确认删除”就删掉 %s 和它的 API Key'), cur.name)
     end
     wezterm.GLOBAL.ai_delete_armed = nil
     local _, i = find_service(services, cur.name)
     table.remove(services, i)
     set_ai_models(cur.name, nil)
     active = services[1] and services[1].name or ''
-    return save('已刪掉 ' .. cur.name .. (active ~= '' and ('，現在用 ' .. active) or ''))
+    return save(T('Deleted ', '已刪掉 ', '已删掉 ') .. cur.name .. (active ~= '' and (T('. Now using ', '，現在用 ', '，现在用 ') .. active) or ''))
   elseif op == 'ai_reset' then
     local added = {}
     for _, p in ipairs(AI_PRESETS) do
@@ -2749,53 +2803,54 @@ local function ai_settings_op(window, op, value)
         table.insert(added, p.name)
       end
     end
-    return save(#added > 0 and ('補回了 ' .. table.concat(added, '、')) or '出廠的兩家都在')
+    return save(#added > 0 and (T('Added back ', '補回了 ', '补回了 ') .. table.concat(added, T(', ', '、', '、')))
+      or T('Both services are there already', '出廠的兩家都在', '自带的两家都在'))
   elseif op == 'models' then
     if not cur then
-      return false, '先新增一家服務'
+      return false, T('Add a service first', '先新增一家服務', '先添加一家服务')
     end
     if wezterm.GLOBAL.ai_models_open == cur.name then
       wezterm.GLOBAL.ai_models_open = nil   -- 收起
       return true, nil
     end
     if cur.base_url == '' or cur.api_key == '' then
-      return false, '先填上介面地址和 API Key'
+      return false, T('Enter the address and the API key first', '先填上介面地址和 API Key', '先填上接口地址和 API Key')
     end
     -- 每次展開都重新查一次，列表總是最新的
     local models, e = fetch_ai_models(window, cur.name)
     if not models then
-      return false, '查不到模型列表：' .. tostring(e)
+      return false, T('Cannot get the list of models: ', '查不到模型列表：', '查不到模型列表：') .. tostring(e)
     end
     if #models == 0 then
-      return true, '這家介面沒有列出能對話的模型，直接在“模型”裡填名字'
+      return true, T('This service lists no chat models. Type the name under “Model”', '這家介面沒有列出能對話的模型，直接在“模型”裡填名字', '这家接口没有列出能对话的模型，直接在“模型”里填名字')
     end
     wezterm.GLOBAL.ai_models_open = cur.name
-    return true, '這家有 ' .. #models .. ' 個能對話的模型，新的、強的在上面；可以搜尋，點一下就換'
+    return true, string.format(T('%d chat models, the newest and strongest first. Click one to use it', '這家有 %d 個能對話的模型，新的、強的在上面；可以搜尋，點一下就換', '这家有 %d 个能对话的模型，新的、强的在上面；可以搜索，点一下就换'), #models)
   elseif op == 'test' then
     local r, e = ai_settings_call(window, nil, { 'test' })
     if not r then
-      return false, '連線失敗：' .. tostring(e)
+      return false, T('The connection failed: ', '連線失敗：', '连接失败：') .. tostring(e)
     end
     if r.models and #r.models > 0 and cur then
       set_ai_models(cur.name, r)
     end
     if not r.model_ok then
-      return false, string.format('連線正常（%.1f 秒），但這家沒有模型 %s，請換一個', r.ms / 1000, r.model)
+      return false, string.format(T('Connected in %.1f s, but there is no model %s. Pick another one', '連線正常（%.1f 秒），但這家沒有模型 %s，請換一個', '连接正常（%.1f 秒），但这家没有模型 %s，请换一个'), r.ms / 1000, r.model)
     end
-    return true, string.format('連線正常，用了 %.1f 秒，API Key（%s）能用', r.ms / 1000, r.key)
+    return true, string.format(T('Connected in %.1f s. The API key (%s) works', '連線正常，用了 %.1f 秒，API Key（%s）能用', '连接正常，用了 %.1f 秒，API Key（%s）能用'), r.ms / 1000, r.key)
   end
 
   -- 下面改現在這家的一項
   if not cur then
-    return false, '先新增一家服務'
+    return false, T('Add a service first', '先新增一家服務', '先添加一家服务')
   end
   value = tostring(value or ''):gsub('^%s+', ''):gsub('%s+$', '')
   if op == 'ai_name' then
     if value == '' then
-      return false, '名稱不能是空的'
+      return false, T('Enter a name', '名稱不能是空的', '名称不能是空的')
     end
     if value ~= cur.name and find_service(services, value) then
-      return false, '已經有一家叫 ' .. value .. ' 了'
+      return false, string.format(T('There is already a service named %s', '已經有一家叫 %s 了', '已经有一家叫 %s 了'), value)
     end
     if value ~= cur.name then
       local was_open = wezterm.GLOBAL.ai_models_open == cur.name
@@ -2805,60 +2860,62 @@ local function ai_settings_op(window, op, value)
       end
     end
     cur.name, active = value, value
-    return save('名稱已改成 ' .. value)
+    return save(T('Renamed to ', '名稱已改成 ', '名称已改成 ') .. value)
   elseif op == 'ai_base_url' then
     local url = norm_base_url(value)
     if not url:match('^https?://[^%s/]+') or url:find('%s') then
-      return false, '介面地址要以 http:// 或 https:// 開頭，例如 https://api.openai.com/v1'
+      return false, T('The address must start with http:// or https://, such as https://api.openai.com/v1', '介面地址要以 http:// 或 https:// 開頭，例如 https://api.openai.com/v1', '接口地址要以 http:// 或 https:// 开头，例如 https://api.openai.com/v1')
     end
     cur.base_url = url
     set_ai_models(cur.name, nil)   -- 換了地址，上一個地址的模型列表不算數了
-    return save_and_check('介面地址已儲存')
+    return save_and_check(T('Address saved', '介面地址已儲存', '接口地址已保存'))
   elseif op == 'ai_key' then
     if not value:match('^[\33-\126]+$') or #value < 3 then
-      return false, '這不像 API Key：應該是一串沒有空格的英文字母、數字和符號'
+      return false, T('This doesn\'t look like an API key: letters, digits and symbols without spaces', '這不像 API Key：應該是一串沒有空格的英文字母、數字和符號', '这不像 API Key：应该是一串没有空格的英文字母、数字和符号')
     end
     cur.api_key = value
-    return save_and_check('API Key 已儲存（' .. key_tail(value) .. '）')
+    return save_and_check(string.format(T('API key saved (%s)', 'API Key 已儲存（%s）', 'API Key 已保存（%s）'), key_tail(value)))
   elseif op == 'ai_model' then
     if not value:match('^%S+$') then
-      return false, '模型名不能是空的，也不能有空格'
+      return false, T('Enter the name of a model, without spaces', '模型名不能是空的，也不能有空格', '模型名不能是空的，也不能有空格')
     end
     cur.model = value
-    local ok, text = save('模型已換成 ' .. value)
+    local ok, text = save(T('Model: ', '模型已換成 ', '模型已换成 ') .. value)
     if ok then
       wezterm.GLOBAL.ai_models_open = nil   -- 選好了就收起列表
       if not ai_model_known(cur.name, value) then
-        return false, text .. '；但這家的模型列表裡沒有它，確認一下名字', true
+        return false, text .. T('. It isn\'t in this service\'s list, check the name', '；但這家的模型列表裡沒有它，確認一下名字', '；但这家的模型列表里没有它，确认一下名字'), true
       end
     end
     return ok, text
   end
 end
 
-local function settings_keys_text()
-  local mod = IS_MAC and 'Cmd' or 'Ctrl'
-  local lines = IS_MAC and {
-    'Cmd+B          顯示/隱藏側邊欄',
-    'Cmd+,          開啟/收起設定',
-    'Option+S       命令面板（搜命令、問 AI）',
-    'Cmd+T          新標籤',
-    'Cmd+W          關閉窗格或標籤',
-    'Cmd+Option+Shift+方向鍵  分屏',
-    'Cmd+Option+方向鍵        切換窗格',
-    'Option+X       關閉當前窗格',
+-- 最常用的幾個快捷鍵
+local function settings_keys()
+  local arrows = T('Arrow', '方向鍵', '方向键')
+  local keys = IS_MAC and {
+    { T('Sidebar', '側邊欄', '侧边栏'), 'Cmd+B' },
+    { T('Settings', '設定', '设置'), 'Cmd+,' },
+    { T('Commands', '命令面板', '命令面板'), 'Option+S' },
+    { T('New tab', '新標籤', '新标签'), 'Cmd+T' },
+    { T('Close tab', '關閉窗格或標籤', '关闭标签'), 'Cmd+W' },
+    { T('Split', '分屏', '分屏'), 'Cmd+Option+Shift+' .. arrows },
+    { T('Switch pane', '切換窗格', '切换窗格'), 'Cmd+Option+' .. arrows },
   } or {
-    'Ctrl+B         顯示/隱藏側邊欄',
-    'Ctrl+Shift+,   開啟/收起設定',
-    'Alt+S          命令面板（搜命令、問 AI）',
-    'Ctrl+T         新標籤',
-    'Ctrl+Shift+W   關閉窗格或標籤',
-    'Alt+Shift+方向鍵  分屏',
-    'Alt+方向鍵        切換窗格',
-    'Alt+X          關閉當前窗格',
+    { T('Sidebar', '側邊欄', '侧边栏'), 'Ctrl+B' },
+    { T('Settings', '設定', '设置'), 'Ctrl+Shift+,' },
+    { T('Commands', '命令面板', '命令面板'), 'Alt+S' },
+    { T('New tab', '新標籤', '新标签'), 'Ctrl+T' },
+    { T('Close tab', '關閉窗格或標籤', '关闭标签'), 'Ctrl+Shift+W' },
+    { T('Split', '分屏', '分屏'), 'Alt+Shift+' .. arrows },
+    { T('Switch pane', '切換窗格', '切换窗格'), 'Alt+' .. arrows },
   }
-  table.insert(lines, '側邊欄輸入框裡：Esc 鍵盤還給終端，Tab 下一項')
-  return table.concat(lines, '\n'), mod
+  local options = {}
+  for _, k in ipairs(keys) do
+    table.insert(options, { label = k[1], value = k[2] })
+  end
+  return options
 end
 
 local function settings_state(window)
@@ -2875,7 +2932,8 @@ local function settings_state(window)
   local dark = prefs.mode == 'dark' or (prefs.mode == 'system' and system_is_dark())
   local themes = {}
   for _, t in ipairs(THEMES) do
-    table.insert(themes, { label = t.name, value = t.id })
+    local c = dark and t.dark or t.light
+    table.insert(themes, { label = theme_name(t), value = t.id, colors = { c.bg, c.fg, c.acc, c.yel, c.blu } })
   end
   -- 字號讀配置檔案裡的那一行（剛改完、新配置還沒載入好時也對）；沒寫那一行時是配置裡實際的
   local size = file_font_size() or config.font_size or DEFAULT_FONT_SIZE
@@ -2895,79 +2953,74 @@ local function settings_state(window)
     table.insert(sizes, { label = string.format('%g', n), value = string.format('%g', n) })
   end
   local looks = {
-    { kind = 'choice', label = '深色 / 淺色', op = 'mode', value = prefs.mode, options = {
-        { label = '跟隨系統', value = 'system' },
-        { label = '淺色', value = 'light' },
-        { label = '深色', value = 'dark' },
-      },
-      note = prefs.mode == 'system'
-        and ('跟隨系統，現在是' .. (dark and '深色' or '淺色') .. '；系統切換時跟著變')
-        or ('一直用' .. (dark and '深色' or '淺色')) },
-    { kind = 'choice', label = '主題', op = 'theme', value = theme.id, options = themes,
-      note = theme.note .. '；所有視窗一起變，重開 WezTerm 也保留' },
-    { kind = 'choice', label = '字號', op = 'font_size', value = string.format('%g', size),
-      options = sizes, note = '終端裡的字，標籤欄不變。寫在 ' .. CONFIG_FILE
-        .. ' 的 config.font_size 那一行，也可以直接改那裡' },
+    -- 語言的名字用它自己的文字寫，看不懂現在這種的人也找得到
+    { kind = 'choice', label = T('Language', '語言', '语言'), op = 'language', value = prefs.language, options = {
+        { label = 'English', value = 'en' },
+        { label = '繁體中文', value = 'zh-TW' },
+        { label = '简体中文', value = 'zh-CN' },
+      } },
+    { kind = 'choice', label = T('Mode', '模式', '模式'), op = 'mode', value = prefs.mode, options = {
+        { label = T('System', '跟隨系統', '跟随系统'), value = 'system' },
+        { label = T('Light', '淺色', '浅色'), value = 'light' },
+        { label = T('Dark', '深色', '深色'), value = 'dark' },
+      } },
+    { kind = 'themes', label = T('Theme', '主題', '主题'), op = 'theme', value = theme.id, options = themes },
+    { kind = 'step', label = T('Font size', '終端字級', '终端字号'), op = 'font_size', value = string.format('%g', size), options = sizes },
   }
   if CAN_BLUR then
-    table.insert(looks, { kind = 'choice', label = '半透明', op = 'opacity',
+    table.insert(looks, { kind = 'switch', label = T('Translucent', '半透明', '半透明'), op = 'opacity',
       value = prefs.opacity and 'on' or 'off',
-      options = { { label = '開', value = 'on' }, { label = '關', value = 'off' } },
-      note = IS_WIN and '視窗後面透出一點桌面顏色（Windows 11 的雲母效果）' or '視窗後面透出一點模糊的桌面（毛玻璃）' })
+      options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
   end
-  table.insert(sections, { title = '外觀', rows = looks })
+  table.insert(sections, { title = T('Appearance', '外觀', '外观'), rows = looks })
 
   local ai = ai_settings_section(window)
   -- AI 一直放在最上面（261215）：以前填好了就挪到外觀下面，一儲存整欄就跳走
   table.insert(sections, 1, ai)
   local rows = {}
+  local new_version = session.new_version()
+  local restart = { kind = 'buttons', label = new_version and T('Restart to update', '重啟，換上新版本', '重启，换上新版本')
+    or T('Restart and restore windows', '重啟並恢復視窗', '重启并恢复窗口'), note = new_version }
+  table.insert(rows, restart)
   if session.waiting() then
-    table.insert(rows, { kind = 'buttons', label = '重啟', note = '正在等窗格空閒後重啟',
-      buttons = { { text = '取消重啟', op = 'restart_cancel', primary = true } } })
+    restart.note = T('Restarts once all panes are idle', '等窗格都空閒了就重啟', '等窗格都空闲了就重启')
+    restart.buttons = { { text = T('Cancel', '取消', '取消'), op = 'restart_cancel' } }
   else
     local busy = session.busy()
     if #busy == 0 then
-      table.insert(rows, { kind = 'buttons', label = '重啟', note = session.restart_note(),
-        buttons = { { text = '重啟', op = 'restart', value = 'now', primary = true } } })
+      restart.buttons = { { text = T('Restart', '重啟', '重启'), op = 'restart', value = 'now' } }
     else
-      table.insert(rows, { kind = 'buttons', label = '重啟',
-        note = session.restart_note() .. '。有 ' .. #busy .. ' 個窗格在忙',
-        buttons = {
-          { text = '空閒時重啟', op = 'restart', value = 'wait', primary = true },
-          { text = '現在就重啟', op = 'restart', value = 'now', danger = true },
-        } })
+      restart.note = string.format(T('%d busy', '%d 個窗格在忙', '%d 个窗格在忙'), #busy)
+      restart.buttons = {
+        { text = T('When idle', '空閒時', '空闲时'), op = 'restart', value = 'wait' },
+        { text = T('Now', '現在', '现在'), op = 'restart', value = 'now', danger = true },
+      }
       local jumps = {}
       for _, b in ipairs(busy) do
-        table.insert(jumps, { text = b.label, op = 'jump', value = tostring(b.pane_id) })
+        table.insert(jumps, { text = b.label, op = 'jump', value = tostring(b.pane_id), plain = true })
       end
-      table.insert(rows, { kind = 'buttons', label = '在忙的窗格（點一下跳過去）', buttons = jumps })
+      table.insert(rows, { kind = 'buttons', buttons = jumps })
     end
   end
   local _, previous = session.previous()
   if previous then
-    table.insert(rows, { kind = 'buttons', label = '恢復視窗', note = previous,
-      buttons = { { text = '恢復', op = 'restore' } } })
+    table.insert(rows, { kind = 'buttons', label = T('Windows from last time', '上次的視窗', '上次的窗口'), note = previous,
+      buttons = { { text = T('Restore', '恢復', '恢复'), op = 'restore' } } })
   end
-  table.insert(sections, { title = '會話', rows = rows })
+  table.insert(sections, { title = T('Session', '會話', '会话'), rows = rows })
 
-  if wezterm.using_builtin_config then
-    table.insert(sections, { title = '配置檔案', rows = {
-      { kind = 'buttons', label = '內建配置',
-        note = '現在用的是程式帶的配置。設定頁裡沒有的項，可以寫在自己的 ~/.wezterm.lua 裡：'
-          .. '它先載入內建配置，你只寫要改的幾行，儲存後自動生效',
-        buttons = { { text = '建一份自己的配置', op = 'make_config' } } },
-    } })
-  elseif wezterm.config_file then
-    table.insert(sections, { title = '配置檔案', rows = {
-      { kind = 'buttons', label = '自己的配置',
-        note = wezterm.config_file .. '。字號就寫在它的 config.font_size 那一行，改完儲存自動生效',
-        buttons = { { text = '開啟', op = 'open_config' } } },
-    } })
+  local file = wezterm.using_builtin_config
+    and { kind = 'buttons', label = T('Your own configuration', '自己的設定檔', '自己的配置文件'), note = T('Only what you want to change', '寫上想改的幾行就行', '写上想改的几行就行'),
+          buttons = { { text = T('Create', '建立', '新建'), op = 'make_config' } } }
+    or wezterm.config_file
+    and { kind = 'buttons', label = T('Configuration file', '設定檔', '配置文件'),
+          note = (wezterm.config_file:gsub('\\', '/'):gsub('^' .. wezterm.home_dir:gsub('\\', '/'):gsub('%p', '%%%0'), '~')),
+          buttons = { { text = T('Open', '開啟', '打开'), op = 'open_config' } } }
+  if file then
+    table.insert(sections, { title = T('More', '更多', '更多'), rows = { file } })
   end
 
-  table.insert(sections, { title = '快捷鍵', rows = {
-    { kind = 'info', text = (settings_keys_text()) },
-  } })
+  table.insert(sections, { title = T('Shortcuts', '快捷鍵', '快捷键'), rows = { { kind = 'keys', options = settings_keys() } } })
   return { sections = sections }
 end
 
@@ -2990,44 +3043,52 @@ wezterm.on('sidebar-settings', function(window, pane, request)
     if value ~= prefs.theme then
       local name = value
       for _, t in ipairs(THEMES) do
-        if t.id == value then name = t.name end
+        if t.id == value then name = theme_name(t) end
       end
       local ok, e = save_pref('theme', value)
-      done(ok, ok and ('已換成 ' .. name) or ('主題沒換成：' .. tostring(e)))
+      done(ok, ok and (T('Theme: ', '已換成 ', '已换成 ') .. name) or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
+    end
+  elseif op == 'language' then
+    if value ~= prefs.language then
+      local ok, e = save_pref('language', value)
+      done(ok, ok and T('Switched to English', '已換成繁體中文', '已换成简体中文')
+        or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'mode' then
     if value ~= prefs.mode then
       local ok, e = save_pref('mode', value)
-      done(ok, ok and '已換好' or ('沒換成：' .. tostring(e)))
+      done(ok, ok and T('Changed', '已換好', '已换好') or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'font_size' then
     local n = tonumber(value)
     if n and n >= 6 and n <= 72 and n ~= (file_font_size() or config.font_size) then
       local ok, e = save_font_size(n)
-      done(ok, ok and ('字號已換成 ' .. value .. '，寫進了 ' .. CONFIG_FILE) or ('沒換成：' .. tostring(e)))
+      done(ok, ok and string.format(T('Font size %s, saved in %s', '字號已換成 %s，寫進了 %s', '字号已换成 %s，写进了 %s'), value, CONFIG_FILE)
+        or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'opacity' then
     local on = value == 'on'
     if on ~= prefs.opacity then
       local ok, e = save_pref('opacity', on)
-      done(ok, ok and (on and '已開啟半透明' or '已關掉半透明') or ('沒換成：' .. tostring(e)))
+      done(ok, ok and (on and T('Translucency is on', '已開啟半透明', '已打开半透明') or T('Translucency is off', '已關掉半透明', '已关掉半透明'))
+        or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'make_config' then
     local path = wezterm.home_dir .. '/.wezterm.lua'
     local template = builtin_fn('user_config_template')()
     if file_exists(path) then
-      done(false, path .. ' 已經有了，沒動它')
+      done(false, path .. T(' exists already and was left as it is', ' 已經有了，沒動它', ' 已经有了，没动它'))
     elseif not template then
-      done(false, '這個版本的程式不能替你建配置檔案')
+      done(false, T('This version can\'t create a configuration file for you', '這個版本的程式不能替你建配置檔案', '这个版本的程序不能替你建配置文件'))
     else
       local f = io.open(path, 'wb')
       if f then
         f:write(template)
         f:close()
         wezterm.reload_configuration()
-        done(true, '建好了：' .. path .. '。在裡面改，儲存後自動生效')
+        done(true, string.format(T('Created %s. Change it there; it applies when saved', '建好了：%s。在裡面改，儲存後自動生效', '建好了：%s。在里面改，保存后自动生效'), path))
       else
-        done(false, '寫不進 ' .. path)
+        done(false, T('Cannot write to ', '寫不進 ', '写不进 ') .. path)
       end
     end
   elseif op == 'open_config' then
@@ -3037,17 +3098,17 @@ wezterm.on('sidebar-settings', function(window, pane, request)
   elseif op == 'restart' then
     if value == 'wait' then
       session.start_waiting()
-      done(true, '等窗格都空閒了自動重啟；這裡可以取消')
+      done(true, T('WezTerm restarts once all panes are idle. You can cancel it here', '等窗格都空閒了自動重啟；這裡可以取消', '等窗格都空闲了自动重启；这里可以取消'))
     else
       session.restart_now(window)
-      done(true, '正在重啟…')
+      done(true, T('Restarting…', '正在重啟…', '正在重启…'))
     end
   elseif op == 'restart_cancel' then
     session.cancel_wait()
-    done(true, '不等了，不重啟')
+    done(true, T('The restart was cancelled', '不等了，不重啟', '不等了，不重启'))
   elseif op == 'restore' then
     session.restore_previous(window)
-    done(true, '已恢復上次的視窗')
+    done(true, T('The windows were restored', '已恢復上次的視窗', '已恢复上次的窗口'))
   elseif op == 'jump' then
     session.jump_to(tonumber(value))
   end
@@ -3287,52 +3348,54 @@ config.mouse_bindings = {
 -- =================================================
 -- 標籤欄外觀仿 Firefox（261109）：標籤是浮在欄中間的圓角卡片，沒有分隔線；
 -- 卡片形狀寫在自編譯版的 fancy_tab_bar.rs 裡，這裡只管字型和顏色；顏色跟著第 3 節選中的主題和深淺色（UI）。
--- 字號和終端出廠字號一樣是 13（261214 起；以前 13.5）：標籤欄高度跟著它算（字高的 1.75 倍），
--- 側邊欄的字比它小一號（file_sidebar_font_size 沒設時按它的 8/9 算），macOS 的紅綠燈要和它對齊，改前在兩個平臺都看一下。
--- 標籤用常規字重，和 Firefox 一樣，字型和終端一樣用 Maple Mono NF CN（261211 起；之前是 JetBrains Mono）。
--- Maple 的中文一個字 1.2 個字號寬（雅黑、蘋方是 1 個），標題裡的中文會比以前松一點
-local TAB_BAR_BG = UI.bar
+-- 標籤欄和側邊欄用系統的界面字型（261215 起；以前和終端一樣用 Maple Mono NF CN）：
+-- 等寬字型是給命令和程式碼的，界面上的字用系統自己的字型更緊湊、好讀，也和別的視窗一致。
+-- 字號是界面的 12，終端的字號另外算（第 0 節），改終端字號時標籤欄不變。
+-- 側邊欄的字是 11，見第 3 節 file_sidebar_font_size；側邊欄裡的命令仍用終端的等寬字型
+local TAB_BAR_BG = UI.chrome
 config.window_frame = {
-  font_size = DEFAULT_FONT_SIZE,
+  font_size = 12,
   font = wezterm.font_with_fallback {
-    { family = BUNDLED_MAPLE, weight = 'Regular', harfbuzz_features = { 'calt=0', 'clig=0', 'liga=0' } },
-    { family = 'JetBrains Mono', weight = 'Regular' },
+    IS_MAC and 'Helvetica Neue' or 'Segoe UI',
     -- WezTerm 內建的圖示字型，必須排在中文字型前面：部分中文字型在私有區碼位上
     -- 有自訂字形，會把 Nerd Font 的終端圖示畫成別的符號
     'Symbols Nerd Font Mono',
-    IS_MAC and 'PingFang TC' or 'Microsoft JhengHei UI',   -- 中文標題與終端機使用同一套中文字型（繁體優先，簡體回退）
-    IS_MAC and 'PingFang SC' or 'Microsoft YaHei UI',
+    CJK_FONTS[1],   -- 中文標題與終端機使用同一套中文字型
+    CJK_FONTS[2],
     -- Windows 自帶的單色符號字型，排最後，只補前面幾個都沒有的字元（261128）：標籤前面 Claude Code 的 ✳
     -- 前面三個都沒有，不補的話 WezTerm 拿自帶的彩色 emoji 字型畫成綠色，狀態顏色就看不出來了
     IS_MAC and 'Apple Symbols' or 'Segoe UI Symbol',
   },
   active_titlebar_bg = TAB_BAR_BG,
   inactive_titlebar_bg = TAB_BAR_BG,
-  active_titlebar_fg = UI.title_fg,
-  inactive_titlebar_fg = UI.title_fg_inactive,
+  active_titlebar_fg = UI.fg,
+  inactive_titlebar_fg = UI.fg2,
   -- 右上角最小化/最大化/關閉按鈕。官方版在 Windows 上不讀這幾項（只給 Linux 的 Wayland 標題欄用），
   -- 按鈕是純白線條、懸停半透明白底、關閉懸停純紅；自編譯版（261109）改成讀這裡，
   -- 懸停和「+」按鈕同一個顏色，關閉懸停用 Windows 11 的紅 #c42b1c（寫在原始碼裡）
   button_bg = TAB_BAR_BG,   -- 沒用到：按鈕平時透明，跟著標籤欄底色
-  button_fg = UI.button_fg,
-  button_hover_bg = UI.button_hover_bg,
-  button_hover_fg = UI.button_hover_fg,
+  button_fg = UI.fg2,
+  button_hover_bg = UI.raise,
+  button_hover_fg = UI.fg,
 }
 
--- 只寫 tab_bar：終端本身的顏色由 color_scheme 決定，colors 裡寫了的鍵會蓋過它
+-- 終端本身的顏色由 color_scheme 決定，colors 裡寫了的鍵會蓋過它。底色和分隔線在這裡寫一遍：
+-- WezTerm 自帶的配色（GitHub Dark 這些）底色和面板差一點點，兩張卡片並排看得出來
 config.colors = {
+  background = UI.bg,
+  split = UI.line,
   tab_bar = {
     background = TAB_BAR_BG,
     -- 當前標籤
-    active_tab = { bg_color = UI.active_bg, fg_color = UI.active_fg },
-    -- 其他標籤：Tokyo Night 沒有底色、只是字暗一些，滑鼠移上去才顯出卡片；Termius Dark 是灰藍卡片
-    inactive_tab = { bg_color = UI.inactive_bg, fg_color = UI.inactive_fg },
-    inactive_tab_hover = { bg_color = UI.hover_bg, fg_color = UI.hover_fg },
+    active_tab = { bg_color = UI.bg, fg_color = UI.fg },
+    -- 其他標籤沒有底色，只是字暗一些，滑鼠移上去才顯出卡片
+    inactive_tab = { bg_color = TAB_BAR_BG, fg_color = UI.fg2 },
+    inactive_tab_hover = { bg_color = UI.raise, fg_color = UI.fg },
     -- 標籤之間的分隔豎線：自編譯版的卡片不畫它；設成底色是為了官方版裡也看不見
     inactive_tab_edge = TAB_BAR_BG,
     -- 「+」按鈕和齒輪按鈕（齒輪用同一組顏色，見 5.6 節）
-    new_tab = { bg_color = TAB_BAR_BG, fg_color = UI.plus_fg },
-    new_tab_hover = { bg_color = UI.button_hover_bg, fg_color = UI.button_hover_fg },
+    new_tab = { bg_color = TAB_BAR_BG, fg_color = UI.fg2 },
+    new_tab_hover = { bg_color = UI.raise, fg_color = UI.fg },
   },
 }
 
@@ -3349,7 +3412,7 @@ local PROCESS_ICONS = {
   claude     = '✦',
   nvim       = nf.custom_neovim,
   vim        = nf.custom_vim,
-  ssh        = nf.md_ssh,
+  ssh        = nf.cod_remote,
   git        = nf.dev_git,
   pwsh       = nf.md_powershell,
   powershell = nf.md_powershell,
@@ -3359,8 +3422,8 @@ local PROCESS_ICONS = {
   cargo      = nf.dev_rust,
   rust       = nf.dev_rust,
   wsl        = nf.dev_linux,
-  bash       = nf.dev_terminal,
-  sh         = nf.dev_terminal,
+  bash       = nf.cod_terminal,
+  sh         = nf.cod_terminal,
 }
 
 PROCESS_ICONS.rustc = PROCESS_ICONS.rust
@@ -3392,7 +3455,7 @@ local function fit_title(s)
   return wezterm.truncate_right(s, TAB_TITLE_MAX_COLS - 1) .. '…'
 end
 
--- 資料夾名，去掉開頭的日期（研究專案都叫 260101_xxx 這樣），主目錄寫成 ~
+-- 資料夾名，去掉開頭的日期（例如 260101_xxx），主目錄寫成 ~
 local HOME_DIR = wezterm.home_dir:gsub('\\', '/'):lower()
 local function folder_label(path)
   path = path:gsub('\\', '/'):gsub('^/(%a:)', '%1'):gsub('/+$', '')
@@ -3417,7 +3480,8 @@ end
 -- 這時改顯示當前資料夾名（261109）；Git Bash 預設提示符設的「MINGW64:/d/xxx」也算
 local function is_shell_title(title)
   return (SHELL_PROCS[proc_base(title)] and not title:find(' ', 1, true))
-    or title:match('^MINGW%d%d:') or title:match('^MSYS:')
+    or title:match('^MINGW%d%d:') or title:match('^MSYS2?:')
+    or title:match('^UCRT64:') or title:match('^CLANG%w+:') or title:match('^CYGWIN:')
 end
 
 -- pi 的標題是「π - 會話名 - 資料夾名」，沒起會話名時是「π - 資料夾名」（見 pi 原始碼
@@ -3539,7 +3603,7 @@ local function status_icon(st)
     if app.frames then
       glyph = app.frames[(now_ms() // STATUS_FRAME_MS) % #app.frames + 1]
     elseif not blink_on then
-      color = UI.title_fg_inactive
+      color = UI.fg3
     end
   elseif st.state == 'blocked' then
     color = blink_on and STATUS_COLOR.blocked or STATUS_COLOR.blocked_dim
@@ -3549,7 +3613,7 @@ local function status_icon(st)
   elseif st.state == 'error' then
     color, mark, mark_color = STATUS_COLOR.error, '✕', STATUS_COLOR.error
   elseif st.state == 'idle' then
-    color = UI.title_fg_inactive
+    color = UI.fg3
   end
   return glyph, color, mark, mark_color
 end
@@ -3567,7 +3631,7 @@ local function status_tab_title(tab, pane_obj, st, hover)
   local glyph, color, mark, mark_color = status_icon(st)
   -- 名字用標籤自己的字色。fancy 標籤欄裡 ResetAttributes 回不到它，要明寫
   local ui = UI
-  local title_fg = tab.is_active and ui.active_fg or (hover and ui.hover_fg or ui.inactive_fg)
+  local title_fg = (tab.is_active or hover) and ui.fg or ui.fg2
   local items = { { Foreground = { Color = color } }, { Text = glyph } }
   if mark and not STATUS_MARK_AFTER_TITLE then
     table.insert(items, { Foreground = { Color = mark_color } })
@@ -3599,9 +3663,9 @@ wezterm.on('format-tab-title', function(tab, tabs, panes, cfg, hover, max_width)
 
   local icon
   if pane_obj.domain_name ~= 'local' then
-    icon = nf.md_ssh   -- SSH 域的窗格拿不到程序名
+    icon = nf.cod_remote   -- SSH 域的窗格拿不到程序名
   else
-    icon = PROCESS_ICONS[proc_base(pane_obj.foreground_process_name)] or nf.dev_terminal
+    icon = PROCESS_ICONS[proc_base(pane_obj.foreground_process_name)] or nf.cod_terminal
   end
   -- Claude Code 有時程序名是 node.exe，標題裡帶 claude 時也當它。
   -- 看程式自己設的標題，不看換上去的資料夾名：資料夾名帶 claude 的 bash 標籤不算
