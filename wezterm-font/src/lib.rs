@@ -458,6 +458,55 @@ enum Entity {
     CommandPalette,
     CharSelect,
     PaneSelect,
+    Sidebar,
+    /// Commands in the sidebar: the terminal's font at the sidebar's size
+    SidebarCode,
+}
+
+/// The system's font for user interface text, with the main font's
+/// fallbacks after it for whatever it lacks
+fn ui_text_style(config: &ConfigHandle) -> TextStyle {
+    let families: &[&str] = if cfg!(windows) {
+        &["Segoe UI", "Microsoft YaHei UI"]
+    } else if cfg!(target_os = "macos") {
+        &["Helvetica Neue", "PingFang SC"]
+    } else {
+        &["Roboto", "Noto Sans CJK SC"]
+    };
+    let mut fonts: Vec<FontAttributes> =
+        families.iter().map(|f| FontAttributes::new(f)).collect();
+    for font in &config.font.font {
+        let mut font = font.clone();
+        font.is_fallback = true;
+        fonts.push(font);
+    }
+    TextStyle {
+        foreground: None,
+        font: fonts,
+    }
+}
+
+/// The main font for commands in the sidebar, with the system's font for
+/// Chinese after it: fonts made for one entity don't look for fallbacks
+/// on the fly as the terminal does
+fn code_text_style(config: &ConfigHandle) -> TextStyle {
+    let cjk: &[&str] = if cfg!(windows) {
+        &["Microsoft YaHei UI"]
+    } else if cfg!(target_os = "macos") {
+        &["PingFang SC"]
+    } else {
+        &["Noto Sans CJK SC"]
+    };
+    let mut fonts = config.font.font.clone();
+    for family in cjk {
+        let mut font = FontAttributes::new(family);
+        font.is_fallback = true;
+        fonts.push(font);
+    }
+    TextStyle {
+        foreground: None,
+        font: fonts,
+    }
 }
 
 struct FontConfigInner {
@@ -473,6 +522,8 @@ struct FontConfigInner {
     pane_select_font: RefCell<Option<Rc<LoadedFont>>>,
     char_select_font: RefCell<Option<Rc<LoadedFont>>>,
     command_palette_font: RefCell<Option<Rc<LoadedFont>>>,
+    sidebar_font: RefCell<Option<Rc<LoadedFont>>>,
+    sidebar_code_font: RefCell<Option<Rc<LoadedFont>>>,
     fallback_channel: RefCell<Option<Sender<FallbackResolveInfo>>>,
 }
 
@@ -494,6 +545,8 @@ impl FontConfigInner {
             pane_select_font: RefCell::new(None),
             char_select_font: RefCell::new(None),
             command_palette_font: RefCell::new(None),
+            sidebar_font: RefCell::new(None),
+            sidebar_code_font: RefCell::new(None),
             font_scale: RefCell::new(1.0),
             dpi: RefCell::new(dpi),
             config: RefCell::new(config.clone()),
@@ -512,6 +565,8 @@ impl FontConfigInner {
         self.pane_select_font.borrow_mut().take();
         self.char_select_font.borrow_mut().take();
         self.command_palette_font.borrow_mut().take();
+        self.sidebar_font.borrow_mut().take();
+        self.sidebar_code_font.borrow_mut().take();
         self.metrics.borrow_mut().take();
         *self.font_dirs.borrow_mut() = Arc::new(FontDatabase::with_font_dirs(config)?);
         Ok(())
@@ -598,7 +653,10 @@ impl FontConfigInner {
         entity: Entity,
     ) -> anyhow::Result<Rc<LoadedFont>> {
         let config = self.config.borrow();
-        let make_bold = entity != Entity::CommandPalette;
+        let make_bold = !matches!(
+            entity,
+            Entity::CommandPalette | Entity::Sidebar | Entity::SidebarCode
+        );
         let (sys_font, sys_size) = self.compute_title_font(&config, make_bold);
 
         let (font_size, text_style) = match entity {
@@ -615,10 +673,34 @@ impl FontConfigInner {
                 config.pane_select_font_size,
                 config.pane_select_font.as_ref(),
             ),
+            // The sidebar's text is a size smaller than the tab bar's by
+            // default
+            Entity::Sidebar => (
+                config.sidebar_font_size().unwrap_or(sys_size),
+                config.file_sidebar_font.as_ref(),
+            ),
+            Entity::SidebarCode => (config.sidebar_font_size().unwrap_or(sys_size), None),
         };
 
-        let text_style =
-            text_style.unwrap_or(config.window_frame.font.as_ref().unwrap_or(&sys_font));
+        // The sidebar is in the window frame's font by default, as the tab
+        // bar is; without one, in the system's font for user interface
+        // text, like a file manager
+        let ui_font;
+        let default_style = if entity == Entity::Sidebar {
+            match config.window_frame.font.as_ref() {
+                Some(font) => font,
+                None => {
+                    ui_font = ui_text_style(&config);
+                    &ui_font
+                }
+            }
+        } else if entity == Entity::SidebarCode {
+            ui_font = code_text_style(&config);
+            &ui_font
+        } else {
+            config.window_frame.font.as_ref().unwrap_or(&sys_font)
+        };
+        let text_style = text_style.unwrap_or(default_style);
 
         let dpi = *self.dpi.borrow() as u32;
         let pixel_size = (font_size * dpi as f64 / 72.0) as u16;
@@ -691,6 +773,34 @@ impl FontConfigInner {
         let loaded = self.make_entity_font_impl(myself, Entity::CharSelect)?;
 
         char_select_font.replace(Rc::clone(&loaded));
+
+        Ok(loaded)
+    }
+
+    fn sidebar_font(&self, myself: &Rc<Self>) -> anyhow::Result<Rc<LoadedFont>> {
+        let mut sidebar_font = self.sidebar_font.borrow_mut();
+
+        if let Some(entry) = sidebar_font.as_ref() {
+            return Ok(Rc::clone(entry));
+        }
+
+        let loaded = self.make_entity_font_impl(myself, Entity::Sidebar)?;
+
+        sidebar_font.replace(Rc::clone(&loaded));
+
+        Ok(loaded)
+    }
+
+    fn sidebar_code_font(&self, myself: &Rc<Self>) -> anyhow::Result<Rc<LoadedFont>> {
+        let mut font = self.sidebar_code_font.borrow_mut();
+
+        if let Some(entry) = font.as_ref() {
+            return Ok(Rc::clone(entry));
+        }
+
+        let loaded = self.make_entity_font_impl(myself, Entity::SidebarCode)?;
+
+        font.replace(Rc::clone(&loaded));
 
         Ok(loaded)
     }
@@ -955,6 +1065,7 @@ impl FontConfigInner {
         self.fonts.borrow_mut().clear();
         self.metrics.borrow_mut().take();
         self.title_font.borrow_mut().take();
+        self.sidebar_font.borrow_mut().take();
 
         (prior_font, prior_dpi)
     }
@@ -1073,6 +1184,15 @@ impl FontConfiguration {
 
     pub fn pane_select_font(&self) -> anyhow::Result<Rc<LoadedFont>> {
         self.inner.pane_select_font(&self.inner)
+    }
+
+    pub fn sidebar_font(&self) -> anyhow::Result<Rc<LoadedFont>> {
+        self.inner.sidebar_font(&self.inner)
+    }
+
+    /// The terminal's font at the size of the sidebar's, for commands
+    pub fn sidebar_code_font(&self) -> anyhow::Result<Rc<LoadedFont>> {
+        self.inner.sidebar_code_font(&self.inner)
     }
 
     pub fn char_select_font(&self) -> anyhow::Result<Rc<LoadedFont>> {

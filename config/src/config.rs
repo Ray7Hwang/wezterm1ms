@@ -277,6 +277,22 @@ pub struct Config {
     #[dynamic(default = "default_initial_cols", validate = "validate_row_or_col")]
     pub initial_cols: u16,
 
+    /// On Windows, a new window that isn't given a position opens
+    /// centered on the mouse cursor, kept inside the work area of the
+    /// monitor that the cursor is on, rather than where the system
+    /// would cascade it on the primary monitor.
+    #[dynamic(default)]
+    pub new_window_at_mouse_cursor: bool,
+
+    /// On Windows, the smallest size that a window can be resized to,
+    /// whether by dragging its edges or by a program, in pixels at 100%
+    /// scaling (they grow with the dpi of the window's monitor).
+    /// The size includes the frame. 0 means no limit.
+    #[dynamic(default = "default_min_window_width")]
+    pub min_window_width: u32,
+    #[dynamic(default = "default_min_window_height")]
+    pub min_window_height: u32,
+
     #[dynamic(default = "default_hyperlink_rules")]
     pub hyperlink_rules: Vec<hyperlink::Rule>,
 
@@ -502,6 +518,13 @@ pub struct Config {
     #[dynamic(default = "default_true")]
     pub show_new_tab_button_in_tab_bar: bool,
 
+    /// If true, the tab bar shows a settings button (a gear) at its right
+    /// end, before the integrated window buttons. Clicking it emits the
+    /// `settings-button-click` event; without a handler, a left click
+    /// opens the command palette.
+    #[dynamic(default)]
+    pub show_settings_button_in_tab_bar: bool,
+
     #[dynamic(default = "default_true")]
     pub show_close_tab_button_in_tabs: bool,
 
@@ -514,6 +537,95 @@ pub struct Config {
     /// tab bar.  Defaults to 16 glyphs in width.
     #[dynamic(default = "default_tab_max_width")]
     pub tab_max_width: usize,
+
+    /// The fancy tab bar makes every tab, the whole card with its icon,
+    /// padding and close button, at least this many cells of the window
+    /// frame font wide, while the tabs fit in the bar; when they don't,
+    /// they share the bar and may get narrower. The default, 0, lets a
+    /// tab be as narrow as its title.
+    #[dynamic(default)]
+    pub tab_min_width: usize,
+
+    /// The fancy tab bar puts the first character of a tab's title, its
+    /// icon, in a slot this many cells of the window frame font wide,
+    /// centered, so that a tab is as wide whatever its icon: icons come
+    /// from whichever font has them and aren't equally wide, and a spinner
+    /// would make its tab grow and shrink. An icon wider than the slot
+    /// takes its own width. A title that starts with an ASCII character has
+    /// no icon. The default, 0, leaves icons as wide as they are.
+    #[dynamic(default)]
+    pub tab_icon_width: f32,
+
+    /// Shows a file sidebar on the right of the window, below the tab bar:
+    /// a narrow strip of buttons along the edge and, next to it, a panel
+    /// with the files of the active pane's working directory, as the shell
+    /// reports it with OSC 7. Files can be dragged from the panel to the
+    /// terminal or to any other program; a double click shows the file in
+    /// the file manager.
+    #[dynamic(default = "default_true")]
+    pub file_sidebar: bool,
+
+    /// Whether a new window shows the file sidebar from the start. By
+    /// default it doesn't: the button in the tab bar or the
+    /// ToggleFileSidebar key assignment shows it.
+    #[dynamic(default)]
+    pub file_sidebar_visible: bool,
+
+    /// The width of the panel of the file sidebar, in pixels at 96 dpi;
+    /// dragging its left edge changes it until the window is closed.
+    #[dynamic(default = "default_file_sidebar_width")]
+    pub file_sidebar_width: f32,
+
+    /// The font of the file sidebar. The default is the window frame's,
+    /// as in the tab bar; without one, the system's font for user
+    /// interface text, Segoe UI on Windows, with the main font's fallbacks
+    /// after it.
+    #[dynamic(default)]
+    pub file_sidebar_font: Option<TextStyle>,
+
+    /// The font size of the file sidebar; by default a size smaller than
+    /// the window frame's, 8/9 of it (12 for 13.5), so that the sidebar
+    /// stays second to the terminal. The icons, rows and strip of the
+    /// sidebar grow and shrink with it.
+    #[dynamic(default)]
+    pub file_sidebar_font_size: Option<f64>,
+
+    /// The program the AI view of the sidebar asks, as a list of
+    /// arguments; `--req FILE` is added after them. FILE holds the
+    /// question, the conversation so far and what the
+    /// `sidebar-ai-context` event returned, as JSON; the program prints
+    /// `{"ok": true, "reply": "...", "commands": [{"cmd", "desc",
+    /// "danger"}]}` or `{"ok": false, "error": "..."}`. The default runs
+    /// `~/.wezterm-ai/snip_ai.py chat` with python.
+    #[dynamic(default)]
+    pub file_sidebar_ai_command: Vec<String>,
+
+    /// The directory of the sidebar's own data: `snippets.json` (the
+    /// commands view), `hosts.json` (the hosts view, with their
+    /// passwords) and the private keys of the hosts, in `keys/` by
+    /// default. The views write the files when something is added, edited
+    /// or deleted, keeping the version before as `*.bak`. The default is
+    /// `~/.wezterm-sidebar`.
+    #[dynamic(default)]
+    pub file_sidebar_data_dir: Option<String>,
+
+    /// The ssh program the hosts view logs in with, by default `ssh` on
+    /// the PATH. On Windows, Git's (`C:/Program Files/Git/usr/bin/ssh.exe`)
+    /// takes private keys wherever they are; the one of Windows wants
+    /// only their owner to be able to read them.
+    #[dynamic(default)]
+    pub file_sidebar_ssh_program: Option<String>,
+
+    /// The sidebar's accent color: what is selected, the buttons, one's own
+    /// messages to the AI. By default the bright blue of the terminal's
+    /// colors (261204)
+    #[dynamic(default)]
+    pub file_sidebar_accent_color: Option<RgbaColor>,
+
+    /// If true, a double click on the close button of a tab closes the
+    /// tab without asking to confirm. A single click asks as before.
+    #[dynamic(default)]
+    pub tab_close_button_double_click_closes: bool,
 
     /// If true, hide the tab bar if the window only has a single tab.
     #[dynamic(default)]
@@ -947,6 +1059,13 @@ impl Default for Config {
 }
 
 impl Config {
+    /// The font size of the file sidebar: file_sidebar_font_size, or a
+    /// size smaller than the window frame's
+    pub fn sidebar_font_size(&self) -> Option<f64> {
+        self.file_sidebar_font_size
+            .or(self.window_frame.font_size.map(|size| size * 8. / 9.))
+    }
+
     pub fn load() -> LoadedConfig {
         Self::load_with_overrides(&wezterm_dynamic::Value::default())
     }
@@ -1041,40 +1160,7 @@ impl Config {
     }
 
     pub fn load_with_overrides(overrides: &wezterm_dynamic::Value) -> LoadedConfig {
-        // Note that the directories crate has methods for locating project
-        // specific config directories, but only returns one of them, not
-        // multiple.  In addition, it spawns a lot of subprocesses,
-        // so we do this bit "by-hand"
-
-        let mut paths = vec![PathPossibility::optional(HOME_DIR.join(".wezterm.lua"))];
-        for dir in CONFIG_DIRS.iter() {
-            paths.push(PathPossibility::optional(dir.join("wezterm.lua")))
-        }
-
-        if cfg!(windows) {
-            // On Windows, a common use case is to maintain a thumb drive
-            // with a set of portable tools that don't need to be installed
-            // to run on a target system.  In that scenario, the user would
-            // like to run with the config from their thumbdrive because
-            // either the target system won't have any config, or will have
-            // the config of another user.
-            // So we prioritize that here: if there is a config in the same
-            // dir as the executable that will take precedence.
-            if let Ok(exe_name) = std::env::current_exe() {
-                if let Some(exe_dir) = exe_name.parent() {
-                    paths.insert(0, PathPossibility::optional(exe_dir.join("wezterm.lua")));
-                }
-            }
-        }
-        if let Some(path) = std::env::var_os("WEZTERM_CONFIG_FILE") {
-            log::trace!("Note: WEZTERM_CONFIG_FILE is set in the environment");
-            paths.insert(0, PathPossibility::required(path.into()));
-        }
-
-        if let Some(path) = CONFIG_FILE_OVERRIDE.lock().unwrap().as_ref() {
-            log::trace!("Note: config file override is set");
-            paths.insert(0, PathPossibility::required(path.clone()));
-        }
+        let paths = config_file_candidates();
 
         for path_item in &paths {
             if CONFIG_SKIP.load(Ordering::Relaxed) {
@@ -1101,7 +1187,27 @@ impl Config {
         std::env::remove_var("WEZTERM_CONFIG_FILE");
         std::env::remove_var("WEZTERM_CONFIG_DIR");
 
+        // No wezterm.lua: use the configuration that comes inside the
+        // program (261204), unless asked to skip configuration (-n), where
+        // only the defaults of the code are wanted. A mistake in it must not
+        // keep the program from starting: fall back to those defaults and say
+        // what went wrong.
+        let mut builtin_error = None;
+        if !CONFIG_SKIP.load(Ordering::Relaxed) {
+            match Self::try_builtin(overrides) {
+                Ok(loaded) => return loaded,
+                Err(err) => {
+                    log::error!("the built-in configuration failed: {err:#}");
+                    builtin_error = Some(format!("内置配置出错，先用最基本的设置：{err:#}"));
+                }
+            }
+        }
+
         match Self::try_default() {
+            Ok(mut cfg) if builtin_error.is_some() => {
+                cfg.warnings.extend(builtin_error);
+                cfg
+            }
             Err(err) => LoadedConfig {
                 config: Err(err),
                 file_name: None,
@@ -1122,6 +1228,37 @@ impl Config {
             config: Ok(config?),
             file_name: None,
             lua: Some(make_lua_context(Path::new(""))?),
+            warnings,
+        })
+    }
+
+    /// The configuration that comes inside the program, see builtin.rs.
+    /// `wezterm.config_file` is the `~/.wezterm.lua` it would be, so that
+    /// paths made from `wezterm.config_dir` land in the home directory.
+    fn try_builtin(overrides: &wezterm_dynamic::Value) -> anyhow::Result<LoadedConfig> {
+        let would_be = crate::HOME_DIR.join(".wezterm.lua");
+        let lua = make_lua_context(&would_be)?;
+        crate::lua::get_or_create_module(&lua, "wezterm")?.set("using_builtin_config", true)?;
+        let (config, warnings) =
+            wezterm_dynamic::Error::capture_warnings(|| -> anyhow::Result<Config> {
+                let config: mlua::Value = smol::block_on(
+                    lua.load(crate::builtin::DEFAULT_CONFIG)
+                        .set_name("=builtin:wezterm_default.lua")
+                        .eval_async(),
+                )?;
+                let config = Config::apply_overrides_to(&lua, config)?;
+                let config = Config::apply_overrides_obj_to(&lua, config, overrides)?;
+                let cfg = Config::from_lua(config, &lua)
+                    .context("converting the built-in configuration to Config")?;
+                cfg.check_consistency()?;
+                let _ = cfg.key_bindings();
+                Ok(cfg)
+            });
+        let cfg = config?;
+        Ok(LoadedConfig {
+            config: Ok(cfg.compute_extra_defaults(None)),
+            file_name: None,
+            lua: Some(lua),
             warnings,
         })
     }
@@ -1755,6 +1892,14 @@ fn default_initial_cols() -> u16 {
     80
 }
 
+fn default_min_window_width() -> u32 {
+    640
+}
+
+fn default_min_window_height() -> u32 {
+    400
+}
+
 pub fn default_hyperlink_rules() -> Vec<hyperlink::Rule> {
     vec![
         // First handle URLs wrapped with punctuation (i.e. brackets)
@@ -1919,7 +2064,11 @@ fn default_update_interval() -> u64 {
 }
 
 fn default_prefer_egl() -> bool {
-    !cfg!(windows)
+    // On Windows this means ANGLE, on top of Direct3D 11. Compared with the
+    // OpenGL driver of the graphics card vendor, it takes about half the
+    // memory per window, and it survives a driver update. WGL remains the
+    // fallback when ANGLE can't be set up.
+    true
 }
 
 fn default_clean_exits() -> Vec<u32> {
@@ -2049,10 +2198,50 @@ pub enum WindowCloseConfirmation {
     // running programs are stateful
 }
 
-struct PathPossibility {
-    path: PathBuf,
+pub(crate) struct PathPossibility {
+    pub(crate) path: PathBuf,
     is_required: bool,
 }
+
+/// Where a wezterm.lua is looked for, the first one found wins
+pub(crate) fn config_file_candidates() -> Vec<PathPossibility> {
+    // Note that the directories crate has methods for locating project
+    // specific config directories, but only returns one of them, not
+    // multiple.  In addition, it spawns a lot of subprocesses,
+    // so we do this bit "by-hand"
+
+    let mut paths = vec![PathPossibility::optional(HOME_DIR.join(".wezterm.lua"))];
+    for dir in CONFIG_DIRS.iter() {
+        paths.push(PathPossibility::optional(dir.join("wezterm.lua")))
+    }
+
+    if cfg!(windows) {
+        // On Windows, a common use case is to maintain a thumb drive
+        // with a set of portable tools that don't need to be installed
+        // to run on a target system.  In that scenario, the user would
+        // like to run with the config from their thumbdrive because
+        // either the target system won't have any config, or will have
+        // the config of another user.
+        // So we prioritize that here: if there is a config in the same
+        // dir as the executable that will take precedence.
+        if let Ok(exe_name) = std::env::current_exe() {
+            if let Some(exe_dir) = exe_name.parent() {
+                paths.insert(0, PathPossibility::optional(exe_dir.join("wezterm.lua")));
+            }
+        }
+    }
+    if let Some(path) = std::env::var_os("WEZTERM_CONFIG_FILE") {
+        log::trace!("Note: WEZTERM_CONFIG_FILE is set in the environment");
+        paths.insert(0, PathPossibility::required(path.into()));
+    }
+
+    if let Some(path) = CONFIG_FILE_OVERRIDE.lock().unwrap().as_ref() {
+        log::trace!("Note: config file override is set");
+        paths.insert(0, PathPossibility::required(path.clone()));
+    }
+    paths
+}
+
 impl PathPossibility {
     pub fn required(path: PathBuf) -> PathPossibility {
         PathPossibility {
@@ -2235,3 +2424,8 @@ fn default_macos_forward_mods() -> Modifiers {
 fn default_colr_rasterizer() -> FontRasterizerSelection {
     FontRasterizerSelection::Harfbuzz
 }
+
+fn default_file_sidebar_width() -> f32 {
+    280.
+}
+

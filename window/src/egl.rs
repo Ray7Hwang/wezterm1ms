@@ -86,7 +86,13 @@ pub struct GlState {
     connection: Rc<GlConnection>,
     surface: ffi::types::EGLSurface,
     context: ffi::types::EGLContext,
+    /// To compare the size of the surface with, see sync_surface_size
+    #[cfg(windows)]
+    window: ffi::EGLNativeWindowType,
 }
+
+/// From EGL_NV_post_sub_buffer, which the bindings aren't generated for
+const EGL_POST_SUB_BUFFER_SUPPORTED_NV: ffi::EGLint = 0x30BE;
 
 impl Drop for GlState {
     fn drop(&mut self) {
@@ -102,6 +108,155 @@ impl Drop for GlState {
             self.connection
                 .DestroyContext(self.connection.display, self.context);
         }
+        #[cfg(windows)]
+        self.connection.trim();
+    }
+}
+
+/// ANGLE only compares the size of its buffers with that of the window
+/// after presenting a frame. So the first frame after the window was
+/// resized is drawn into buffers of the old size, while it is laid out for
+/// the new one, and if nothing else gets painted after that, it is what
+/// stays on screen: a tab torn off into a new window showed little more
+/// than the background, in a corner of it.
+#[cfg(windows)]
+impl GlState {
+    /// Called once the window was resized: brings the buffers to the size
+    /// of the window before the next frame is drawn, by presenting a single
+    /// pixel of the frame that is already on screen. ANGLE then checks the
+    /// size, as it does after any frame. (An empty sub buffer would be
+    /// cheaper still, but ANGLE returns early on that, without checking.)
+    pub fn sync_surface_size(&self) {
+        use glium::backend::Backend;
+
+        if self.surface_matches_window() {
+            return;
+        }
+        type PostSubBuffer = unsafe extern "system" fn(
+            ffi::types::EGLDisplay,
+            ffi::types::EGLSurface,
+            ffi::EGLint,
+            ffi::EGLint,
+            ffi::EGLint,
+            ffi::EGLint,
+        ) -> ffi::types::EGLBoolean;
+
+        unsafe {
+            let post = self
+                .connection
+                .GetProcAddress(b"eglPostSubBufferNV\0".as_ptr() as *const _)
+                as *const c_void;
+            if post.is_null() || !self.connection.has_extension("EGL_NV_post_sub_buffer") {
+                return;
+            }
+            let post: PostSubBuffer = std::mem::transmute(post);
+            self.make_current();
+            if post(self.connection.display, self.surface, 0, 0, 1, 1) != 1 {
+                log::debug!(
+                    "{:#}",
+                    self.connection.egl.error("sync_surface_size: eglPostSubBufferNV")
+                );
+            }
+        }
+        log::trace!(
+            "sync_surface_size: now {:?}, matches the window: {}",
+            self.get_framebuffer_dimensions(),
+            self.surface_matches_window()
+        );
+    }
+
+    fn surface_matches_window(&self) -> bool {
+        use glium::backend::Backend;
+        use winapi::shared::windef::RECT;
+        use winapi::um::winuser::GetClientRect;
+
+        let mut rect: RECT = unsafe { std::mem::zeroed() };
+        if unsafe { GetClientRect(self.window, &mut rect) } == 0 {
+            return true;
+        }
+        let (width, height) = self.get_framebuffer_dimensions();
+        (rect.right - rect.left) as u32 == width && (rect.bottom - rect.top) as u32 == height
+    }
+}
+
+#[cfg(windows)]
+impl GlConnection {
+    /// Asks the Direct3D 11 device under ANGLE to hand back the memory that
+    /// the runtime and the driver keep around after resources are released.
+    /// A window that showed a lot of different glyphs leaves well over a
+    /// hundred MB behind otherwise, even though its context is gone.
+    fn trim(&self) {
+        if !self.has_extension("EGL_EXT_device_query") {
+            return;
+        }
+        if let Err(err) = unsafe { self.trim_d3d11() } {
+            log::debug!("trim: {err:#}");
+        }
+    }
+
+    unsafe fn trim_d3d11(&self) -> anyhow::Result<()> {
+        use winapi::shared::dxgi1_3::IDXGIDevice3;
+        use winapi::um::unknwnbase::IUnknown;
+        use winapi::Interface;
+
+        const EGL_DEVICE_EXT: ffi::EGLint = 0x322C;
+        const EGL_D3D11_DEVICE_ANGLE: ffi::EGLint = 0x33A1;
+        type QueryAttrib =
+            unsafe extern "system" fn(*const c_void, ffi::EGLint, *mut isize) -> u32;
+
+        let query_display: libloading::Symbol<QueryAttrib> =
+            self.egl._lib.get(b"eglQueryDisplayAttribEXT\0")?;
+        let query_device: libloading::Symbol<QueryAttrib> =
+            self.egl._lib.get(b"eglQueryDeviceAttribEXT\0")?;
+
+        let mut device = 0isize;
+        ensure!(
+            query_display(self.display as *const c_void, EGL_DEVICE_EXT, &mut device) != 0
+                && device != 0,
+            "no EGL device"
+        );
+        // Borrowed from ANGLE: no reference of ours to release
+        let mut d3d11 = 0isize;
+        ensure!(
+            query_device(device as *const c_void, EGL_D3D11_DEVICE_ANGLE, &mut d3d11) != 0
+                && d3d11 != 0,
+            "not backed by Direct3D 11"
+        );
+
+        let unknown = d3d11 as *mut IUnknown;
+        let mut dxgi: *mut c_void = std::ptr::null_mut();
+        ensure!(
+            (*unknown).QueryInterface(&IDXGIDevice3::uuidof(), &mut dxgi) >= 0 && !dxgi.is_null(),
+            "no IDXGIDevice3"
+        );
+        let dxgi = dxgi as *mut IDXGIDevice3;
+        (*dxgi).Trim();
+        (*dxgi).Release();
+        log::trace!("trimmed the Direct3D 11 device");
+        Ok(())
+    }
+}
+
+/// On Windows, a bare name doesn't go looking along PATH: other software
+/// puts its own libEGL.dll there (QEMU, older installs of wezterm), and
+/// falling back to WGL beats running on top of whichever version that is.
+/// A module of that name that is already loaded (the one the single file
+/// executable unpacked), the directory of the executable and System32
+/// are still searched.
+unsafe fn load_egl_library(
+    path: &std::path::Path,
+) -> Result<libloading::Library, libloading::Error> {
+    #[cfg(windows)]
+    {
+        libloading::os::windows::Library::load_with_flags(
+            path,
+            libloading::os::windows::LOAD_LIBRARY_SEARCH_DEFAULT_DIRS,
+        )
+        .map(Into::into)
+    }
+    #[cfg(not(windows))]
+    {
+        libloading::Library::new(path)
     }
 }
 
@@ -346,19 +501,20 @@ impl EglWrapper {
         display: ffi::types::EGLDisplay,
         config: ffi::types::EGLConfig,
         window: ffi::EGLNativeWindowType,
+        post_sub_buffer: bool,
     ) -> anyhow::Result<ffi::types::EGLSurface> {
+        let mut attributes = vec![
+            ffi::GL_COLORSPACE as i32,
+            ffi::GL_COLORSPACE_SRGB as i32,
+        ];
+        if post_sub_buffer {
+            attributes.push(EGL_POST_SUB_BUFFER_SUPPORTED_NV);
+            attributes.push(ffi::TRUE as i32);
+        }
+        attributes.push(ffi::NONE as i32);
         let surface = unsafe {
-            self.egl.CreateWindowSurface(
-                display,
-                config,
-                window,
-                [
-                    ffi::GL_COLORSPACE as i32,
-                    ffi::GL_COLORSPACE_SRGB as i32,
-                    ffi::NONE as i32,
-                ]
-                .as_ptr(),
-            )
+            self.egl
+                .CreateWindowSurface(display, config, window, attributes.as_ptr())
         };
         if surface.is_null() {
             Err(self.error("EGL CreateWindowSurface"))
@@ -440,7 +596,7 @@ impl GlState {
                 std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "true");
             }
             for path in &paths {
-                match unsafe { libloading::Library::new(path) } {
+                match unsafe { load_egl_library(path) } {
                     Ok(lib) => match EglWrapper::load_egl(lib) {
                         Ok(egl) => match func(egl) {
                             Ok(result) => {
@@ -568,8 +724,10 @@ impl GlState {
                 8,
                 ffi::BLUE_SIZE,
                 8,
+                // Nothing is drawn with a depth test. On Windows, ANGLE
+                // backs this with a texture the size of the window.
                 ffi::DEPTH_SIZE,
-                24,
+                if cfg!(windows) { 0 } else { 24 },
                 ffi::CONFORMANT,
                 if connection.is_opengl {
                     ffi::OPENGL_BIT
@@ -596,12 +754,17 @@ impl GlState {
         }
         let mut errors = String::new();
 
+        // See GlState::sync_surface_size
+        let post_sub_buffer = cfg!(windows) && connection.has_extension("EGL_NV_post_sub_buffer");
+
         for config in configs {
             let surface =
-                match connection
-                    .egl
-                    .create_window_surface(connection.display, config, window)
-                {
+                match connection.egl.create_window_surface(
+                    connection.display,
+                    config,
+                    window,
+                    post_sub_buffer,
+                ) {
                     Ok(s) => s,
                     Err(e) => {
                         errors.push_str(&format!("{:#} {:x?}\n", e, config));
@@ -650,6 +813,8 @@ impl GlState {
                 connection: Rc::clone(connection),
                 context,
                 surface,
+                #[cfg(windows)]
+                window,
             });
         }
 
@@ -663,10 +828,22 @@ unsafe impl glium::backend::Backend for GlState {
     }
 
     fn swap_buffers(&self) -> Result<(), glium::SwapBuffersError> {
+        #[cfg(windows)]
+        let drawn_at = self.get_framebuffer_dimensions();
         let res = unsafe {
             self.connection
                 .SwapBuffers(self.connection.display, self.surface)
         };
+        // Should sync_surface_size not have been able to: the buffers were
+        // only now brought to the size of the window, the frame that was
+        // just presented was drawn at the old size. Paint another one.
+        #[cfg(windows)]
+        if res == 1 && self.get_framebuffer_dimensions() != drawn_at {
+            log::trace!("surface resized on swap; painting again");
+            unsafe {
+                winapi::um::winuser::InvalidateRect(self.window, std::ptr::null(), 0);
+            }
+        }
         if res != 1 {
             Err(match unsafe { self.connection.GetError() } as u32 {
                 ffi::CONTEXT_LOST => glium::SwapBuffersError::ContextLost,

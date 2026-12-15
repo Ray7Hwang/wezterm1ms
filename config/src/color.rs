@@ -164,6 +164,12 @@ pub struct Palette {
     pub compose_fg: Option<RgbaColor>,
     /// The background color for composition/IME preview text (e.g., dictation)
     pub compose_bg: Option<RgbaColor>,
+    /// The color of text that has no color of its own in the area at the
+    /// bottom of Claude Code where you type: the prompt box, and the box
+    /// that asks a question with numbered answers. That area is found as
+    /// the rows below the second to last full-width row of `─` on the
+    /// screen. Unset, that text is drawn in `foreground` like the rest.
+    pub claude_code_input_fg: Option<RgbaColor>,
 
     pub copy_mode_active_highlight_fg: Option<ColorSpec>,
     pub copy_mode_active_highlight_bg: Option<ColorSpec>,
@@ -223,6 +229,7 @@ impl Palette {
             compose_cursor: overlay!(compose_cursor),
             compose_fg: overlay!(compose_fg),
             compose_bg: overlay!(compose_bg),
+            claude_code_input_fg: overlay!(claude_code_input_fg),
             copy_mode_active_highlight_fg: overlay!(copy_mode_active_highlight_fg),
             copy_mode_active_highlight_bg: overlay!(copy_mode_active_highlight_bg),
             copy_mode_inactive_highlight_fg: overlay!(copy_mode_inactive_highlight_fg),

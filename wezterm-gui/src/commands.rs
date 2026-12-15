@@ -681,6 +681,14 @@ pub fn derive_command_from_key_assignment(action: &KeyAssignment) -> Option<Comm
             menubar: &["View"],
             icon: Some("md_fullscreen"),
         },
+        ToggleFileSidebar => CommandDef {
+            brief: "Show or hide the sidebar".into(),
+            doc: "Shows or hides the sidebar on the right of the window, like the button in the tab bar".into(),
+            keys: vec![],
+            args: &[ArgType::ActiveWindow],
+            menubar: &["View"],
+            icon: Some("md_file_tree"),
+        },
         ToggleAlwaysOnTop => CommandDef {
             brief: "Toggle always on Top".into(),
             doc: "Toggles the window between floating and non-floating states to stay on top of other windows.".into(),
@@ -2065,6 +2073,7 @@ fn compute_default_actions() -> Vec<KeyAssignment> {
         ScrollToBottom,
         // ----------------- Window
         ToggleFullScreen,
+        ToggleFileSidebar,
         ToggleAlwaysOnTop,
         ToggleAlwaysOnBottom,
         SetWindowLevel(WindowLevel::AlwaysOnBottom),

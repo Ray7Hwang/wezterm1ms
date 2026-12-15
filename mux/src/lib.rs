@@ -1013,6 +1013,75 @@ impl Mux {
         Ok(())
     }
 
+    /// Move a whole tab, with all of its panes, into another window, where it
+    /// becomes the active tab.
+    /// `index` is its position in that window: it is appended if None or out
+    /// of range. `size`, if any, is applied before the tab joins the window,
+    /// so that the window doesn't grow to fit a larger tab.
+    /// The source window is left in place even when this empties it;
+    /// the caller decides what happens to it.
+    pub fn move_tab_to_window(
+        &self,
+        tab_id: TabId,
+        dst_window_id: WindowId,
+        index: Option<usize>,
+        size: Option<TerminalSize>,
+    ) -> anyhow::Result<()> {
+        let src_window_id = self
+            .window_containing_tab(tab_id)
+            .ok_or_else(|| anyhow!("move_tab_to_window: tab {} is in no window", tab_id))?;
+        anyhow::ensure!(
+            src_window_id != dst_window_id,
+            "move_tab_to_window: tab {} is already in window {}",
+            tab_id,
+            dst_window_id
+        );
+        anyhow::ensure!(
+            self.windows.read().contains_key(&dst_window_id),
+            "move_tab_to_window: no such window_id {}",
+            dst_window_id
+        );
+        let tab = self
+            .get_tab(tab_id)
+            .ok_or_else(|| anyhow!("move_tab_to_window: no such tab {}", tab_id))?;
+
+        // No window lock here: resizing notifies subscribers, which look
+        // up the window containing the tab
+        if let Some(size) = size {
+            tab.resize(size);
+        }
+
+        {
+            let mut src = self
+                .get_window_mut(src_window_id)
+                .ok_or_else(|| anyhow!("move_tab_to_window: no such window {}", src_window_id))?;
+            let idx = src
+                .get_tab_idx_for_id(tab_id)
+                .ok_or_else(|| anyhow!("move_tab_to_window: tab {} went away", tab_id))?;
+            src.remove_tab_idx(idx);
+        }
+        {
+            let mut dst = self
+                .get_window_mut(dst_window_id)
+                .ok_or_else(|| anyhow!("move_tab_to_window: no such window {}", dst_window_id))?;
+            let active_id = dst.get_active_tab().map(|t| t.tab_id());
+            let idx = index.unwrap_or(usize::MAX).min(dst.count_tabs());
+            dst.insert_tab_at_idx(idx, &tab);
+            // Inserting doesn't adjust the active index: keep it on the same
+            // tab, so that this tab is what gets remembered as last active
+            if let Some(active_idx) = active_id.and_then(|id| dst.get_tab_idx_for_id(id)) {
+                dst.set_active_tab_idx_without_saving(active_idx);
+            }
+            dst.remember_and_set_active_tab_idx(idx);
+        }
+        self.recompute_pane_count();
+        self.notify(MuxNotification::TabAddedToWindow {
+            tab_id,
+            window_id: dst_window_id,
+        });
+        Ok(())
+    }
+
     /// Returns the ID of the window containing the given tab ID, if any.
     pub fn window_containing_tab(&self, tab_id: TabId) -> Option<WindowId> {
         for w in self.windows.read().values() {

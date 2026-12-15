@@ -344,6 +344,16 @@ impl Drop for ProcHandle {
 }
 
 impl LocalProcessInfo {
+    /// The ids of the running processes whose executable has this name,
+    /// such as `ssh.exe`, compared without regard to case
+    pub fn pids_named(name: &str) -> Vec<u32> {
+        Snapshot::entries()
+            .iter()
+            .filter(|info| wstr_to_string(&info.szExeFile).eq_ignore_ascii_case(name))
+            .map(|info| info.th32ProcessID)
+            .collect()
+    }
+
     pub fn current_working_dir(pid: u32) -> Option<PathBuf> {
         log::trace!("current_working_dir({})", pid);
         let proc = ProcHandle::new(pid)?;

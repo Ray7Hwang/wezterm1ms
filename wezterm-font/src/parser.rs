@@ -816,6 +816,11 @@ impl ParsedFont {
 /// In case the user has a broken configuration, or no configuration,
 /// we bundle JetBrains Mono and Noto Color Emoji to act as reasonably
 /// sane fallback fonts.
+/// Maple Mono NF CN (four faces: Regular, ExtraBold, Italic and
+/// ExtraBoldItalic) is bundled as well, so that a configuration that
+/// asks for it gets it on a machine where it is not installed.
+/// The data stays in the executable: FreeType reads it from there,
+/// so a bundled font costs file backed pages, not private memory.
 /// This function loads those.
 pub(crate) fn load_built_in_fonts(font_info: &mut Vec<ParsedFont>) -> anyhow::Result<()> {
     #[allow(unused_macros)]
@@ -865,6 +870,14 @@ pub(crate) fn load_built_in_fonts(font_info: &mut Vec<ParsedFont>) -> anyhow::Re
         &[font!("../../assets/fonts/NotoColorEmoji.ttf")],
         #[cfg(any(test, feature = "vendor-nerd-font-symbols"))]
         &[font!("../../assets/fonts/SymbolsNerdFontMono-Regular.ttf")],
+        // Not under cfg(test): 71 MB that no test needs
+        #[cfg(feature = "vendor-maple")]
+        &[
+            font!("../../assets/fonts/MapleMono-NF-CN-Regular.ttf"),
+            font!("../../assets/fonts/MapleMono-NF-CN-ExtraBold.ttf"),
+            font!("../../assets/fonts/MapleMono-NF-CN-Italic.ttf"),
+            font!("../../assets/fonts/MapleMono-NF-CN-ExtraBoldItalic.ttf"),
+        ],
     ];
     for bundle in built_ins {
         for (data, name) in bundle.iter() {
@@ -877,6 +890,11 @@ pub(crate) fn load_built_in_fonts(font_info: &mut Vec<ParsedFont>) -> anyhow::Re
             };
             let face = lib.face_from_locator(&locator)?;
             let mut parsed = ParsedFont::from_face(&face, locator)?;
+            if name.contains("/MapleMono-NF-CN-") {
+                // The shipped config can select the packaged release even when
+                // the system has an older font with the same family name.
+                parsed.names.aliases.push("Maple Mono NF CN (WezTerm bundled)".into());
+            }
             parsed.is_built_in_fallback = true;
             font_info.push(parsed);
         }

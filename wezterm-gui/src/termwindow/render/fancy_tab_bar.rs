@@ -1,61 +1,40 @@
-use crate::customglyph::*;
 use crate::tabbar::{TabBarItem, TabEntry};
 use crate::termwindow::box_model::*;
 use crate::termwindow::render::corners::*;
 
 use crate::termwindow::render::window_buttons::window_button_element;
-use crate::termwindow::{UIItem, UIItemType};
+use crate::termwindow::{MouseCapture, UIItem, UIItemType};
 use crate::utilsprites::RenderMetrics;
-use config::{Dimension, DimensionContext, TabBarColors};
+use config::{Dimension, DimensionContext, RgbaColor, TabBarColors};
+use finl_unicode::grapheme_clusters::Graphemes;
+use std::borrow::Cow;
 use std::rc::Rc;
 use wezterm_font::LoadedFont;
 use wezterm_term::color::{ColorAttribute, ColorPalette};
+use window::color::LinearRgba;
 use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
 
-const X_BUTTON: &[Poly] = &[
-    Poly {
-        path: &[
-            PolyCommand::MoveTo(BlockCoord::One, BlockCoord::Zero),
-            PolyCommand::LineTo(BlockCoord::Zero, BlockCoord::One),
-        ],
-        intensity: BlockAlpha::Full,
-        style: PolyStyle::Outline,
-    },
-    Poly {
-        path: &[
-            PolyCommand::MoveTo(BlockCoord::Zero, BlockCoord::Zero),
-            PolyCommand::LineTo(BlockCoord::One, BlockCoord::One),
-        ],
-        intensity: BlockAlpha::Full,
-        style: PolyStyle::Outline,
-    },
-];
-
-const PLUS_BUTTON: &[Poly] = &[
-    Poly {
-        path: &[
-            PolyCommand::MoveTo(BlockCoord::Frac(1, 2), BlockCoord::Zero),
-            PolyCommand::LineTo(BlockCoord::Frac(1, 2), BlockCoord::One),
-        ],
-        intensity: BlockAlpha::Full,
-        style: PolyStyle::Outline,
-    },
-    Poly {
-        path: &[
-            PolyCommand::MoveTo(BlockCoord::Zero, BlockCoord::Frac(1, 2)),
-            PolyCommand::LineTo(BlockCoord::One, BlockCoord::Frac(1, 2)),
-        ],
-        intensity: BlockAlpha::Full,
-        style: PolyStyle::Outline,
-    },
-];
+// The buttons' icons are Fluent UI System Icons, as in the sidebar
+use crate::termwindow::sidebar::icons::{
+    TAB_CLOSE as X_BUTTON, TAB_NEW as PLUS_BUTTON, TAB_SETTINGS as GEAR_BUTTON,
+    TAB_SIDEBAR as SIDEBAR_BUTTON,
+};
 
 impl crate::TermWindow {
     pub fn invalidate_fancy_tab_bar(&mut self) {
         self.fancy_tab_bar.take();
+        // The sidebar keeps laid out elements too, which point into the
+        // same glyph atlas and go stale with it
+        self.invalidate_file_sidebar();
     }
 
-    pub fn build_fancy_tab_bar(&self, palette: &ColorPalette) -> anyhow::Result<ComputedElement> {
+    /// `hovered_tab` is the inactive tab under the mouse, which shows its
+    /// close button: see set_tab_width.
+    pub fn build_fancy_tab_bar(
+        &self,
+        palette: &ColorPalette,
+        hovered_tab: Option<usize>,
+    ) -> anyhow::Result<ComputedElement> {
         let tab_bar_height = self.tab_bar_pixel_height()?;
         let font = self.fonts.title_font()?;
         let metrics = RenderMetrics::with_font_metrics(&font.metrics());
@@ -114,6 +93,15 @@ impl crate::TermWindow {
 
             let new_tab = colors.new_tab();
             let new_tab_hover = colors.new_tab_hover();
+            // The sidebar's button is in the accent color of the sidebar
+            // while the sidebar shows
+            let sidebar_on = (item.item == TabBarItem::SidebarButton
+                && self.file_sidebar_visible())
+            .then(|| {
+                palette
+                    .resolve_fg(wezterm_term::color::ColorAttribute::PaletteIndex(12))
+                    .to_linear()
+            });
             let active_tab = colors.active_tab();
             let is_bottom = self.config.tab_bar_at_bottom;
 
@@ -170,6 +158,40 @@ impl crate::TermWindow {
                     border: BorderColor::default(),
                     bg: new_tab_hover.bg_color.to_linear().into(),
                     text: new_tab_hover.fg_color.to_linear().into(),
+                })),
+                // Sized and padded by card_settings_button, in the colors of
+                // the new tab button. The underline is too thick a stroke for
+                // the teeth and the hole: about 2px at a 33px high cell.
+                TabBarItem::SettingsButton | TabBarItem::SidebarButton => Element::new(
+                    &font,
+                    ElementContent::Poly {
+                        line_width: (metrics.cell_size.height as f32 / 16.).round().max(1.)
+                            as isize,
+                        poly: SizedPoly {
+                            poly: if item.item == TabBarItem::SidebarButton {
+                                SIDEBAR_BUTTON
+                            } else {
+                                GEAR_BUTTON
+                            },
+                            width: Dimension::Pixels(metrics.cell_size.height as f32 / 2.),
+                            height: Dimension::Pixels(metrics.cell_size.height as f32 / 2.),
+                        },
+                    },
+                )
+                .vertical_align(VerticalAlign::Middle)
+                .item_type(UIItemType::TabBar(item.item.clone()))
+                .border(BoxDimension::new(Dimension::Pixels(1.)))
+                .colors(ElementColors {
+                    border: BorderColor::default(),
+                    bg: new_tab.bg_color.to_linear().into(),
+                    text: sidebar_on.unwrap_or(new_tab.fg_color.to_linear()).into(),
+                })
+                .hover_colors(Some(ElementColors {
+                    border: BorderColor::default(),
+                    bg: new_tab_hover.bg_color.to_linear().into(),
+                    text: sidebar_on
+                        .unwrap_or(new_tab_hover.fg_color.to_linear())
+                        .into(),
                 })),
                 TabBarItem::Tab { active, .. } if active => element
                     .vertical_align(tab_vertical_alignment)
@@ -362,16 +384,8 @@ impl crate::TermWindow {
             }
         };
 
-        let num_tabs: f32 = items
-            .iter()
-            .map(|item| match item.item {
-                TabBarItem::NewTabButton | TabBarItem::Tab { .. } => 1.,
-                _ => 0.,
-            })
-            .sum();
-        let max_tab_width = ((self.dimensions.pixel_width as f32 / num_tabs)
-            - (1.5 * metrics.cell_size.width as f32))
-            .max(0.);
+        // Where the tabs are in left_eles, to fit them into the bar later
+        let mut tab_slots = vec![];
 
         // Reserve space for the native titlebar buttons
         if self
@@ -405,31 +419,48 @@ impl crate::TermWindow {
                     }
                 }
                 TabBarItem::Tab { tab_idx, active } => {
-                    let mut elem = item_to_elem(item);
-                    elem.max_width = Some(Dimension::Pixels(max_tab_width));
-                    elem.content = match elem.content {
-                        ElementContent::Text(_) => unreachable!(),
-                        ElementContent::Poly { .. } => unreachable!(),
-                        ElementContent::Children(mut kids) => {
-                            if self.config.show_close_tab_button_in_tabs {
-                                kids.push(make_x_button(&font, &metrics, &colors, tab_idx, active));
-                            }
-                            ElementContent::Children(kids)
+                    let mut elem = card_tab(item_to_elem(item));
+                    if let ElementContent::Children(kids) = &mut elem.content {
+                        for kid in kids.iter_mut() {
+                            kid.ellipsis = true;
                         }
-                    };
+                        if self.config.show_close_tab_button_in_tabs {
+                            kids.push(make_x_button(&font, &metrics, &colors, tab_idx, active));
+                        }
+                    }
+                    tab_slots.push(left_eles.len());
                     left_eles.push(elem);
                 }
-                _ => left_eles.push(item_to_elem(item)),
+                TabBarItem::NewTabButton => {
+                    left_eles.push(card_new_tab_button(item_to_elem(item), &metrics))
+                }
+                // Comes after the right status and before the window
+                // buttons, so it sits right next to the latter
+                TabBarItem::SettingsButton => {
+                    right_eles.push(card_settings_button(
+                        item_to_elem(item),
+                        &metrics,
+                        self.dimensions.dpi as f32,
+                        tab_bar_height,
+                    ))
+                }
+                TabBarItem::SidebarButton => {
+                    let mut elem = card_settings_button(
+                        item_to_elem(item),
+                        &metrics,
+                        self.dimensions.dpi as f32,
+                        tab_bar_height,
+                    );
+                    // Lit while the sidebar shows
+                    if self.file_sidebar_visible() {
+                        let accent = palette
+                            .resolve_fg(ColorAttribute::PaletteIndex(12))
+                            .to_linear();
+                        elem.colors.text = accent.into();
+                    }
+                    right_eles.push(elem)
+                }
             }
-        }
-
-        let mut children = vec![];
-
-        if !left_status.is_empty() {
-            children.push(
-                Element::new(&font, ElementContent::Children(left_status))
-                    .colors(bar_colors.clone()),
-            );
         }
 
         let window_buttons_at_left = self
@@ -445,7 +476,10 @@ impl crate::TermWindow {
             if self.config.integrated_title_button_style == IntegratedTitleButtonStyle::MacOsNative
             {
                 if !self.window_state.contains(window::WindowState::FULL_SCREEN) {
-                    Dimension::Pixels(70.0)
+                    // The buttons are bigger since macOS 26: the green one
+                    // ends at 69pt, and with 70 the first tab touched it.
+                    // 79 leaves the same 9pt as left of the red one (261204)
+                    Dimension::Pixels(79.0)
                 } else {
                     Dimension::Cells(0.5)
                 }
@@ -456,9 +490,123 @@ impl crate::TermWindow {
             Dimension::Cells(0.5)
         };
 
+        let border = self.get_os_border();
+        let bar_width =
+            self.dimensions.pixel_width as f32 - (border.left + border.right).get() as f32;
+        let context = LayoutContext {
+            height: DimensionContext {
+                dpi: self.dimensions.dpi as f32,
+                pixel_max: self.dimensions.pixel_height as f32,
+                pixel_cell: metrics.cell_size.height as f32,
+            },
+            width: DimensionContext {
+                dpi: self.dimensions.dpi as f32,
+                pixel_max: self.dimensions.pixel_width as f32,
+                pixel_cell: metrics.cell_size.width as f32,
+            },
+            bounds: euclid::rect(border.left.get() as f32, 0., bar_width, tab_bar_height),
+            metrics: &metrics,
+            gl_state: self.render_state.as_ref().unwrap(),
+            zindex: 10,
+        };
+
+        // The Windows style buttons are as tall as the bar, as native ones
+        // are: their icons sit in the middle of it, level with the tabs, and
+        // their hover background reaches the top edge, so that the close
+        // button of a maximized window is still hit in the very corner.
+        if self.config.integrated_title_button_style == IntegratedTitleButtonStyle::Windows {
+            for elem in left_eles.iter_mut().chain(right_eles.iter_mut()) {
+                if matches!(
+                    elem.item_type,
+                    Some(UIItemType::TabBar(TabBarItem::WindowButton(_)))
+                ) {
+                    self.fill_bar_height(&context, elem, tab_bar_height)?;
+                }
+            }
+        }
+
+        let icon_width = self.config.tab_icon_width * metrics.cell_size.width as f32;
+        if icon_width > 0. {
+            for &slot in &tab_slots {
+                self.fix_icon_width(&context, &mut left_eles[slot], icon_width)?;
+            }
+        }
+
+        // Tabs are as wide as their titles, or tab_min_width if that is
+        // wider, while they all fit in the bar. When they don't, the widest
+        // tabs give up width first, so that a short title is never cut while
+        // there is room to spare elsewhere; upstream gave every tab the same
+        // share of the whole window instead, which cut titles even with half
+        // of the bar empty.
+        if !tab_slots.is_empty() {
+            let width_of = |elems: Vec<Element>, left_padding: Dimension| {
+                let group =
+                    Element::new(&font, ElementContent::Children(elems)).padding(BoxDimension {
+                        left: left_padding,
+                        ..BoxDimension::default()
+                    });
+                self.compute_element(&context, &group)
+                    .map(|computed| computed.bounds.width())
+            };
+            let others = left_eles
+                .iter()
+                .enumerate()
+                .filter(|(idx, _)| !tab_slots.contains(idx))
+                .map(|(_, elem)| elem.clone())
+                .collect();
+            // However many tabs there are, some of the bar is left empty in
+            // front of the buttons on the right, to drag the window by
+            let drag_gap = DRAG_GAP_PT * self.dimensions.dpi as f32 / 72.;
+            let fixed = width_of(others, left_padding)?
+                + width_of(left_status.clone(), Dimension::Pixels(0.))?
+                + width_of(right_eles.clone(), Dimension::Pixels(0.))?
+                + drag_gap;
+
+            // The minimum is for the card, its border box, like the cap
+            let min_width = self.config.tab_min_width as f32 * metrics.cell_size.width as f32;
+            let mut natural = vec![];
+            let mut widths = vec![];
+            let mut margins = vec![];
+            for &slot in &tab_slots {
+                let computed = self.compute_element(&context, &left_eles[slot])?;
+                let width = computed.bounds.width();
+                let margin = width - computed.border_rect.width();
+                natural.push(width);
+                widths.push(width.max(min_width + margin));
+                margins.push(margin);
+            }
+            // A few pixels for rounding, so that the last tab is not cut
+            let available = bar_width - fixed - 4.;
+            let cap = tab_width_cap(&widths, available).unwrap_or(f32::INFINITY);
+            for (((&slot, natural), width), margin) in
+                tab_slots.iter().zip(natural).zip(widths).zip(margins)
+            {
+                let width = width.min(cap);
+                if width != natural {
+                    let hovered = matches!(
+                        left_eles[slot].item_type,
+                        Some(UIItemType::TabBar(TabBarItem::Tab { tab_idx, .. }))
+                            if Some(tab_idx) == hovered_tab
+                    );
+                    set_tab_width(&mut left_eles[slot], width - margin, hovered, &metrics);
+                }
+            }
+        }
+
+        let mut children = vec![];
+
+        if !left_status.is_empty() {
+            children.push(
+                Element::new(&font, ElementContent::Children(left_status))
+                    .colors(bar_colors.clone()),
+            );
+        }
+
         children.push(
             Element::new(&font, ElementContent::Children(left_eles))
                 .vertical_align(tab_vertical_alignment)
+                // As tall as the bar, so that the tab cards can center in it
+                .min_height(Some(Dimension::Pixels(tab_bar_height)))
                 .colors(bar_colors.clone())
                 .padding(BoxDimension {
                     left: left_padding,
@@ -470,6 +618,11 @@ impl crate::TermWindow {
         );
         children.push(
             Element::new(&font, ElementContent::Children(right_eles))
+                // As tall as the bar, like the tabs, so that the buttons
+                // center in it and line up with the tabs and the new tab
+                // button. Otherwise the group was only as tall as the window
+                // buttons, and sat at the top of the bar.
+                .min_height(Some(Dimension::Pixels(tab_bar_height)))
                 .colors(bar_colors.clone())
                 .float(Float::Right),
         );
@@ -484,32 +637,7 @@ impl crate::TermWindow {
             .vertical_align(tab_vertical_alignment)
             .colors(bar_colors);
 
-        let border = self.get_os_border();
-
-        let mut computed = self.compute_element(
-            &LayoutContext {
-                height: DimensionContext {
-                    dpi: self.dimensions.dpi as f32,
-                    pixel_max: self.dimensions.pixel_height as f32,
-                    pixel_cell: metrics.cell_size.height as f32,
-                },
-                width: DimensionContext {
-                    dpi: self.dimensions.dpi as f32,
-                    pixel_max: self.dimensions.pixel_width as f32,
-                    pixel_cell: metrics.cell_size.width as f32,
-                },
-                bounds: euclid::rect(
-                    border.left.get() as f32,
-                    0.,
-                    self.dimensions.pixel_width as f32 - (border.left + border.right).get() as f32,
-                    tab_bar_height,
-                ),
-                metrics: &metrics,
-                gl_state: self.render_state.as_ref().unwrap(),
-                zindex: 10,
-            },
-            &tabs,
-        )?;
+        let mut computed = self.compute_element(&context, &tabs)?;
 
         computed.translate(euclid::vec2(
             0.,
@@ -524,17 +652,416 @@ impl crate::TermWindow {
         Ok(computed)
     }
 
+    /// Puts the first grapheme of the title of `tab`, its icon, in a slot
+    /// `width` pixels wide, centered (tab_icon_width). Icons come from
+    /// whichever font has them and aren't equally wide, so a tab would
+    /// change width with its icon, and with every frame of a spinner. A
+    /// wider icon takes its own width. A title that starts with an ASCII
+    /// character has no icon.
+    fn fix_icon_width(
+        &self,
+        context: &LayoutContext,
+        tab: &mut Element,
+        width: f32,
+    ) -> anyhow::Result<()> {
+        let ElementContent::Children(kids) = &mut tab.content else {
+            return Ok(());
+        };
+        let Some(first) = kids.first_mut() else {
+            return Ok(());
+        };
+        let ElementContent::Text(text) = &first.content else {
+            return Ok(());
+        };
+        let Some(icon) = Graphemes::new(text).next() else {
+            return Ok(());
+        };
+        if icon.is_ascii() {
+            return Ok(());
+        }
+        let rest = text[icon.len()..].to_string();
+
+        let mut slot = first.clone();
+        slot.content = ElementContent::Text(icon.to_string());
+        let natural = self.compute_element(context, &slot)?.content_rect.width();
+        // Whole pixels on the left, and the rest of the slot as the minimum
+        // width of the text: the slot then adds up to `width` exactly. With
+        // the glyph's own fractional advance in the sum, the tab's edges,
+        // rounded to pixels when drawn, still moved by one with some glyphs.
+        let left = ((width - natural).max(0.) / 2.).floor();
+        slot.padding.left = Dimension::Pixels(left);
+        slot.min_width = Some(Dimension::Pixels(width - left));
+
+        if rest.is_empty() {
+            *first = slot;
+        } else {
+            first.content = ElementContent::Text(rest);
+            kids.insert(0, slot);
+        }
+        Ok(())
+    }
+
+    /// Grows the vertical padding of a window button so that it is
+    /// `height` tall, with its icon in the middle on a whole pixel
+    fn fill_bar_height(
+        &self,
+        context: &LayoutContext,
+        button: &mut Element,
+        height: f32,
+    ) -> anyhow::Result<()> {
+        // They have no border or margin: the icon and its padding
+        let icon = self
+            .compute_element(context, button)?
+            .content_rect
+            .height();
+        let top = ((height - icon) / 2.).floor().max(0.);
+        button.padding.top = Dimension::Pixels(top);
+        button.padding.bottom = Dimension::Pixels((height - icon - top).max(0.));
+        Ok(())
+    }
+
     pub fn paint_fancy_tab_bar(&self) -> anyhow::Result<Vec<UIItem>> {
         let computed = self.fancy_tab_bar.as_ref().ok_or_else(|| {
             anyhow::anyhow!("paint_fancy_tab_bar called but fancy_tab_bar is None")
         })?;
+        // Hit testing keeps using the real positions, computed
+        // before the floating tab is shifted away from its slot
         let ui_items = computed.ui_items();
 
         let gl_state = self.render_state.as_ref().unwrap();
-        self.render_element(&computed, gl_state, None)?;
+        let mut tab_bar = match self.floating_tab_bar(computed) {
+            Some(floating) => Cow::Owned(floating),
+            None => Cow::Borrowed(computed),
+        };
+        if self.config.show_close_tab_button_in_tabs {
+            show_close_buttons(tab_bar.to_mut(), self.hover_position());
+        }
+        self.render_element(&tab_bar, gl_state, None)?;
 
         Ok(ui_items)
     }
+
+    /// The tab under the mouse, unless it is the active one, by where the
+    /// tabs were the last time that the tab bar was laid out
+    pub fn hovered_inactive_tab(&self) -> Option<usize> {
+        let (x, y) = self.hover_position()?;
+        self.fancy_tab_bar_tabs
+            .iter()
+            .find(|tab| !tab.active && tab.bounds.contains(euclid::point2(x, y)))
+            .map(|tab| tab.tab_idx)
+    }
+
+    /// Where the mouse is, while it is free to hover over things; the same
+    /// test that render_element applies to hover_colors.
+    fn hover_position(&self) -> Option<(f32, f32)> {
+        if !matches!(self.current_mouse_capture, None | Some(MouseCapture::UI)) {
+            return None;
+        }
+        let event = self.current_mouse_event.as_ref()?;
+        Some((event.coords.x as f32, event.coords.y as f32))
+    }
+
+    /// While a tab is being dragged along the tab bar, returns a copy of the
+    /// tab bar in which that tab follows the mouse, drawn above its neighbors.
+    fn floating_tab_bar(&self, computed: &ComputedElement) -> Option<ComputedElement> {
+        let target_x = self.tab_drag.as_ref()?.floating_tab_x()?;
+        let mut floating = computed.clone();
+        float_active_tab(&mut floating, target_x).then_some(floating)
+    }
+}
+
+fn float_active_tab(computed: &mut ComputedElement, target_x: f32) -> bool {
+    if matches!(
+        computed.item_type,
+        Some(UIItemType::TabBar(TabBarItem::Tab { active: true, .. }))
+    ) {
+        let delta_x = target_x - computed.bounds.min_x();
+        computed.translate(euclid::Vector2D::new(delta_x, 0.0));
+        raise_to_top(computed);
+        return true;
+    }
+
+    if let ComputedElementContent::Children(kids) = &mut computed.content {
+        return kids.iter_mut().any(|kid| float_active_tab(kid, target_x));
+    }
+    false
+}
+
+/// The zindex of an element applies to that element alone, so its content has
+/// to follow, or else it ends up hidden behind the element's own background.
+fn raise_to_top(computed: &mut ComputedElement) {
+    computed.zindex = i8::MAX;
+    if let ComputedElementContent::Children(kids) = &mut computed.content {
+        kids.iter_mut().for_each(raise_to_top);
+    }
+}
+
+pub(crate) fn rounded_corners(radius: Dimension) -> Corners {
+    let corner = |poly| SizedPoly {
+        width: radius,
+        height: radius,
+        poly,
+    };
+    Corners {
+        top_left: corner(TOP_LEFT_ROUNDED_CORNER),
+        top_right: corner(TOP_RIGHT_ROUNDED_CORNER),
+        bottom_left: corner(BOTTOM_LEFT_ROUNDED_CORNER),
+        bottom_right: corner(BOTTOM_RIGHT_ROUNDED_CORNER),
+    }
+}
+
+/// Corners are filled with the border color, so a border that differs from
+/// the background shows up as blobs at the corners; the cards have none.
+pub(crate) fn border_follows_bg(colors: &mut ElementColors) {
+    if let InheritableColor::Color(bg) = colors.bg {
+        colors.border = BorderColor::new(bg);
+    }
+}
+
+fn round_card(elem: &mut Element) {
+    elem.border_corners = Some(rounded_corners(Dimension::Points(4.)));
+    border_follows_bg(&mut elem.colors);
+    if let Some(hover) = elem.hover_colors.as_mut() {
+        border_follows_bg(hover);
+    }
+}
+
+const CARD_PADDING_LEFT: f32 = 0.75;
+const CARD_PADDING_RIGHT: f32 = 0.5;
+const CARD_PADDING_Y: f32 = 0.2;
+
+// The buttons are squares sized in fractions of the cell height, with their
+// glyph in the middle: the close button sits inside the card, and the new
+// tab button is as tall as a card, so that it reads as an empty one.
+const X_GLYPH: f32 = 0.4;
+const X_PADDING: f32 = 0.22;
+const PLUS_GLYPH: f32 = 0.46;
+// The gear has more detail than the plus, so it is drawn a little larger
+const GEAR_GLYPH: f32 = 0.6;
+// 7.5pt of icon between 7.5pt of padding, for the Windows style buttons
+const WINDOW_BUTTON_HEIGHT_PT: f32 = 22.5;
+// The empty bar kept in front of the buttons on the right when the tabs fill
+// it, to drag the window by: as wide as a native caption button, 46 DIPs
+const DRAG_GAP_PT: f32 = 34.5;
+
+/// A hovered button is one step lighter than whatever it sits on: its
+/// background is this far from the color under it toward the text color.
+const BUTTON_HOVER_MIX: f64 = 0.13;
+
+fn button_hover_bg(under: &RgbaColor, text: &RgbaColor) -> LinearRgba {
+    (**under).interpolate(**text, BUTTON_HOVER_MIX).to_linear()
+}
+
+/// Browser style tabs: rounded cards floating in the middle of the tab bar,
+/// separated by a gap instead of edge lines, rather than tabs that grow out
+/// of the bottom edge of the bar.
+fn card_tab(mut elem: Element) -> Element {
+    elem.vertical_align = VerticalAlign::Middle;
+    elem.margin = BoxDimension {
+        left: Dimension::Points(2.),
+        right: Dimension::Points(2.),
+        top: Dimension::Pixels(0.),
+        bottom: Dimension::Pixels(0.),
+    };
+    elem.padding = BoxDimension {
+        left: Dimension::Cells(CARD_PADDING_LEFT),
+        right: Dimension::Cells(CARD_PADDING_RIGHT),
+        top: Dimension::Cells(CARD_PADDING_Y),
+        bottom: Dimension::Cells(CARD_PADDING_Y),
+    };
+    round_card(&mut elem);
+    elem
+}
+
+/// How wide the tabs may be so that all of them fit in `available`, if
+/// they don't as they are: the narrow tabs keep their width and the wide
+/// ones share what is left equally. `widths` include the margins.
+fn tab_width_cap(widths: &[f32], available: f32) -> Option<f32> {
+    if widths.iter().sum::<f32>() <= available {
+        return None;
+    }
+    let mut widths = widths.to_vec();
+    widths.sort_by(f32::total_cmp);
+    let mut left = available;
+    for (idx, &width) in widths.iter().enumerate() {
+        let share = left / (widths.len() - idx) as f32;
+        if width > share {
+            return Some(share);
+        }
+        left -= width;
+    }
+    None
+}
+
+fn is_x_button(elem: &Element) -> bool {
+    matches!(elem.item_type, Some(UIItemType::CloseTab(_)))
+}
+
+/// Makes a tab exactly `max_width` wide, its border box: wider than its
+/// title for tab_min_width, or narrower to fit in the bar. The cut down
+/// tabs then fill the bar; a title cut at a glyph would otherwise leave
+/// the tab a little short of it. The close button floats at the end of the
+/// tab. The active tab always shows it, and so does the `hovered` one, the
+/// tab under the mouse: their title ends, with an ellipsis, short of the
+/// button. Other tabs don't show it, so their title takes the whole tab.
+fn set_tab_width(tab: &mut Element, max_width: f32, hovered: bool, metrics: &RenderMetrics) {
+    let cell_width = metrics.cell_size.width as f32;
+    let cell_height = metrics.cell_size.height as f32;
+    let active = matches!(
+        tab.item_type,
+        Some(UIItemType::TabBar(TabBarItem::Tab { active: true, .. }))
+    );
+    let ElementContent::Children(kids) = &mut tab.content else {
+        return;
+    };
+    // The card's padding and 1px borders, then the button (see make_x_button)
+    // and its 0.5 cell of margin, plus a couple of pixels for rounding.
+    let card = (CARD_PADDING_LEFT + CARD_PADDING_RIGHT) * cell_width + 2.;
+    let button = if (active || hovered) && kids.iter().any(is_x_button) {
+        (X_GLYPH + 2. * X_PADDING) * cell_height + 0.5 * cell_width + 2.
+    } else {
+        0.
+    };
+    // Room for an icon and an ellipsis at least; with more tabs than that
+    // leaves room for, the tab bar overflows as it does upstream
+    let max_width = max_width.max(card + button + 3. * cell_width);
+    let max_title = max_width - card - button;
+    for kid in kids.iter_mut().filter(|kid| !is_x_button(kid)) {
+        kid.max_width = Some(Dimension::Pixels(max_title));
+    }
+    tab.max_width = Some(Dimension::Pixels(max_width));
+    tab.min_width = Some(Dimension::Pixels(max_width - card));
+}
+
+/// Where a tab is in the laid out tab bar, see hovered_inactive_tab
+pub struct TabBounds {
+    tab_idx: usize,
+    active: bool,
+    bounds: window::RectF,
+}
+
+pub fn tab_bounds(computed: &ComputedElement) -> Vec<TabBounds> {
+    fn walk(computed: &ComputedElement, found: &mut Vec<TabBounds>) {
+        if let Some(UIItemType::TabBar(TabBarItem::Tab { tab_idx, active })) = computed.item_type {
+            found.push(TabBounds {
+                tab_idx,
+                active,
+                bounds: computed.bounds,
+            });
+        } else if let ComputedElementContent::Children(kids) = &computed.content {
+            kids.iter().for_each(|kid| walk(kid, found));
+        }
+    }
+    let mut found = vec![];
+    walk(computed, &mut found);
+    found
+}
+
+fn is_close_button(computed: &ComputedElement) -> bool {
+    matches!(computed.item_type, Some(UIItemType::CloseTab(_)))
+}
+
+/// Like Chrome, only the active tab and the tab under the mouse show their
+/// close button, which clicks still reach: the mouse is over its tab then.
+/// An inactive tab keeps the room for the button, so that nothing moves
+/// when it shows up, unless the tab was cut down: then its title has that
+/// room. Under the mouse, the tab bar is laid out again for its title to
+/// end with an ellipsis short of the button (see set_tab_width); until
+/// then, for a frame, the title is clipped there, at a glyph.
+fn show_close_buttons(computed: &mut ComputedElement, mouse: Option<(f32, f32)>) {
+    let Some(UIItemType::TabBar(TabBarItem::Tab { active, .. })) = computed.item_type else {
+        if let ComputedElementContent::Children(kids) = &mut computed.content {
+            kids.iter_mut()
+                .for_each(|kid| show_close_buttons(kid, mouse));
+        }
+        return;
+    };
+    let bounds = computed.bounds;
+    let hovered = mouse.map_or(false, |(x, y)| {
+        x >= bounds.min_x() && x <= bounds.max_x() && y >= bounds.min_y() && y <= bounds.max_y()
+    });
+    let ComputedElementContent::Children(kids) = &mut computed.content else {
+        return;
+    };
+    if active || hovered {
+        if let Some(button) = kids.iter().find(|kid| is_close_button(kid)) {
+            let max_x = button.bounds.min_x();
+            kids.iter_mut()
+                .filter(|kid| !is_close_button(kid))
+                .for_each(|kid| clip_text(kid, max_x));
+        }
+    } else {
+        kids.retain(|kid| !is_close_button(kid));
+    }
+}
+
+/// Text is drawn glyph by glyph up to the end of its content rect
+fn clip_text(computed: &mut ComputedElement, max_x: f32) {
+    let rect = &mut computed.content_rect;
+    if rect.max_x() > max_x {
+        rect.size.width = (max_x - rect.min_x()).max(0.);
+    }
+    if let ComputedElementContent::Children(kids) = &mut computed.content {
+        kids.iter_mut().for_each(|kid| clip_text(kid, max_x));
+    }
+}
+
+fn card_new_tab_button(mut elem: Element, metrics: &RenderMetrics) -> Element {
+    let cell_height = metrics.cell_size.height as f32;
+    let glyph = PLUS_GLYPH * cell_height;
+    if let ElementContent::Poly { poly, .. } = &mut elem.content {
+        poly.width = Dimension::Pixels(glyph);
+        poly.height = Dimension::Pixels(glyph);
+    }
+    // A card is a line of text plus its padding; both have 1px borders
+    let padding = ((1. + 2. * CARD_PADDING_Y) * cell_height - glyph) / 2.;
+    elem.margin = BoxDimension {
+        left: Dimension::Points(3.),
+        right: Dimension::Pixels(0.),
+        top: Dimension::Pixels(0.),
+        bottom: Dimension::Pixels(0.),
+    };
+    elem.padding = BoxDimension::new(Dimension::Pixels(padding));
+    round_card(&mut elem);
+    elem
+}
+
+/// The settings button is a rounded square 22.5pt high, as the window
+/// buttons were before they took the height of the bar (window_buttons.rs),
+/// centered in the bar like them. It is a pixel shorter if need be, for the
+/// same parity as the bar, or it would land on half a pixel and blur. The
+/// gear gets the parity that leaves whole pixels of padding around it,
+/// border included.
+fn card_settings_button(
+    mut elem: Element,
+    metrics: &RenderMetrics,
+    dpi: f32,
+    bar_height: f32,
+) -> Element {
+    let cell_height = metrics.cell_size.height as f32;
+    let mut height = (WINDOW_BUTTON_HEIGHT_PT * dpi / 72.).round();
+    if (bar_height - height) % 2. != 0. {
+        height -= 1.;
+    }
+    let inner = height - 2.; // 1px border on either side
+    let mut glyph = (GEAR_GLYPH * cell_height).round();
+    if (inner - glyph) % 2. != 0. {
+        glyph += 1.;
+    }
+    if let ElementContent::Poly { poly, .. } = &mut elem.content {
+        poly.width = Dimension::Pixels(glyph);
+        poly.height = Dimension::Pixels(glyph);
+    }
+    let padding = ((inner - glyph) / 2.).max(0.);
+    elem.margin = BoxDimension {
+        left: Dimension::Points(3.),
+        right: Dimension::Points(6.),
+        top: Dimension::Pixels(0.),
+        bottom: Dimension::Pixels(0.),
+    };
+    elem.padding = BoxDimension::new(Dimension::Pixels(padding));
+    round_card(&mut elem);
+    elem
 }
 
 fn make_x_button(
@@ -544,51 +1071,49 @@ fn make_x_button(
     tab_idx: usize,
     active: bool,
 ) -> Element {
+    let cell_height = metrics.cell_size.height as f32;
+    // Upstream used a darker color on the active tab, which looked like a
+    // hole in it; now it is one step lighter than the card, whichever it is.
+    // Hovering the button of an inactive tab hovers its card as well.
+    let card = if active {
+        colors.active_tab()
+    } else {
+        colors.inactive_tab_hover()
+    };
+    let text = colors.active_tab().fg_color;
+    let bg = button_hover_bg(&card.bg_color, &text);
     Element::new(
         &font,
         ElementContent::Poly {
             line_width: metrics.underline_height.max(2),
             poly: SizedPoly {
                 poly: X_BUTTON,
-                width: Dimension::Pixels(metrics.cell_size.height as f32 / 2.),
-                height: Dimension::Pixels(metrics.cell_size.height as f32 / 2.),
+                width: Dimension::Pixels(X_GLYPH * cell_height),
+                height: Dimension::Pixels(X_GLYPH * cell_height),
             },
         },
     )
     // Ensure that we draw our background over the
     // top of the rest of the tab contents
     .zindex(1)
+    .border_corners(Some(rounded_corners(Dimension::Points(3.))))
     .vertical_align(VerticalAlign::Middle)
     .float(Float::Right)
     .item_type(UIItemType::CloseTab(tab_idx))
-    .hover_colors({
-        let inactive_tab_hover = colors.inactive_tab_hover();
-        let active_tab = colors.active_tab();
-
-        Some(ElementColors {
-            border: BorderColor::default(),
-            bg: (if active {
-                inactive_tab_hover.bg_color
-            } else {
-                active_tab.bg_color
-            })
-            .to_linear()
-            .into(),
-            text: (if active {
-                inactive_tab_hover.fg_color
-            } else {
-                active_tab.fg_color
-            })
-            .to_linear()
-            .into(),
-        })
+    // The card takes its text color from the first cell of the title, so a
+    // colored status icon at the start of it would color the button too
+    .colors(ElementColors {
+        text: card.fg_color.to_linear().into(),
+        ..Default::default()
     })
-    .padding(BoxDimension {
-        left: Dimension::Cells(0.25),
-        right: Dimension::Cells(0.25),
-        top: Dimension::Cells(0.25),
-        bottom: Dimension::Cells(0.25),
-    })
+    .hover_colors(Some(ElementColors {
+        border: BorderColor::new(bg),
+        bg: bg.into(),
+        text: text.to_linear().into(),
+    }))
+    .padding(BoxDimension::new(Dimension::Pixels(
+        X_PADDING * cell_height,
+    )))
     .margin(BoxDimension {
         left: Dimension::Cells(0.5),
         right: Dimension::Cells(0.),

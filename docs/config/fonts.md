@@ -5,6 +5,14 @@ WezTerm bundles [JetBrains Mono](https://www.jetbrains.com/lp/mono/),
 [Noto Color Emoji](https://www.google.com/get/noto/help/emoji/) fonts
 and uses those for the default font configuration.
 
+This build also bundles four faces of
+[Maple Mono NF CN](https://github.com/subframe7536/maple-font)
+(Regular, ExtraBold, Italic and ExtraBoldItalic), so
+`wezterm.font 'Maple Mono NF CN'` works on a machine where it is not
+installed. The built-in configuration of this build (used when there is
+no `~/.wezterm.lua`) puts it first, for the terminal and the tab bar,
+with JetBrains Mono right behind it for the characters it lacks.
+
 If you wish to use a different font face, then you can use
 the [wezterm.font](lua/wezterm/font.md) function to specify it:
 

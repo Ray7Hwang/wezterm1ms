@@ -43,7 +43,8 @@ impl super::TermWindow {
             | UIItemType::AboveScrollThumb
             | UIItemType::BelowScrollThumb
             | UIItemType::ScrollThumb
-            | UIItemType::Split(_) => {}
+            | UIItemType::Split(_)
+            | UIItemType::Sidebar(_) => {}
         }
     }
 
@@ -54,12 +55,17 @@ impl super::TermWindow {
             | UIItemType::AboveScrollThumb
             | UIItemType::BelowScrollThumb
             | UIItemType::ScrollThumb
-            | UIItemType::Split(_) => {}
+            | UIItemType::Split(_)
+            | UIItemType::Sidebar(_) => {}
         }
     }
 
     pub fn mouse_event_impl(&mut self, event: MouseEvent, context: &dyn WindowOps) {
         log::trace!("{:?}", event);
+        // While the menu of a tab is up, it has the mouse
+        if self.tab_menu_mouse_event(&event, context) {
+            return;
+        }
         let pane = match self.get_active_pane_or_overlay() {
             Some(pane) => pane,
             None => return,
@@ -125,13 +131,22 @@ impl super::TermWindow {
             WMEK::Release(ref press) => {
                 self.current_mouse_capture = None;
                 self.current_mouse_buttons.retain(|p| p != press);
+                if press == &MousePress::Left && self.tab_drag.is_some() {
+                    self.tab_drag_finish(&event, context);
+                    return;
+                }
                 if press == &MousePress::Left && self.window_drag_position.take().is_some() {
                     // Completed a window drag
                     return;
                 }
-                if press == &MousePress::Left && self.dragging.take().is_some() {
-                    // Completed a drag
-                    return;
+                if press == &MousePress::Left {
+                    if let Some((item, _)) = self.dragging.take() {
+                        // Completed a drag
+                        if let UIItemType::Sidebar(_) = item.item_type {
+                            self.file_sidebar_released(context);
+                        }
+                        return;
+                    }
                 }
             }
 
@@ -158,6 +173,11 @@ impl super::TermWindow {
             }
 
             WMEK::Move => {
+                if self.tab_drag.is_some() {
+                    self.tab_drag_move(&event, context);
+                    return;
+                }
+
                 if let Some(start) = self.window_drag_position.as_ref() {
                     // Dragging the window
                     // Compute the distance since the initial event
@@ -216,7 +236,29 @@ impl super::TermWindow {
             None
         };
 
-        if let Some(item) = ui_item.clone() {
+        let over_sidebar = matches!(
+            ui_item.as_ref().map(|item| &item.item_type),
+            Some(UIItemType::Sidebar(_))
+        );
+        self.file_sidebar_mouse_over(over_sidebar, context);
+        // A click anywhere else gives the keyboard back to the terminal
+        if !over_sidebar && matches!(event.kind, WMEK::Press(_)) {
+            self.file_sidebar_blur();
+        }
+
+        // Unless the wheel is set to switch tabs, wheeling over the tab bar
+        // scrolls the pane right below it, as if the bar were not there
+        let wheel_to_pane = !self.config.mouse_wheel_scrolls_tabs
+            && matches!(event.kind, WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_))
+            && matches!(
+                ui_item.as_ref().map(|item| &item.item_type),
+                Some(UIItemType::TabBar(_) | UIItemType::CloseTab(_))
+            );
+        if wheel_to_pane {
+            y_pixel_offset = y_pixel_offset.max(0);
+        }
+
+        if let Some(item) = ui_item.clone().filter(|_| !wheel_to_pane) {
             if capture_mouse {
                 self.current_mouse_capture = Some(MouseCapture::UI);
             }
@@ -245,6 +287,7 @@ impl super::TermWindow {
     }
 
     pub fn mouse_leave_impl(&mut self, context: &dyn WindowOps) {
+        self.file_sidebar_mouse_over(false, context);
         self.current_mouse_event = None;
         self.update_title();
         context.set_cursor(Some(CursorIcon::Default));
@@ -348,6 +391,9 @@ impl super::TermWindow {
             UIItemType::ScrollThumb => {
                 self.drag_scroll_thumb(item, start_event, event, context);
             }
+            UIItemType::Sidebar(_) => {
+                self.drag_file_sidebar(item, start_event, event, context);
+            }
             _ => {
                 log::error!("drag not implemented for {:?}", item);
             }
@@ -382,6 +428,9 @@ impl super::TermWindow {
             UIItemType::CloseTab(idx) => {
                 self.mouse_event_close_tab(idx, event, context);
             }
+            UIItemType::Sidebar(sidebar_item) => {
+                self.mouse_event_file_sidebar(item, sidebar_item, event, context);
+            }
         }
     }
 
@@ -394,7 +443,7 @@ impl super::TermWindow {
         match event.kind {
             WMEK::Press(MousePress::Left) => {
                 log::debug!("Should close tab {}", idx);
-                self.close_specific_tab(idx, true);
+                self.close_tab_from_close_button(idx);
             }
             _ => {}
         }
@@ -453,6 +502,73 @@ impl super::TermWindow {
         .detach();
     }
 
+    /// Emits settings-button-click like new-tab-button-click. Unless a
+    /// handler returns false, a left click shows the settings in the
+    /// sidebar, or without the sidebar opens the command palette, so that
+    /// the button does something without any Lua.
+    pub(crate) fn do_settings_button_click(&mut self, button: MousePress) {
+        let pane = match self.get_active_pane_or_overlay() {
+            Some(pane) => pane,
+            None => return,
+        };
+        let sidebar = self.config.file_sidebar;
+        let action = match button {
+            MousePress::Left if !sidebar => Some(KeyAssignment::ActivateCommandPalette),
+            MousePress::Left | MousePress::Right | MousePress::Middle => None,
+        };
+        let show_settings = sidebar && button == MousePress::Left;
+
+        async fn dispatch_settings_button(
+            lua: Option<Rc<mlua::Lua>>,
+            window: GuiWin,
+            pane: MuxPane,
+            button: MousePress,
+            action: Option<KeyAssignment>,
+            show_settings: bool,
+        ) -> anyhow::Result<()> {
+            let default_action = match lua {
+                Some(lua) => {
+                    let args = lua.pack_multi((
+                        window.clone(),
+                        pane,
+                        format!("{button:?}"),
+                        action.clone(),
+                    ))?;
+                    config::lua::emit_event(&lua, ("settings-button-click".to_string(), args))
+                        .await
+                        .map_err(|e| {
+                            log::error!("while processing settings-button-click event: {:#}", e);
+                            e
+                        })?
+                }
+                None => true,
+            };
+            if let (true, Some(assignment)) = (default_action, action) {
+                window.window.notify(TermWindowNotif::PerformAssignment {
+                    pane_id: pane.0,
+                    assignment,
+                    tx: None,
+                });
+            } else if default_action && show_settings {
+                window
+                    .window
+                    .notify(TermWindowNotif::Apply(Box::new(|term_window| {
+                        term_window.show_file_sidebar_view(
+                            crate::termwindow::sidebar::SidebarView::Settings,
+                            true,
+                        );
+                    })));
+            }
+            Ok(())
+        }
+        let window = GuiWin::new(self);
+        let pane = MuxPane(pane.pane_id());
+        promise::spawn::spawn(config::with_lua_config_on_main_thread(move |lua| {
+            dispatch_settings_button(lua, window, pane, button, action, show_settings)
+        }))
+        .detach();
+    }
+
     pub fn mouse_event_tab_bar(
         &mut self,
         item: TabBarItem,
@@ -463,9 +579,16 @@ impl super::TermWindow {
             WMEK::Press(MousePress::Left) => match item {
                 TabBarItem::Tab { tab_idx, .. } => {
                     self.activate_tab(tab_idx as isize).ok();
+                    self.tab_drag_begin(tab_idx, &event);
                 }
                 TabBarItem::NewTabButton { .. } => {
                     self.do_new_tab_button_click(MousePress::Left);
+                }
+                TabBarItem::SettingsButton => {
+                    self.do_settings_button_click(MousePress::Left);
+                }
+                TabBarItem::SidebarButton => {
+                    self.toggle_file_sidebar_visible();
                 }
                 TabBarItem::None | TabBarItem::LeftStatus | TabBarItem::RightStatus => {
                     let maximized = self
@@ -484,8 +607,9 @@ impl super::TermWindow {
                             }
                         }
                     }
-                    // Potentially starting a drag by the tab bar
-                    if !maximized {
+                    // Potentially starting a drag by the tab bar. On macOS,
+                    // request_drag_move hands the whole drag to AppKit.
+                    if !maximized && !cfg!(target_os = "macos") {
                         self.window_drag_position.replace(event.clone());
                     }
                     context.request_drag_move();
@@ -517,18 +641,26 @@ impl super::TermWindow {
                 TabBarItem::NewTabButton { .. } => {
                     self.do_new_tab_button_click(MousePress::Middle);
                 }
+                TabBarItem::SettingsButton => {
+                    self.do_settings_button_click(MousePress::Middle);
+                }
+                TabBarItem::SidebarButton => {}
                 TabBarItem::None
                 | TabBarItem::LeftStatus
                 | TabBarItem::RightStatus
                 | TabBarItem::WindowButton(_) => {}
             },
             WMEK::Press(MousePress::Right) => match item {
-                TabBarItem::Tab { .. } => {
-                    self.show_tab_navigator();
+                TabBarItem::Tab { tab_idx, .. } => {
+                    self.open_tab_menu(tab_idx, &event);
                 }
                 TabBarItem::NewTabButton { .. } => {
                     self.do_new_tab_button_click(MousePress::Right);
                 }
+                TabBarItem::SettingsButton => {
+                    self.do_settings_button_click(MousePress::Right);
+                }
+                TabBarItem::SidebarButton => {}
                 TabBarItem::None
                 | TabBarItem::LeftStatus
                 | TabBarItem::RightStatus
@@ -550,7 +682,9 @@ impl super::TermWindow {
                 }
                 TabBarItem::WindowButton(_)
                 | TabBarItem::Tab { .. }
-                | TabBarItem::NewTabButton { .. } => {}
+                | TabBarItem::NewTabButton { .. }
+                | TabBarItem::SettingsButton
+                | TabBarItem::SidebarButton => {}
             },
             WMEK::VertScrollLines(n) => {
                 if self.config.mouse_wheel_scrolls_tabs {

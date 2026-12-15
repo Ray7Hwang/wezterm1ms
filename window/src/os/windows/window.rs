@@ -110,6 +110,9 @@ pub(crate) struct WindowInner {
     hwnd: HWindow,
     events: WindowEventSender,
     gl_state: Option<Rc<glium::backend::Context>>,
+    /// The backend of gl_state, when that is EGL (ANGLE), whose buffers
+    /// need help following the size of the window
+    egl: Option<Rc<crate::egl::GlState>>,
     /// Scroll accumulated between wheel events, in lines.
     scroll: ScrollAccumulator,
 
@@ -127,10 +130,114 @@ pub(crate) struct WindowInner {
     config: ConfigHandle,
     paint_throttled: bool,
     invalidated: bool,
+
+    /// Where the text cursor was last reported, in client coordinates.
+    /// Kept so that it can be handed to the IME when focus arrives.
+    text_cursor: Option<Rect>,
+
+    /// Where a new window goes. It grows once it learns the dpi of the
+    /// monitor, and the config may resize it too, so until the user first
+    /// touches the window, it is placed again whenever we resize it.
+    placement: Option<Placement>,
+}
+
+#[derive(Clone, Copy)]
+enum Placement {
+    /// For new_window_at_mouse_cursor: the mouse cursor, and the work area
+    /// of its monitor, when the window was created. See centered_on.
+    CenterOn(POINT, RECT),
+    /// For keep_on_its_monitor: where the window was put, and the work
+    /// area of that monitor. See kept_inside.
+    KeepAt(POINT, RECT),
+}
+
+impl Placement {
+    /// The position of a window of this outer size; see centered_on for
+    /// `invisible`
+    fn position(self, width: i32, height: i32, invisible: RECT) -> (i32, i32) {
+        match self {
+            Self::CenterOn(point, work) => centered_on((point, work), width, height, invisible),
+            Self::KeepAt(at, work) => kept_inside(at, work, width, height, invisible),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub struct Window(HWindow);
+
+impl Window {
+    /// Finds the topmost visible top level window covering `point`, and
+    /// translates `point` into that window's client coordinates.
+    /// `skip` is looked through; so are click-through overlays and windows
+    /// cloaked by DWM, such as those on another virtual desktop.
+    /// The result may belong to another application: compare it against
+    /// known windows before using it as a wezterm window.
+    pub fn topmost_at_screen_point(
+        point: ScreenPoint,
+        skip: Option<&Window>,
+    ) -> Option<(Window, Point)> {
+        struct Search {
+            point: POINT,
+            skip: HWND,
+            found: HWND,
+        }
+
+        // EnumWindows visits top level windows in z-order, topmost first
+        unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            use winapi::shared::minwindef::{FALSE, TRUE};
+
+            let search = &mut *(lparam as *mut Search);
+            if hwnd == search.skip || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+                return TRUE;
+            }
+            if (GetWindowLongW(hwnd, GWL_EXSTYLE) as DWORD) & WS_EX_TRANSPARENT != 0 {
+                return TRUE;
+            }
+            let mut cloaked: DWORD = 0;
+            let res = winapi::um::dwmapi::DwmGetWindowAttribute(
+                hwnd,
+                winapi::um::dwmapi::DWMWA_CLOAKED,
+                &mut cloaked as *mut DWORD as *mut _,
+                std::mem::size_of::<DWORD>() as DWORD,
+            );
+            if res == S_OK && cloaked != 0 {
+                return TRUE;
+            }
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+            };
+            if GetWindowRect(hwnd, &mut rect) != 0 && PtInRect(&rect, search.point) != 0 {
+                search.found = hwnd;
+                return FALSE;
+            }
+            TRUE
+        }
+
+        let mut search = Search {
+            point: POINT {
+                x: point.x as i32,
+                y: point.y as i32,
+            },
+            skip: skip.map_or(null_mut(), |window| (window.0).0),
+            found: null_mut(),
+        };
+        unsafe {
+            EnumWindows(Some(visit), &mut search as *mut Search as LPARAM);
+            if search.found.is_null() {
+                return None;
+            }
+            let mut client = search.point;
+            ScreenToClient(search.found, &mut client);
+            Some((
+                Window(HWindow(search.found)),
+                Point::new(client.x as isize, client.y as isize),
+            ))
+        }
+    }
+}
 
 fn wuicolor_to_linearrgba(color: WUIColor) -> LinearRgba {
     LinearRgba::with_srgba(color.R, color.G, color.B, 255)
@@ -159,6 +266,31 @@ fn adjust_client_to_window_dimensions(
     unsafe { AdjustWindowRectExForDpi(&mut rect, style, 0, 0, dpi) };
 
     (rect_width(&rect), rect_height(&rect))
+}
+
+/// How much wider and taller the window is than its client area, now.
+/// Without a native title bar, wm_nccalcsize gives the client area the space
+/// of the title bar, but the style still has one, so the frame that
+/// adjust_client_to_window_dimensions computes for it is a title bar too
+/// tall, and set_inner_size made the window that much taller than asked.
+fn current_frame_size(hwnd: HWND) -> Option<(i32, i32)> {
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            return None;
+        }
+        let mut window: RECT = std::mem::zeroed();
+        let mut client: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut window) == 0 || GetClientRect(hwnd, &mut client) == 0 {
+            return None;
+        }
+        if rect_width(&client) <= 0 || rect_height(&client) <= 0 {
+            return None;
+        }
+        Some((
+            rect_width(&window) - rect_width(&client),
+            rect_height(&window) - rect_height(&client),
+        ))
+    }
 }
 
 fn rc_to_pointer(arc: &Rc<RefCell<WindowInner>>) -> *const RefCell<WindowInner> {
@@ -223,6 +355,7 @@ impl HasWindowHandle for WindowInner {
 impl WindowInner {
     fn enable_opengl(&mut self) -> anyhow::Result<Rc<glium::backend::Context>> {
         let conn = Connection::get().unwrap();
+        let mut egl_state = None;
 
         let gl_state = if self.config.prefer_egl {
             match conn.gl_connection.borrow().as_ref() {
@@ -240,6 +373,7 @@ impl WindowInner {
                 .borrow_mut()
                 .replace(Rc::clone(egl.get_connection()));
             let backend = Rc::new(egl);
+            egl_state = Some(Rc::clone(&backend));
             Ok(glium::backend::Context::new(
                 backend,
                 true,
@@ -258,6 +392,7 @@ impl WindowInner {
         })?;
 
         self.gl_state.replace(gl_state.clone());
+        self.egl = egl_state;
 
         Ok(gl_state)
     }
@@ -329,6 +464,9 @@ impl WindowInner {
 
         if !same {
             self.set_ime_window_position(Rect::default());
+            if let Some(egl) = &self.egl {
+                egl.sync_surface_size();
+            }
 
             self.events.dispatch(WindowEvent::Resized {
                 dimensions: current_dims,
@@ -401,6 +539,120 @@ fn decorations_to_style(decorations: WindowDecorations) -> u32 {
     }
 }
 
+/// For new_window_at_mouse_cursor: the mouse cursor, and the work area (the
+/// screen without the taskbar) of the monitor that it is on.
+fn mouse_cursor_and_work_area() -> Option<(POINT, RECT)> {
+    unsafe {
+        let mut cursor = POINT { x: 0, y: 0 };
+        if GetCursorPos(&mut cursor) == 0 {
+            return None;
+        }
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+            return None;
+        }
+        Some((cursor, mi.rcWork))
+    }
+}
+
+/// The position of a window of this outer size whose visible part is
+/// centered on `point`, but kept inside `work`. `invisible` is how much of
+/// the window on each side is the frame that Windows doesn't draw: the
+/// resize borders.
+fn centered_on(
+    (point, work): (POINT, RECT),
+    width: i32,
+    height: i32,
+    invisible: RECT,
+) -> (i32, i32) {
+    /// The start of a span of `size` centered on `center`, moved to fit
+    /// between `lo` and `hi`; one too big to fit starts at `lo`.
+    fn center_within(center: i32, size: i32, lo: i32, hi: i32) -> i32 {
+        (center - size / 2).min(hi - size).max(lo)
+    }
+    let visible_width = width - invisible.left - invisible.right;
+    let visible_height = height - invisible.top - invisible.bottom;
+    (
+        center_within(point.x, visible_width, work.left, work.right) - invisible.left,
+        center_within(point.y, visible_height, work.top, work.bottom) - invisible.top,
+    )
+}
+
+/// The position of a window of this outer size that was put at `at`, moved
+/// as far as needed to have its visible part inside `work`; one too big to
+/// fit starts at the top left of `work`. See centered_on for `invisible`.
+fn kept_inside(at: POINT, work: RECT, width: i32, height: i32, invisible: RECT) -> (i32, i32) {
+    fn within(start: i32, size: i32, lo: i32, hi: i32) -> i32 {
+        start.min(hi - size).max(lo)
+    }
+    let visible_width = width - invisible.left - invisible.right;
+    let visible_height = height - invisible.top - invisible.bottom;
+    (
+        within(at.x + invisible.left, visible_width, work.left, work.right) - invisible.left,
+        within(at.y + invisible.top, visible_height, work.top, work.bottom) - invisible.top,
+    )
+}
+
+/// See centered_on. Only known once the window exists; this is all zeroes
+/// when it can't be found out.
+fn invisible_frame(hwnd: HWND) -> RECT {
+    use winapi::um::dwmapi::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
+    unsafe {
+        let mut window: RECT = std::mem::zeroed();
+        let mut visible: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut window) == 0
+            || DwmGetWindowAttribute(
+                hwnd,
+                DWMWA_EXTENDED_FRAME_BOUNDS,
+                &mut visible as *mut RECT as *mut _,
+                std::mem::size_of::<RECT>() as u32,
+            ) != S_OK
+        {
+            return std::mem::zeroed();
+        }
+        RECT {
+            left: visible.left - window.left,
+            top: visible.top - window.top,
+            right: window.right - visible.right,
+            bottom: window.bottom - visible.bottom,
+        }
+    }
+}
+
+/// Places a new window again, keeping its size, now that its invisible
+/// frame can be found out. See Placement.
+unsafe fn place_again(hwnd: HWND) {
+    let placement = match rc_from_hwnd(hwnd).and_then(|inner| inner.borrow().placement) {
+        Some(placement) => placement,
+        None => return,
+    };
+    let mut rect: RECT = std::mem::zeroed();
+    GetWindowRect(hwnd, &mut rect);
+    let (x, y) = placement.position(rect_width(&rect), rect_height(&rect), invisible_frame(hwnd));
+    if (x, y) != (rect.left, rect.top) {
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// The user has touched the window, or it was moved on purpose: it now
+/// stays where it is
+unsafe fn forget_placement(hwnd: HWND) {
+    if let Some(inner) = rc_from_hwnd(hwnd) {
+        if let Ok(mut inner) = inner.try_borrow_mut() {
+            inner.placement = None;
+        }
+    }
+}
+
 fn get_primary_monitor_dpi() -> u32 {
     let primary = unsafe { MonitorFromWindow(null_mut(), MONITOR_DEFAULTTOPRIMARY) };
     assert!(!primary.is_null(), "MonitorFromWindow() returned NULL");
@@ -416,6 +668,7 @@ impl Window {
         class_name: &str,
         name: &str,
         geometry: ResolvedGeometry,
+        center_on: Option<(POINT, RECT)>,
         lparam: *const RefCell<WindowInner>,
     ) -> anyhow::Result<HWND> {
         let class_name = wide_string(class_name);
@@ -451,8 +704,19 @@ impl Window {
         let (width, height) =
             adjust_client_to_window_dimensions(style, geometry.width, geometry.height, frame_dpi);
 
-        let (x, y) = match (geometry.x, geometry.y) {
-            (Some(x), Some(y)) => (x, y),
+        let (x, y) = match (geometry.x, geometry.y, center_on) {
+            (Some(x), Some(y), _) => (x, y),
+            // The invisible frame is only known once the window exists, so
+            // it is centered again when shown, see place_again
+            (_, _, Some(center_on)) => {
+                let unknown = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                centered_on(center_on, width, height, unknown)
+            }
             _ => {
                 if (style & WS_POPUP) == 0 {
                     (CW_USEDEFAULT, CW_USEDEFAULT)
@@ -529,11 +793,22 @@ impl Window {
         };
         let appearance = get_appearance();
 
+        let conn = Connection::get().expect("Connection::init was not called");
+
+        let geometry = conn.resolve_geometry(geometry);
+
+        let center_on = match (geometry.x, geometry.y) {
+            (Some(_), Some(_)) => None,
+            _ if config.new_window_at_mouse_cursor => mouse_cursor_and_work_area(),
+            _ => None,
+        };
+
         let inner = Rc::new(RefCell::new(WindowInner {
             hwnd: HWindow(null_mut()),
             appearance,
             events,
             gl_state: None,
+            egl: None,
             scroll: ScrollAccumulator::default(),
             keyboard_info: KeyboardLayoutInfo::new(),
             last_size: None,
@@ -546,16 +821,14 @@ impl Window {
             config: config.clone(),
             paint_throttled: false,
             invalidated: true,
+            text_cursor: None,
+            placement: center_on.map(|(point, work)| Placement::CenterOn(point, work)),
         }));
 
         // Careful: `raw` owns a ref to inner, but there is no Drop impl
         let raw = rc_to_pointer(&inner);
 
-        let conn = Connection::get().expect("Connection::init was not called");
-
-        let geometry = conn.resolve_geometry(geometry);
-
-        let hwnd = match Self::create_window(config, class_name, name, geometry, raw) {
+        let hwnd = match Self::create_window(config, class_name, name, geometry, center_on, raw) {
             Ok(hwnd) => HWindow(hwnd),
             Err(err) => {
                 // Ensure that we drop the extra ref to raw before we return
@@ -599,6 +872,11 @@ fn schedule_show_window(hwnd: HWindow, show: ShowWindowCommand) {
     promise::spawn::spawn(async move {
         unsafe {
             log::trace!("applying ShowWindowCommand {show:?}");
+            // Our windows are created hidden, so this is a new one
+            let is_new = show != ShowWindowCommand::Minimize && IsWindowVisible(hwnd.0) == 0;
+            if is_new {
+                place_again(hwnd.0);
+            }
             ShowWindow(
                 hwnd.0,
                 match show {
@@ -607,9 +885,36 @@ fn schedule_show_window(hwnd: HWindow, show: ShowWindowCommand) {
                     ShowWindowCommand::Maximize => SW_MAXIMIZE,
                 },
             );
+            if is_new {
+                bring_new_window_to_front(hwnd.0);
+            }
         }
     })
     .detach();
+}
+
+/// A new window opens in front of the others, with the keyboard focus.
+unsafe fn bring_new_window_to_front(hwnd: HWND) {
+    // The first ShowWindow of a process takes the show command from the
+    // STARTUPINFO of its launcher instead of ours, which may be minimized.
+    if IsIconic(hwnd) != 0 {
+        ShowWindow(hwnd, SW_RESTORE);
+    }
+
+    // All windows live in one process. A window that a second `wezterm
+    // start` (the start menu, the context menu of a folder) asks the
+    // running GUI for is created by a background process, and Windows
+    // keeps those behind the foreground window, flashing their taskbar
+    // button. The launcher passes its permission to take the foreground on
+    // to us before it asks (AllowSetForegroundWindow), so that this works.
+    SetForegroundWindow(hwnd);
+    if GetForegroundWindow() != hwnd {
+        log::debug!("new window {hwnd:?} could not take the foreground");
+        // Then at least put it above the other windows, without the focus
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+    }
 }
 
 impl WindowInner {
@@ -639,6 +944,8 @@ impl WindowInner {
                 top: 0,
             };
             unsafe {
+                // Moved on purpose: no longer placed as a new window
+                forget_placement(hwnd);
                 GetWindowRect(hwnd, &mut rect);
 
                 let origin = client_to_screen(hwnd, Point::new(0, 0));
@@ -666,7 +973,16 @@ impl WindowInner {
     }
 
     fn set_text_cursor_position(&mut self, cursor: Rect) {
-        self.set_ime_window_position(cursor);
+        self.text_cursor = Some(cursor);
+        // Windows created on the same thread share the thread's default
+        // input context, and all of our windows live on the GUI thread.
+        // If every window pushed its cursor position whenever it repaints,
+        // a busy window in the background would yank the IME composition
+        // and candidate windows away from the window being typed into.
+        // So only the focused window may move them; wm_set_focus catches up.
+        if unsafe { GetFocus() } == self.hwnd.0 {
+            self.set_ime_window_position(cursor);
+        }
     }
 
     fn set_ime_window_position(&mut self, cursor: Rect) {
@@ -680,6 +996,35 @@ impl WindowInner {
     fn config_did_change(&mut self, config: &ConfigHandle) {
         self.config = config.clone();
         self.apply_decoration();
+
+        // A larger minimum size applies at once: resizing the window to its
+        // own size runs it through wm_getminmaxinfo again. Deferred, as
+        // SetWindowPos calls back into the window procedure while we're
+        // still borrowed.
+        let hwnd = self.hwnd.0;
+        promise::spawn::spawn(async move {
+            unsafe {
+                if IsIconic(hwnd) != 0 || IsZoomed(hwnd) != 0 {
+                    return;
+                }
+                let mut rect: RECT = std::mem::zeroed();
+                GetWindowRect(hwnd, &mut rect);
+                let (width, height) = (rect.right - rect.left, rect.bottom - rect.top);
+                let (min_width, min_height) = min_window_size(hwnd);
+                if width < min_width || height < min_height {
+                    SetWindowPos(
+                        hwnd,
+                        null_mut(),
+                        0,
+                        0,
+                        width.max(min_width),
+                        height.max(min_height),
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE,
+                    );
+                }
+            }
+        })
+        .detach();
     }
 
     fn toggle_fullscreen(&mut self) {
@@ -905,24 +1250,37 @@ impl WindowOps for Window {
             promise::spawn::spawn(async move {
                 log::trace!("set_inner_size called with {width}x{height}");
                 let frame_dpi = unsafe { GetDpiForWindow(hwnd.0) };
-                let (width, height) = adjust_client_to_window_dimensions(
-                    decorations_to_style(decorations),
-                    width,
-                    height,
-                    frame_dpi,
-                );
+                let (width, height) = match current_frame_size(hwnd.0) {
+                    Some((frame_width, frame_height)) if no_native_title_bar(decorations) => {
+                        (width as i32 + frame_width, height as i32 + frame_height)
+                    }
+                    _ => adjust_client_to_window_dimensions(
+                        decorations_to_style(decorations),
+                        width,
+                        height,
+                        frame_dpi,
+                    ),
+                };
                 let window_state = get_window_state(hwnd.0);
                 if window_state.can_resize() {
                     log::trace!("set_inner_size now calling SetWindowPos with {width}x{height}");
+                    let placement = rc_from_hwnd(hwnd.0).and_then(|inner| inner.borrow().placement);
+                    let ((x, y), no_move) = match placement {
+                        Some(placement) => (
+                            placement.position(width, height, invisible_frame(hwnd.0)),
+                            0,
+                        ),
+                        None => ((0, 0), SWP_NOMOVE),
+                    };
                     unsafe {
                         SetWindowPos(
                             hwnd.0,
                             hwnd.0,
-                            0,
-                            0,
+                            x,
+                            y,
                             width,
                             height,
-                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOZORDER,
+                            SWP_NOACTIVATE | no_move | SWP_NOZORDER,
                         );
                         wm_paint(hwnd.0, 0, 0, 0);
                         if let Some(inner) = rc_from_hwnd(hwnd.0) {
@@ -954,6 +1312,70 @@ impl WindowOps for Window {
             inner.set_window_position(coords);
             Ok(())
         });
+    }
+
+    fn start_file_drag(&self, paths: Vec<std::path::PathBuf>) {
+        // Not from inside the event handler that asked for it: the drag
+        // loop dispatches this window's messages, and the handler still
+        // has the window borrowed
+        let hwnd = self.0 .0 as usize;
+        promise::spawn::spawn(async move {
+            if let Err(err) = super::shell::drag_files(hwnd as HWND, &paths) {
+                log::error!("dragging {paths:?}: {err:#}");
+            }
+        })
+        .detach();
+    }
+
+    fn keep_on_its_monitor(&self) {
+        Connection::with_window_inner(self.0, move |inner| {
+            let hwnd = inner.hwnd.0;
+            unsafe {
+                let mut rect: RECT = std::mem::zeroed();
+                if GetWindowRect(hwnd, &mut rect) == 0 {
+                    return Ok(());
+                }
+                let invisible = invisible_frame(hwnd);
+                let corner = POINT {
+                    x: rect.left + invisible.left,
+                    y: rect.top + invisible.top,
+                };
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(MonitorFromPoint(corner, MONITOR_DEFAULTTONEAREST), &mut mi) == 0
+                {
+                    return Ok(());
+                }
+                let at = POINT {
+                    x: rect.left,
+                    y: rect.top,
+                };
+                inner.placement = Some(Placement::KeepAt(at, mi.rcWork));
+            }
+            Ok(())
+        });
+    }
+
+    fn get_window_position(&self) -> Future<Option<ScreenPoint>> {
+        Connection::with_window_inner(self.0, move |inner| {
+            let hwnd = inner.hwnd.0;
+            let mut rect: RECT = unsafe { std::mem::zeroed() };
+            // A minimized window is parked far off screen
+            if unsafe { IsIconic(hwnd) } != 0 || unsafe { GetWindowRect(hwnd, &mut rect) } == 0 {
+                return Ok(None);
+            }
+            // Relative to the top left of the virtual screen, as a position
+            // with origin ScreenCoordinateSystem is, so that the window can
+            // be opened there again. That is not 0,0 if there is a monitor to
+            // the left of, or above, the primary one.
+            let origin = Connection::get()
+                .and_then(|conn| conn.screens().ok())
+                .map_or_else(ScreenPoint::zero, |screens| screens.virtual_rect.origin);
+            Ok(Some(ScreenPoint::new(
+                rect.left as isize - origin.x,
+                rect.top as isize - origin.y,
+            )))
+        })
     }
 
     fn get_clipboard(&self, _clipboard: Clipboard) -> Future<String> {
@@ -1112,10 +1534,28 @@ unsafe fn wm_ncdestroy(
     let raw = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as LPVOID;
     if !raw.is_null() {
         let inner = take_rc_from_pointer(raw);
-        let mut inner = inner.borrow_mut();
-        inner.events.dispatch(WindowEvent::Destroyed);
-        inner.hwnd = HWindow(null_mut());
+        {
+            let mut inner = inner.borrow_mut();
+            inner.events.dispatch(WindowEvent::Destroyed);
+            inner.hwnd = HWindow(null_mut());
+        }
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+
+        // The connection holds the other reference. Unless it lets go,
+        // the window lives as long as the process, and so does everything
+        // its event handler owns: the TermWindow with its glyph atlas, and
+        // the GL context. The other platforms forget the window here too.
+        let held = Connection::get().and_then(|conn| {
+            conn.windows
+                .try_borrow_mut()
+                .ok()
+                .and_then(|mut windows| windows.remove(&HWindow(hwnd)))
+        });
+        // Drop it now, while the window and its device context still exist,
+        // so that the textures and then the context are released against
+        // the window they belong to.
+        drop(held);
+        drop(inner);
     }
 
     None
@@ -1124,6 +1564,59 @@ unsafe fn wm_ncdestroy(
 fn no_native_title_bar(decorations: WindowDecorations) -> bool {
     decorations == WindowDecorations::RESIZE
         || decorations.contains(WindowDecorations::INTEGRATED_BUTTONS)
+}
+
+/// min_window_width and min_window_height for `hwnd`, in physical pixels
+/// at the dpi of its monitor.
+fn min_window_size(hwnd: HWND) -> (i32, i32) {
+    // WM_GETMINMAXINFO arrives before WM_NCCREATE, and may arrive while the
+    // window is borrowed (SetWindowPos from set_inner_size); then the global
+    // config stands in for the window's own.
+    let (width, height) = match rc_from_hwnd(hwnd) {
+        Some(inner) => match inner.try_borrow() {
+            Ok(inner) => (
+                inner.config.min_window_width,
+                inner.config.min_window_height,
+            ),
+            Err(_) => {
+                let config = config::configuration();
+                (config.min_window_width, config.min_window_height)
+            }
+        },
+        None => {
+            let config = config::configuration();
+            (config.min_window_width, config.min_window_height)
+        }
+    };
+    let dpi = match unsafe { GetDpiForWindow(hwnd) } {
+        0 => 96,
+        dpi => dpi,
+    };
+    scale_min_window_size(width, height, dpi)
+}
+
+fn scale_min_window_size(width: u32, height: u32, dpi: u32) -> (i32, i32) {
+    let scale = |v: u32| (v as u64 * dpi as u64 / 96).min(i32::MAX as u64) as i32;
+    (scale(width), scale(height))
+}
+
+/// Keeps the window from being resized smaller than min_window_width by
+/// min_window_height, whether by dragging its edges or by SetWindowPos
+/// (DefWindowProc asks for this while handling WM_WINDOWPOSCHANGING).
+unsafe fn wm_getminmaxinfo(
+    hwnd: HWND,
+    _msg: UINT,
+    _wparam: WPARAM,
+    lparam: LPARAM,
+) -> Option<LRESULT> {
+    let (width, height) = min_window_size(hwnd);
+    if width == 0 && height == 0 {
+        return None;
+    }
+    let info = &mut *(lparam as *mut MINMAXINFO);
+    info.ptMinTrackSize.x = info.ptMinTrackSize.x.max(width);
+    info.ptMinTrackSize.y = info.ptMinTrackSize.y.max(height);
+    Some(0)
 }
 
 unsafe fn wm_nccalcsize(hwnd: HWND, _msg: UINT, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -1587,10 +2080,14 @@ unsafe fn wm_set_focus(
     _wparam: WPARAM,
     _lparam: LPARAM,
 ) -> Option<LRESULT> {
-    rc_from_hwnd(hwnd)?
-        .borrow_mut()
-        .events
-        .dispatch(WindowEvent::FocusChanged(true));
+    let inner = rc_from_hwnd(hwnd)?;
+    let mut inner = inner.borrow_mut();
+    // The input context is shared with our other windows, which may have
+    // moved the IME windows while this one was in the background
+    if let Some(cursor) = inner.text_cursor {
+        inner.set_ime_window_position(cursor);
+    }
+    inner.events.dispatch(WindowEvent::FocusChanged(true));
     None
 }
 
@@ -2944,10 +3441,23 @@ unsafe fn drop_files(hwnd: HWND, _msg: UINT, wparam: WPARAM, _lparam: LPARAM) ->
 }
 
 unsafe fn do_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    if matches!(
+        msg,
+        WM_ENTERSIZEMOVE
+            | WM_KEYDOWN
+            | WM_SYSKEYDOWN
+            | WM_LBUTTONDOWN
+            | WM_RBUTTONDOWN
+            | WM_MBUTTONDOWN
+            | WM_NCLBUTTONDOWN
+    ) {
+        forget_placement(hwnd);
+    }
     match msg {
         WM_NCCREATE => wm_nccreate(hwnd, msg, wparam, lparam),
         WM_NCDESTROY => wm_ncdestroy(hwnd, msg, wparam, lparam),
         WM_NCCALCSIZE => wm_nccalcsize(hwnd, msg, wparam, lparam),
+        WM_GETMINMAXINFO => wm_getminmaxinfo(hwnd, msg, wparam, lparam),
         WM_NCHITTEST => wm_nchittest(hwnd, msg, wparam, lparam),
         WM_PAINT => wm_paint(hwnd, msg, wparam, lparam),
         WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => wm_enter_exit_size_move(hwnd, msg, wparam, lparam),
@@ -3021,5 +3531,96 @@ unsafe extern "system" fn wnd_proc(
             log::error!("caught {:?}", e);
             std::process::exit(1)
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn min_window_size_follows_the_dpi() {
+        assert_eq!(scale_min_window_size(640, 400, 96), (640, 400));
+        assert_eq!(scale_min_window_size(640, 400, 120), (800, 500));
+        assert_eq!(scale_min_window_size(640, 400, 144), (960, 600));
+        assert_eq!(scale_min_window_size(0, 0, 144), (0, 0));
+    }
+
+    #[test]
+    fn centered_on_the_cursor() {
+        // A 3840x2400 monitor with the taskbar at the bottom, and a window
+        // whose visible part is 2394x1247, with 9 pixels of invisible
+        // frame on the left, right and bottom
+        let work = rect(0, 0, 3840, 2340);
+        let frame = rect(9, 0, 9, 9);
+        let at = |x, y| (POINT { x, y }, work);
+
+        // Centered on the cursor
+        assert_eq!(
+            centered_on(at(1920, 1170), 2412, 1256, frame),
+            (1920 - 1197 - 9, 1170 - 623)
+        );
+        // Near a corner it is pushed inside: the visible part touches the
+        // right edge and the taskbar, and doesn't cover them
+        assert_eq!(
+            centered_on(at(3800, 2300), 2412, 1256, frame),
+            (3840 - 2394 - 9, 2340 - 1247)
+        );
+        assert_eq!(centered_on(at(10, 10), 2412, 1256, frame), (-9, 0));
+
+        // The monitor on the left of it is a portrait one, barely wider
+        // than the window: nothing of the window shows on the main monitor
+        let portrait = rect(-2400, -2427, 0, 1353);
+        let (x, _) = centered_on((POINT { x: -100, y: 0 }, portrait), 2412, 1256, frame);
+        assert_eq!(x + 9 + 2394, 0);
+
+        // Too big for the work area: it starts at its top left
+        let small = rect(100, 50, 1100, 850);
+        assert_eq!(
+            centered_on((POINT { x: 600, y: 450 }, small), 2412, 1256, rect(0, 0, 0, 0)),
+            (100, 50)
+        );
+    }
+
+    #[test]
+    fn kept_inside_the_work_area() {
+        // The same monitor and window as in centered_on_the_cursor
+        let work = rect(0, 0, 3840, 2340);
+        let frame = rect(9, 0, 9, 9);
+        let at = |x, y| POINT { x, y };
+
+        // Where it was put, when all of it is on the monitor
+        assert_eq!(
+            kept_inside(at(100, 200), work, 2412, 1256, frame),
+            (100, 200)
+        );
+        // A tab torn off of a maximized window, 54 pixels too far right:
+        // moved left until the visible part touches the right edge
+        assert_eq!(
+            kept_inside(at(1488, 1000), work, 2412, 1256, frame),
+            (3840 - 2394 - 9, 1000)
+        );
+        // Over the taskbar: moved up until it clears it
+        assert_eq!(
+            kept_inside(at(100, 1200), work, 2412, 1256, frame),
+            (100, 2340 - 1247)
+        );
+        // Off the top left: moved in
+        assert_eq!(kept_inside(at(-50, -20), work, 2412, 1256, frame), (-9, 0));
+        // Too big for the work area: it starts at its top left
+        let small = rect(100, 50, 1100, 850);
+        assert_eq!(
+            kept_inside(at(600, 450), small, 2412, 1256, rect(0, 0, 0, 0)),
+            (100, 50)
+        );
     }
 }

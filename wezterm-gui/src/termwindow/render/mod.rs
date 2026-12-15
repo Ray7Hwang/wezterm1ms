@@ -72,6 +72,9 @@ pub struct LineQuadCacheKey {
     pub cursor: Option<CursorProperties>,
     pub reverse_video: bool,
     pub password_input: bool,
+    /// The row is in the area at the bottom of Claude Code where you
+    /// type, and is drawn with `claude_code_input_fg`
+    pub claude_code_input: bool,
 }
 
 pub struct LineQuadCacheValue {
@@ -90,6 +93,7 @@ pub struct LineToElementParams<'a> {
     pub window_is_transparent: bool,
     pub reverse_video: bool,
     pub shape_key: &'a Option<LineToEleShapeCacheKey>,
+    pub default_fg_override: Option<LinearRgba>,
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone)]
@@ -97,6 +101,9 @@ pub struct LineToEleShapeCacheKey {
     pub shape_hash: [u8; 16],
     pub composing: Option<(usize, String)>,
     pub shape_generation: usize,
+    /// The colors are part of the shaped line, so a row drawn with
+    /// `claude_code_input_fg` is cached apart from the same row without
+    pub claude_code_input: bool,
 }
 
 pub struct LineToElementShapeItem {
@@ -168,6 +175,9 @@ pub struct RenderScreenLineParams<'a> {
     pub render_metrics: RenderMetrics,
     pub shape_key: Option<LineToEleShapeCacheKey>,
     pub password_input: bool,
+    /// Draws text that has no color of its own in this color instead of
+    /// the foreground; set for the rows Claude Code takes input in
+    pub default_fg_override: Option<LinearRgba>,
 }
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone)]
@@ -632,7 +642,11 @@ impl crate::TermWindow {
             _ => (CursorShape::default(), CursorVisibility::Hidden),
         };
 
-        let focused_and_active = self.focused.is_some() && params.is_active_pane;
+        // The sidebar's input box having the keyboard counts as the
+        // terminal not having it: its cursor shows hollow
+        let focused_and_active = self.focused.is_some()
+            && params.is_active_pane
+            && !self.file_sidebar_has_keyboard();
 
         let (fg_color, bg_color, cursor_bg) = match (
             params.selected,
@@ -688,7 +702,8 @@ impl crate::TermWindow {
             && params.is_active_pane
             && cursor_shape.is_blinking()
             && params.config.cursor_blink_rate != 0
-            && self.focused.is_some();
+            && self.focused.is_some()
+            && !self.file_sidebar_has_keyboard();
 
         let mut fg_color_alt = fg_color;
         let bg_color_alt = bg_color;

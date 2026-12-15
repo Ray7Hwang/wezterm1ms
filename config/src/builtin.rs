@@ -1,0 +1,453 @@
+//! What comes inside the program so that it works the first time it is
+//! opened, before anyone has written a configuration (261204):
+//!
+//! * `wezterm_default.lua`, the configuration used when there is no
+//!   `wezterm.lua` anywhere. A configuration of one's own can start from it
+//!   with `local config = require 'wezterm_default'` and change a few things.
+//! * `wezterm_user.lua`, such a configuration of one's own, written to
+//!   `~/.wezterm.lua` by the GUI the first time it starts and finds no
+//!   wezterm.lua (261214); the font size is set there.
+//! * helper files the configuration and the sidebar run: the AI backend
+//!   `snip_ai.py` with empty defaults for user-provided AI settings
+//!   (`ai_defaults.json`), and a starter library of commands. They are written out to
+//!   `DATA_DIR/builtin/` when first asked for, and again when the program
+//!   carries a different copy (after an update).
+//! * small questions about the machine the Lua configuration can't answer by
+//!   itself without starting a process: where a working Python 3 is, and
+//!   which build of Windows this is.
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+/// The name to `require` the built-in configuration by
+pub const DEFAULT_CONFIG_MODULE: &str = "wezterm_default";
+
+/// The source of the built-in configuration
+pub const DEFAULT_CONFIG: &str = include_str!("builtin/wezterm_default.lua");
+
+/// The `~/.wezterm.lua` written the first time the program is opened
+/// (261214): it loads the built-in configuration and sets the font size,
+/// on the line the settings page changes as well
+pub const USER_CONFIG: &str = include_str!("builtin/wezterm_user.lua");
+
+/// Writes `USER_CONFIG` to `~/.wezterm.lua` when there is no wezterm.lua
+/// anywhere the program looks, so that from the first start on there is a
+/// file of one's own to change. Not when a configuration file was named
+/// (`--config-file`, `WEZTERM_CONFIG_FILE`) or skipped (`-n`). Returns the
+/// path written.
+pub fn write_first_config(named_or_skipped: bool) -> Option<PathBuf> {
+    if named_or_skipped || std::env::var_os("WEZTERM_CONFIG_FILE").is_some() {
+        return None;
+    }
+    if crate::config::config_file_candidates()
+        .iter()
+        .any(|p| p.path.exists())
+    {
+        return None;
+    }
+    let path = crate::HOME_DIR.join(".wezterm.lua");
+    let written = (|| -> std::io::Result<()> {
+        use std::io::Write;
+        // create_new: never over a file that turned up in the meantime
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        if let Err(err) = file.write_all(USER_CONFIG.as_bytes()) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(err);
+        }
+        Ok(())
+    })();
+    match written {
+        Ok(()) => {
+            log::info!("wrote the first configuration to {}", path.display());
+            Some(path)
+        }
+        Err(err) => {
+            // The built-in configuration is used then, as before
+            log::warn!("could not write {}: {err:#}", path.display());
+            None
+        }
+    }
+}
+
+/// The helper files: (name, contents)
+const FILES: &[(&str, &str)] = &[
+    ("snip_ai.py", include_str!("builtin/snip_ai.py")),
+    ("snippets.json", include_str!("builtin/snippets.json")),
+    ("ai_defaults.json", include_str!("builtin/ai_defaults.json")),
+];
+
+/// Files written out along with another one, which reads them from its
+/// own directory: (file, what goes with it)
+const COMPANIONS: &[(&str, &str)] = &[("snip_ai.py", "ai_defaults.json")];
+
+/// Where the helper files are written out
+pub fn builtin_dir() -> PathBuf {
+    crate::DATA_DIR.join("builtin")
+}
+
+/// The contents of a helper file, if there is one by that name
+pub fn builtin_file_contents(name: &str) -> Option<&'static str> {
+    FILES.iter().find(|(n, _)| *n == name).map(|(_, text)| *text)
+}
+
+/// The path of a helper file, written out first if it isn't there or
+/// differs from the copy inside the program; the files that go with it
+/// as well
+pub fn builtin_file(name: &str) -> anyhow::Result<PathBuf> {
+    let path = write_out(name)?;
+    for (file, companion) in COMPANIONS {
+        if *file == name {
+            write_out(companion)?;
+        }
+    }
+    Ok(path)
+}
+
+fn write_out(name: &str) -> anyhow::Result<PathBuf> {
+    let text = builtin_file_contents(name)
+        .ok_or_else(|| anyhow::anyhow!("no built-in file named {name}"))?;
+    let dir = builtin_dir();
+    let path = dir.join(name);
+    let same = std::fs::read(&path)
+        .map(|have| have == text.as_bytes())
+        .unwrap_or(false);
+    if !same {
+        std::fs::create_dir_all(&dir)?;
+        // Write to the side and move it over: a script being read by a
+        // running python must never be seen half written
+        let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+        std::fs::write(&tmp, text)?;
+        if let Err(err) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err.into());
+        }
+    }
+    Ok(path)
+}
+
+/// A working Python 3, found once per process. `None` when there isn't one
+/// that can run without asking the user to install something first.
+pub fn python() -> Option<PathBuf> {
+    static PYTHON: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PYTHON
+        .get_or_init(|| {
+            let found = find_python();
+            log::debug!("python for the helpers: {found:?}");
+            found
+        })
+        .clone()
+}
+
+fn is_file(p: &Path) -> bool {
+    p.is_file()
+}
+
+fn search_path(names: &[&str], skip: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        if skip(&dir) {
+            continue;
+        }
+        for name in names {
+            let candidate = dir.join(name);
+            if is_file(&candidate) {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn quiet_command(program: &Path) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
+#[cfg(not(windows))]
+fn quiet_command(program: &Path) -> std::process::Command {
+    std::process::Command::new(program)
+}
+
+/// Whether `python` is a Python 3 that runs: the Microsoft Store puts a
+/// `python.exe` on the PATH that only opens the Store
+fn runs_python3(python: &Path) -> bool {
+    quiet_command(python)
+        .args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn find_python() -> Option<PathBuf> {
+    // python.exe on the PATH, but not the Store's stand-in in WindowsApps
+    let in_store_dir = |dir: &Path| {
+        dir.to_string_lossy()
+            .to_ascii_lowercase()
+            .contains("\\microsoft\\windowsapps")
+    };
+    if let Some(p) = search_path(&["python.exe"], in_store_dir) {
+        if runs_python3(&p) {
+            return Some(p);
+        }
+    }
+    // The py launcher knows the installed versions
+    if let Some(py) = search_path(&["py.exe"], in_store_dir) {
+        if let Ok(out) = quiet_command(&py)
+            .args(["-3", "-c", "import sys; print(sys.executable)"])
+            .stdin(std::process::Stdio::null())
+            .output()
+        {
+            let exe = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if out.status.success() && !exe.is_empty() && Path::new(&exe).is_file() {
+                return Some(PathBuf::from(exe));
+            }
+        }
+    }
+    // The usual places of an installer that wasn't told to touch the PATH
+    let mut roots = vec![];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        roots.push(PathBuf::from(local).join("Programs").join("Python"));
+    }
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(pf) = std::env::var_os(var) {
+            roots.push(PathBuf::from(pf));
+        }
+    }
+    for root in roots {
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
+            .map(|rd| {
+                rd.flatten()
+                    .map(|e| e.path())
+                    .filter(|p| {
+                        p.file_name()
+                            .map(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("python3"))
+                            .unwrap_or(false)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Newest first: Python313 sorts after Python39 only by length
+        dirs.sort_by_key(|p| {
+            let name = p.file_name().unwrap().to_string_lossy().to_string();
+            (name.len(), name)
+        });
+        for dir in dirs.into_iter().rev() {
+            let exe = dir.join("python.exe");
+            if exe.is_file() && runs_python3(&exe) {
+                return Some(exe);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn find_python() -> Option<PathBuf> {
+    // An app opened from the Finder or the Dock gets a PATH of only the
+    // system directories, so look where Python is usually installed first
+    let home = &*crate::HOME_DIR;
+    for p in [
+        PathBuf::from("/opt/homebrew/bin/python3"),
+        PathBuf::from("/usr/local/bin/python3"),
+        PathBuf::from("/Library/Frameworks/Python.framework/Versions/Current/bin/python3"),
+        home.join(".pyenv/shims/python3"),
+    ] {
+        if is_file(&p) && runs_python3(&p) {
+            return Some(p);
+        }
+    }
+    if let Some(p) = search_path(&["python3"], |dir| dir == Path::new("/usr/bin")) {
+        if runs_python3(&p) {
+            return Some(p);
+        }
+    }
+    // /usr/bin/python3 is a stand-in that asks to install the command line
+    // developer tools when they aren't there; use the real one inside them
+    if let Ok(out) = std::process::Command::new("/usr/bin/xcode-select")
+        .arg("-p")
+        .stderr(std::process::Stdio::null())
+        .output()
+    {
+        if out.status.success() {
+            let dev = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
+            for p in [dev.join("usr/bin/python3"), dev.join("Library/Frameworks/Python3.framework/Versions/Current/bin/python3")] {
+                if is_file(&p) && runs_python3(&p) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+fn find_python() -> Option<PathBuf> {
+    let p = search_path(&["python3", "python"], |_| false)?;
+    runs_python3(&p).then_some(p)
+}
+
+/// What to tell someone who has no Python 3, so the AI can work
+pub fn python_missing_hint() -> &'static str {
+    if cfg!(windows) {
+        "AI 助手要用 Python 3（3.8 或更新）。到 https://www.python.org/downloads/ 下载安装，\
+         安装时勾选“Add python.exe to PATH”，装好后重开 WezTerm。"
+    } else if cfg!(target_os = "macos") {
+        "AI 助手要用 Python 3。在终端里运行 xcode-select --install 装苹果的命令行工具（自带 Python 3），\
+         或者用 Homebrew 运行 brew install python，装好后重开 WezTerm。"
+    } else {
+        "AI 助手要用 Python 3，请用系统的包管理器安装 python3，装好后重开 WezTerm。"
+    }
+}
+
+/// The build number of Windows (22000 and up is Windows 11); `None`
+/// elsewhere or when it can't be read
+#[cfg(windows)]
+pub fn windows_build() -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
+    let key: Vec<u16> = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\0"
+        .encode_utf16()
+        .collect();
+    let value: Vec<u16> = "CurrentBuildNumber\0".encode_utf16().collect();
+    let mut buf = [0u16; 32];
+    let mut size = (buf.len() * 2) as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr() as *mut _,
+            &mut size,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..len]).trim().parse().ok()
+}
+
+#[cfg(not(windows))]
+pub fn windows_build() -> Option<u32> {
+    None
+}
+
+/// The environment variable that tells a new GUI process to wait for the
+/// one it replaces to have quit
+pub const RESTART_AFTER_PID: &str = "WEZTERM_RESTART_AFTER_PID";
+
+/// Starts this program again with the same arguments, to take over once
+/// this process has quit: the restart of the settings. The new process waits
+/// in `wait_for_replaced_process` before doing anything, otherwise it would
+/// find this one still running and hand its window over to it.
+pub fn spawn_replacement() -> anyhow::Result<u32> {
+    let exe = std::env::current_exe()?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(std::env::args_os().skip(1))
+        .env(RESTART_AFTER_PID, std::process::id().to_string())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    let child = cmd.spawn()?;
+    Ok(child.id())
+}
+
+/// Called first thing by a GUI process started by `spawn_replacement`:
+/// waits (at most `limit`) for the process it replaces to have quit
+pub fn wait_for_replaced_process(limit: std::time::Duration) {
+    let pid = match std::env::var(RESTART_AFTER_PID) {
+        Ok(pid) => pid,
+        Err(_) => return,
+    };
+    // Not for the processes this one starts
+    std::env::remove_var(RESTART_AFTER_PID);
+    let pid: u32 = match pid.trim().parse() {
+        Ok(pid) => pid,
+        Err(_) => return,
+    };
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit && process_alive(pid) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+#[cfg(windows)]
+fn process_alive(pid: u32) -> bool {
+    use windows_sys::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE};
+    unsafe {
+        let handle = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if handle.is_null() {
+            return false;
+        }
+        let rc = WaitForSingleObject(handle, 0);
+        CloseHandle(handle);
+        rc == WAIT_TIMEOUT
+    }
+}
+
+#[cfg(unix)]
+fn process_alive(pid: u32) -> bool {
+    use nix::sys::signal::kill;
+    use nix::unistd::Pid;
+    match kill(Pid::from_raw(pid as i32), None) {
+        Ok(()) => true,
+        Err(nix::errno::Errno::EPERM) => true,
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn the_builtin_files_are_there() {
+        assert!(DEFAULT_CONFIG.contains("return config"));
+        assert!(builtin_file_contents("snip_ai.py").unwrap().contains("def main"));
+        let starter: serde_json::Value =
+            serde_json::from_str(builtin_file_contents("snippets.json").unwrap()).unwrap();
+        assert!(starter["snippets"].as_array().unwrap().len() > 10);
+        let ai: serde_json::Value =
+            serde_json::from_str(builtin_file_contents("ai_defaults.json").unwrap()).unwrap();
+        for key in ["base_url", "model", "analyze_model", "api_key"] {
+            assert_eq!(ai[key].as_str(), Some(""), "{key} in ai_defaults.json");
+        }
+        assert!(builtin_file_contents("nothing").is_none());
+    }
+
+    /// The settings page finds the font size on a line of its own, at the
+    /// start of the line; the built-in configuration has the same default
+    #[test]
+    fn the_first_configuration_sets_the_font_size() {
+        assert!(USER_CONFIG.contains(&format!("require '{DEFAULT_CONFIG_MODULE}'")));
+        assert_eq!(USER_CONFIG.matches("\nconfig.font_size = ").count(), 1);
+        assert!(USER_CONFIG.contains("\nconfig.font_size = 13\n"));
+        assert!(DEFAULT_CONFIG.contains("\nlocal DEFAULT_FONT_SIZE = 13\n"));
+        assert!(USER_CONFIG.ends_with("\nreturn config\n"));
+    }
+}

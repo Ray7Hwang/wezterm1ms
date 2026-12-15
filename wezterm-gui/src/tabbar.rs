@@ -31,6 +31,9 @@ pub enum TabBarItem {
     RightStatus,
     Tab { tab_idx: usize, active: bool },
     NewTabButton,
+    SettingsButton,
+    /// Shows and hides the file sidebar
+    SidebarButton,
     WindowButton(IntegratedTitleButton),
 }
 
@@ -455,6 +458,52 @@ impl TabBarState {
             },
         );
 
+        // The settings button looks like the new tab button. The fancy tab
+        // bar draws a gear in its place; this text is for the retro one.
+        let settings_button = parse_status_text(
+            " \u{2699} ",
+            if config.use_fancy_tab_bar {
+                CellAttributes::default()
+            } else {
+                new_tab_attrs.clone()
+            },
+        );
+        let settings_button_hover = parse_status_text(
+            " \u{2699} ",
+            if config.use_fancy_tab_bar {
+                CellAttributes::default()
+            } else {
+                new_tab_hover_attrs.clone()
+            },
+        );
+        let settings_len = if config.show_settings_button_in_tab_bar {
+            settings_button.len()
+        } else {
+            0
+        };
+        // Next to the settings button; the fancy tab bar draws a panel
+        let sidebar_button = parse_status_text(
+            " \u{25e8} ",
+            if config.use_fancy_tab_bar {
+                CellAttributes::default()
+            } else {
+                new_tab_attrs.clone()
+            },
+        );
+        let sidebar_button_hover = parse_status_text(
+            " \u{25e8} ",
+            if config.use_fancy_tab_bar {
+                CellAttributes::default()
+            } else {
+                new_tab_hover_attrs.clone()
+            },
+        );
+        let sidebar_len = if config.file_sidebar {
+            sidebar_button.len()
+        } else {
+            0
+        };
+
         let use_integrated_title_buttons = config
             .window_decorations
             .contains(window::WindowDecorations::INTEGRATED_BUTTONS);
@@ -669,7 +718,9 @@ impl TabBarState {
             title_width
         };
 
-        let status_space_available = title_width.saturating_sub(x);
+        // The right status ends where the settings button starts
+        let status_end = title_width.saturating_sub(settings_len + sidebar_len);
+        let status_space_available = status_end.saturating_sub(x);
 
         let mut right_status_line = parse_status_text(right_status, black_cell.attrs().clone());
         items.push(TabEntry {
@@ -684,8 +735,41 @@ impl TabBarState {
         }
 
         line.append_line(right_status_line, SEQ_ZERO);
-        while line.len() < title_width {
-            line.insert_cell(x, black_cell.clone(), title_width, SEQ_ZERO);
+        while line.len() < status_end {
+            line.insert_cell(x, black_cell.clone(), status_end, SEQ_ZERO);
+        }
+
+        if config.show_settings_button_in_tab_bar {
+            let hover = is_tab_hover(mouse_x, status_end, settings_len);
+            let button = if hover {
+                &settings_button_hover
+            } else {
+                &settings_button
+            };
+            line.append_line(button.clone(), SEQ_ZERO);
+            items.push(TabEntry {
+                item: TabBarItem::SettingsButton,
+                title: button.clone(),
+                x: status_end,
+                width: settings_len,
+            });
+        }
+
+        if config.file_sidebar {
+            let x = status_end + settings_len;
+            let hover = is_tab_hover(mouse_x, x, sidebar_len);
+            let button = if hover {
+                &sidebar_button_hover
+            } else {
+                &sidebar_button
+            };
+            line.append_line(button.clone(), SEQ_ZERO);
+            items.push(TabEntry {
+                item: TabBarItem::SidebarButton,
+                title: button.clone(),
+                x,
+                width: sidebar_len,
+            });
         }
 
         if use_integrated_title_buttons

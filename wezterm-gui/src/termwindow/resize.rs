@@ -208,7 +208,8 @@ impl super::TermWindow {
 
             let pixel_width = (cols * self.render_metrics.cell_size.width as usize)
                 + (padding_left + padding_right)
-                + (border.left + border.right).get() as usize;
+                + (border.left + border.right).get() as usize
+                + self.file_sidebar_reserved_width(dimensions.dpi, dimensions.pixel_width);
 
             let dims = Dimensions {
                 pixel_width: pixel_width as usize,
@@ -249,7 +250,8 @@ impl super::TermWindow {
 
             let avail_width = dimensions.pixel_width.saturating_sub(
                 (padding_left + padding_right) as usize
-                    + (border.left + border.right).get() as usize,
+                    + (border.left + border.right).get() as usize
+                    + self.file_sidebar_reserved_width(dimensions.dpi, dimensions.pixel_width),
             );
             let avail_height = dimensions
                 .pixel_height
@@ -512,7 +514,8 @@ impl super::TermWindow {
         let dimensions = Dimensions {
             pixel_width: ((terminal_size.cols as usize * render_metrics.cell_size.width as usize)
                 + padding_left
-                + effective_right_padding(&config, h_context)),
+                + effective_right_padding(&config, h_context)
+                + self.file_sidebar_reserved_width(self.dimensions.dpi, usize::MAX)),
             pixel_height: ((terminal_size.rows as usize * render_metrics.cell_size.height as usize)
                 + padding_top
                 + padding_bottom) as usize

@@ -99,3 +99,59 @@ async fn do_event(
 
     Ok(())
 }
+
+/// The line editor of the rename prompt: Esc cancels even when there is
+/// text, as the line starts with the title in it
+struct RenameHost {
+    history: BasicHistory,
+}
+
+impl LineEditorHost for RenameHost {
+    fn history(&mut self) -> &mut dyn History {
+        &mut self.history
+    }
+
+    fn resolve_action(
+        &mut self,
+        event: &InputEvent,
+        _editor: &mut LineEditor<'_>,
+    ) -> Option<Action> {
+        match event {
+            InputEvent::Key(KeyEvent {
+                key: KeyCode::Escape,
+                ..
+            }) => Some(Action::Cancel),
+            _ => None,
+        }
+    }
+}
+
+/// "Rename" in the menu of a tab: asks for the tab's title, starting from
+/// the one it shows. An empty line gives the tab back its own title.
+pub fn show_rename_tab_overlay(
+    mut term: TermWizTerminal,
+    tab_id: mux::tab::TabId,
+    title: String,
+) -> anyhow::Result<()> {
+    term.no_grab_mouse_in_raw_mode();
+    term.render(&[Change::Text(
+        "重命名标签：Enter 确定，Esc 取消；清空后确定，恢复自动标题\r\n".to_string(),
+    )])?;
+
+    let mut host = RenameHost {
+        history: BasicHistory::default(),
+    };
+    let mut editor = LineEditor::new(&mut term);
+    editor.set_prompt("> ");
+    let line = editor.read_line_with_optional_initial_value(&mut host, Some(title.as_str()))?;
+
+    if let Some(line) = line {
+        promise::spawn::spawn_into_main_thread(async move {
+            if let Some(tab) = mux::Mux::get().get_tab(tab_id) {
+                tab.set_title(line.trim());
+            }
+        })
+        .detach();
+    }
+    Ok(())
+}

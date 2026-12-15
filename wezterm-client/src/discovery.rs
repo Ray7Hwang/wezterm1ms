@@ -230,7 +230,12 @@ mod windows {
                 let path = std::str::from_utf8(&source_slice[0..len])
                     .context("reading path from shared memory")?;
 
-                let path: PathBuf = path.into();
+                // Only the file name is published (see `new`), so anchor it
+                // back on the runtime dir. Left relative, the connection was
+                // attempted against the cwd of whichever process is starting,
+                // which fails, and so every launch from outside of the runtime
+                // dir ended up as a separate GUI process.
+                let path: PathBuf = config::RUNTIME_DIR.join(path);
 
                 Ok(path)
             })
