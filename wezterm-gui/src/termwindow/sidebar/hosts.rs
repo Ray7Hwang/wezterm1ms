@@ -591,7 +591,7 @@ impl crate::TermWindow {
         let passphrase = host.key_passphrase.clone();
         let verb = match how {
             How::NewTab => t!("new tab", "新標籤", "新标签"),
-            How::Split => t!("split", "分屏", "分屏"),
+            How::Split => t!("split", "分割窗格", "分屏"),
             How::Here => t!("this pane", "當前窗格", "当前窗格"),
         };
         self.file_sidebar.hosts.list.message =
