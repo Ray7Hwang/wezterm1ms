@@ -170,6 +170,7 @@ impl super::TermWindow {
         };
 
         let border = self.get_os_border();
+        let insets = self.content_card_insets(dimensions.dpi);
 
         let (size, dims, ri_calc) = if let Some(cell_dims) = scale_changed_cells {
             // Scaling preserves existing terminal dimensions, yielding a new
@@ -195,11 +196,13 @@ impl super::TermWindow {
                 pixel_max: size.pixel_height as f32,
                 pixel_cell: self.render_metrics.cell_size.height as f32,
             };
-            let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize;
-            let padding_top = config.window_padding.top.evaluate_as_pixels(v_context) as usize;
+            let padding_left =
+                config.window_padding.left.evaluate_as_pixels(h_context) as usize + insets.left;
+            let padding_top =
+                config.window_padding.top.evaluate_as_pixels(v_context) as usize + insets.top;
             let padding_bottom =
-                config.window_padding.bottom.evaluate_as_pixels(v_context) as usize;
-            let padding_right = effective_right_padding(&config, h_context);
+                config.window_padding.bottom.evaluate_as_pixels(v_context) as usize + insets.bottom;
+            let padding_right = effective_right_padding(&config, h_context) + insets.right;
 
             let pixel_height = (rows * self.render_metrics.cell_size.height as usize)
                 + (padding_top + padding_bottom)
@@ -208,7 +211,8 @@ impl super::TermWindow {
 
             let pixel_width = (cols * self.render_metrics.cell_size.width as usize)
                 + (padding_left + padding_right)
-                + (border.left + border.right).get() as usize;
+                + (border.left + border.right).get() as usize
+                + self.file_sidebar_reserved_width(dimensions.dpi, dimensions.pixel_width);
 
             let dims = Dimensions {
                 pixel_width: pixel_width as usize,
@@ -241,15 +245,18 @@ impl super::TermWindow {
                 pixel_max: self.terminal_size.pixel_height as f32,
                 pixel_cell: self.render_metrics.cell_size.height as f32,
             };
-            let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize;
-            let padding_top = config.window_padding.top.evaluate_as_pixels(v_context) as usize;
+            let padding_left =
+                config.window_padding.left.evaluate_as_pixels(h_context) as usize + insets.left;
+            let padding_top =
+                config.window_padding.top.evaluate_as_pixels(v_context) as usize + insets.top;
             let padding_bottom =
-                config.window_padding.bottom.evaluate_as_pixels(v_context) as usize;
-            let padding_right = effective_right_padding(&config, h_context);
+                config.window_padding.bottom.evaluate_as_pixels(v_context) as usize + insets.bottom;
+            let padding_right = effective_right_padding(&config, h_context) + insets.right;
 
             let avail_width = dimensions.pixel_width.saturating_sub(
                 (padding_left + padding_right) as usize
-                    + (border.left + border.right).get() as usize,
+                    + (border.left + border.right).get() as usize
+                    + self.file_sidebar_reserved_width(dimensions.dpi, dimensions.pixel_width),
             );
             let avail_height = dimensions
                 .pixel_height
@@ -505,14 +512,20 @@ impl super::TermWindow {
             pixel_max: self.dimensions.pixel_height as f32,
             pixel_cell: render_metrics.cell_size.height as f32,
         };
-        let padding_left = config.window_padding.left.evaluate_as_pixels(h_context) as usize;
-        let padding_top = config.window_padding.top.evaluate_as_pixels(v_context) as usize;
-        let padding_bottom = config.window_padding.bottom.evaluate_as_pixels(v_context) as usize;
+        let insets = self.content_card_insets(self.dimensions.dpi);
+        let padding_left =
+            config.window_padding.left.evaluate_as_pixels(h_context) as usize + insets.left;
+        let padding_top =
+            config.window_padding.top.evaluate_as_pixels(v_context) as usize + insets.top;
+        let padding_bottom =
+            config.window_padding.bottom.evaluate_as_pixels(v_context) as usize + insets.bottom;
 
         let dimensions = Dimensions {
             pixel_width: ((terminal_size.cols as usize * render_metrics.cell_size.width as usize)
                 + padding_left
-                + effective_right_padding(&config, h_context)),
+                + effective_right_padding(&config, h_context)
+                + insets.right
+                + self.file_sidebar_reserved_width(self.dimensions.dpi, usize::MAX)),
             pixel_height: ((terminal_size.rows as usize * render_metrics.cell_size.height as usize)
                 + padding_top
                 + padding_bottom) as usize

@@ -32,6 +32,7 @@ mod keyboard;
 mod kitty;
 mod mouse;
 pub(crate) mod performer;
+pub mod program_status;
 mod sixel;
 use crate::terminalstate::image::*;
 use crate::terminalstate::kitty::*;
@@ -373,6 +374,8 @@ pub struct TerminalState {
     sixel_scrolls_right: bool,
 
     user_vars: HashMap<String, String>,
+    /// OSC 7501 records, summarized into the `program_*` user vars
+    program_status: program_status::Records,
 
     kitty_img: KittyImageState,
     seqno: SequenceNo,
@@ -582,6 +585,7 @@ impl TerminalState {
             writer,
             image_cache: lru::LruCache::new(NonZeroUsize::new(16).unwrap()),
             user_vars: HashMap::new(),
+            program_status: Default::default(),
             kitty_img: Default::default(),
             seqno,
             unicode_version,
@@ -1087,6 +1091,85 @@ impl TerminalState {
 
     pub fn user_vars(&self) -> &HashMap<String, String> {
         &self.user_vars
+    }
+
+    /// What the OSC 7501 records add up to, if any are active.
+    pub fn program_status(&self) -> Option<program_status::Summary> {
+        self.program_status.summary()
+    }
+
+    /// `OSC 7501 ; ...`: answer the query, or update the records.
+    pub(crate) fn program_status_osc(&mut self, params: &[Vec<u8>]) {
+        let body = params.join(&b';');
+        match program_status::parse(&body) {
+            Some(program_status::Report::Query) => {
+                self.writer
+                    .write_all(program_status::QUERY_REPLY.as_bytes())
+                    .ok();
+                self.writer.flush().ok();
+            }
+            Some(report) => {
+                if self.program_status.apply(report) {
+                    self.publish_program_status();
+                }
+            }
+            None => log::debug!("ignored OSC 7501 {}", String::from_utf8_lossy(&body)),
+        }
+    }
+
+    /// A new shell prompt (OSC 133 A) ends `working` and `blocked`.
+    pub(crate) fn program_status_prompt(&mut self) {
+        if self.program_status.prompt() {
+            self.publish_program_status();
+        }
+    }
+
+    /// RIS removes every record.
+    pub(crate) fn program_status_reset(&mut self) {
+        if self.program_status.reset() {
+            self.publish_program_status();
+        }
+    }
+
+    /// Lua reads the summary as user vars: `program_status` is the state
+    /// (idle, working, blocked, done, error; empty once cleared), plus
+    /// `program_app`, `program_kind`, `program_progress`, `program_title`
+    /// and `program_msg`. `program_status` is set last, so a
+    /// `user-var-changed` handler for it sees the other values already.
+    fn publish_program_status(&mut self) {
+        let s = self.program_status.summary();
+        let s = s.as_ref();
+        let vars = [
+            ("program_app", s.and_then(|s| s.app.clone())),
+            (
+                "program_kind",
+                s.and_then(|s| s.kind).map(|k| k.as_str().to_string()),
+            ),
+            (
+                "program_progress",
+                s.and_then(|s| s.progress).map(|p| p.to_string()),
+            ),
+            ("program_title", s.and_then(|s| s.title.clone())),
+            ("program_msg", s.and_then(|s| s.msg.clone())),
+            ("program_status", s.map(|s| s.state.as_str().to_string())),
+        ];
+        for (name, value) in vars {
+            let value = value.unwrap_or_default();
+            let unchanged = match self.user_vars.get(name) {
+                Some(old) => *old == value,
+                None => value.is_empty(),
+            };
+            if unchanged {
+                continue;
+            }
+            self.user_vars.insert(name.to_string(), value.clone());
+            if let Some(handler) = self.alert_handler.as_mut() {
+                handler.alert(Alert::SetUserVar {
+                    name: name.to_string(),
+                    value,
+                });
+            }
+        }
     }
 
     fn clear_semantic_attribute_due_to_movement(&mut self) {

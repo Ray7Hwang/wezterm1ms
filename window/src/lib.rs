@@ -282,7 +282,7 @@ pub trait WindowOps {
     /// Requests the windowing system to start a window drag.
     ///
     /// This is only implemented on backends that handle
-    /// window movement on the server side (Wayland).
+    /// window movement on the server side (Wayland, X11, macOS).
     fn request_drag_move(&self) {}
 
     /// Signal to the windowing system that the mouse is over
@@ -300,6 +300,32 @@ pub trait WindowOps {
     /// This is only implemented on backends that allow
     /// windows to move themselves (not Wayland).
     fn set_window_position(&self, _coords: ScreenPoint) {}
+
+    /// Starts dragging the files, which must all be in the same folder,
+    /// out of the window, as from a file manager, so that they can be
+    /// dropped on another program or back on this window. Call it while
+    /// the left button is down; the drag starts once the current event
+    /// has been handled.
+    ///
+    /// This is only implemented on Windows.
+    fn start_file_drag(&self, _paths: Vec<std::path::PathBuf>) {}
+
+    /// Where the window is on the screen: the top left pixel of the
+    /// whole window, frame included, the point that the `position` of
+    /// a new window refers to.
+    ///
+    /// This is only implemented on Windows; elsewhere it is None.
+    fn get_window_position(&self) -> Future<Option<ScreenPoint>> {
+        Future::ok(None)
+    }
+
+    /// For a new window that was given a position, before it is shown:
+    /// once its size is known, move it as far as needed to have all of it
+    /// on the monitor that its top left is on, clear of the taskbar. It
+    /// stays put again once the user moves, resizes or uses it.
+    ///
+    /// This is only implemented on Windows.
+    fn keep_on_its_monitor(&self) {}
 
     /// inform the windowing system of the current textual
     /// cursor input location.  This is used primarily for

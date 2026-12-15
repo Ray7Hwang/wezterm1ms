@@ -1,12 +1,15 @@
 pub mod connection;
+pub mod drag_ghost;
 pub mod event;
 mod extra_constants;
 mod keycodes;
+pub mod shell;
 mod wgl;
 pub mod window;
 
 pub use self::window::*;
 pub use connection::*;
+pub use drag_ghost::*;
 pub use event::*;
 
 /// Convert a rust string to a windows wide string

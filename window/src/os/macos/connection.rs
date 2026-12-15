@@ -2,7 +2,7 @@
 #![allow(clippy::let_unit_value)]
 
 use super::nsstring_to_str;
-use super::window::WindowInner;
+use super::window::{cartesian_to_screen_point, WindowInner};
 use crate::connection::ConnectionOps;
 use crate::macos::from_yes_no;
 use crate::os::macos::app::create_app_delegate;
@@ -11,7 +11,7 @@ use crate::spawn::*;
 use crate::Appearance;
 use cocoa::appkit::{NSApp, NSApplication, NSApplicationActivationPolicyRegular, NSScreen};
 use cocoa::base::{id, nil};
-use cocoa::foundation::{NSArray, NSInteger};
+use cocoa::foundation::{NSArray, NSInteger, NSPoint};
 use objc::runtime::Object;
 use objc::*;
 use serde::Deserialize;
@@ -203,11 +203,20 @@ impl ConnectionOps for Connection {
 pub fn nsscreen_to_screen_info(screen: *mut Object) -> ScreenInfo {
     let frame = unsafe { NSScreen::frame(screen) };
     let backing_frame = unsafe { NSScreen::convertRectToBacking_(screen, frame) };
+    // In the space of the ScreenPoints of mouse events and window positions:
+    // pixels at the scale of the primary screen, from its top left, y going
+    // down. The frame goes up from the bottom left instead, and the backing
+    // frame is at this screen's own scale; with more than one screen, neither
+    // lines up with where the mouse is.
+    let top_left =
+        cartesian_to_screen_point(NSPoint::new(frame.origin.x, frame.origin.y + frame.size.height));
+    let bottom_right =
+        cartesian_to_screen_point(NSPoint::new(frame.origin.x + frame.size.width, frame.origin.y));
     let rect = euclid::rect(
-        backing_frame.origin.x as isize,
-        backing_frame.origin.y as isize,
-        backing_frame.size.width as isize,
-        backing_frame.size.height as isize,
+        top_left.x,
+        top_left.y,
+        bottom_right.x - top_left.x,
+        bottom_right.y - top_left.y,
     );
     let has_name =
         from_yes_no(unsafe { msg_send!(screen, respondsToSelector: sel!(localizedName)) });

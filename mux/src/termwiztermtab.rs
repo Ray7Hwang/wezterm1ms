@@ -233,9 +233,13 @@ impl Pane for TermWizTerminalPane {
 
     fn mouse_event(&self, event: MouseEvent) -> anyhow::Result<()> {
         use termwiz::input::MouseButtons as Buttons;
-        use wezterm_term::input::MouseButton;
+        use wezterm_term::input::{MouseButton, MouseEventKind};
 
         let mouse_buttons = match event.button {
+            // A release reports no buttons, as it does when a terminal
+            // decodes an SGR release; otherwise an overlay cannot tell
+            // it apart from a press and acts on both
+            _ if event.kind == MouseEventKind::Release => Buttons::NONE,
             MouseButton::Left => Buttons::LEFT,
             MouseButton::Middle => Buttons::MIDDLE,
             MouseButton::Right => Buttons::RIGHT,

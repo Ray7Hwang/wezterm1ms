@@ -12,6 +12,7 @@ vendor-jetbrains = []
 vendor-roboto = []
 vendor-noto-emoji = []
 vendor-nerd-font-symbols = []
+vendor-maple = []
 
 [dependencies]
 anyhow.workspace = true

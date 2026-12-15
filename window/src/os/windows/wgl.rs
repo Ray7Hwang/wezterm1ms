@@ -88,7 +88,13 @@ impl WglWrapper {
 
         state.make_not_current();
 
-        Ok(state.into_wrapper())
+        let wrapper = state.into_wrapper();
+        // Every new window loads the extensions through its own probing
+        // window; without this, each one stays behind, hidden.
+        unsafe {
+            DestroyWindow(hwnd);
+        }
+        Ok(wrapper)
     }
 
     fn create() -> anyhow::Result<Self> {
@@ -216,14 +222,18 @@ impl GlState {
             24,
             ALPHA_BITS_ARB as i32,
             8,
+            // Everything is drawn as textured quads, without depth or stencil
+            // tests, and the edges of those quads gain nothing from
+            // multisampling; the EGL and WebGPU paths do without them too.
+            // Asking for them costs several times the size of the window in
+            // video memory, and the vendor driver doesn't hand all of that
+            // back when the window goes away.
             DEPTH_BITS_ARB as i32,
-            24,
+            0,
             STENCIL_BITS_ARB as i32,
-            8,
+            0,
             SAMPLE_BUFFERS_ARB as i32,
-            1,
-            SAMPLES_ARB as i32,
-            4,
+            0,
         ];
 
         if has_extension(&extensions, "WGL_ARB_framebuffer_sRGB") {
@@ -351,8 +361,8 @@ impl GlState {
             cAccumGreenBits: 0,
             cAccumBlueBits: 0,
             cAccumAlphaBits: 0,
-            cDepthBits: 24,
-            cStencilBits: 8,
+            cDepthBits: 0,
+            cStencilBits: 0,
             cAuxBuffers: 0,
             iLayerType: PFD_MAIN_PLANE,
             bReserved: 0,
