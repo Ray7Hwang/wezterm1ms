@@ -43,7 +43,7 @@ An official WezTerm that is already installed gets replaced; your `~/.wezterm.lu
 - Drag to reorder; drag a tab out for a new window, or into another window to merge, also across mixed regular and Retina screens
 - Tabs are cards that share the width of the tab bar; long titles are shortened with "…"
 - Tabs have their own context menu, which depends on what runs in them (a Claude Code tab can copy the command that resumes its session, for example)
-- The close button takes a double click, so no tab is closed by accident; programs can report their state with OSC 7501, shown as an icon on the tab
+- The close button takes a double click, so no tab is closed by accident; programs can report their state with OSC 7501 (Claude Code, Codex, pi and agy do), shown as an icon on the tab
 
 ## A quieter look
 

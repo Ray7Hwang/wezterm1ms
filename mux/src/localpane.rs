@@ -223,6 +223,15 @@ impl Pane for LocalPane {
         self.terminal.lock().user_vars().clone()
     }
 
+    fn check_program_status_exit(&self) {
+        let Some(reported_at) = self.terminal.lock().program_status_pending_exit() else {
+            return;
+        };
+        if self.shell_at_prompt(reported_at) {
+            self.terminal.lock().program_status_exited();
+        }
+    }
+
     fn exit_behavior(&self) -> Option<ExitBehavior> {
         // If we are ssh, and we've not yet fully connected,
         // then override exit_behavior so that we can show
@@ -1150,6 +1159,97 @@ impl LocalPane {
             None
         }
     }
+
+    /// Whether the shell this pane started is back at its prompt, with no
+    /// program of its own running: whatever reported OSC 7501 before `since`
+    /// is gone. `false` when the pane didn't start a shell (it ran a program
+    /// directly, or it is ssh or wsl) or when unsure.
+    fn shell_at_prompt(&self, since: Instant) -> bool {
+        let pid = match &*self.process.lock() {
+            ProcessState::Running { pid: Some(pid), .. } => *pid,
+            _ => return false,
+        };
+
+        // On unix the shell puts each job in its own process group and gives
+        // it the terminal; the shell's own group has it back at the prompt
+        #[cfg(unix)]
+        {
+            let _ = since;
+            let is_shell = LocalProcessInfo::executable_path(pid)
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .map(|name| is_shell_name(&name))
+                .unwrap_or(false);
+            return is_shell && self.pty.lock().process_group_leader() == Some(pid as libc::pid_t);
+        }
+
+        // Windows has no job control: at the prompt, every process in the
+        // console is a shell. Git Bash runs as a launcher bash.exe, the real
+        // bash.exe, and a forked bash.exe between it and each program.
+        #[cfg(windows)]
+        {
+            let _ = pid;
+            // The snapshot has to be newer than the report, or a program
+            // that just started could look like it isn't there yet
+            let fresh = self
+                .proc_list
+                .lock()
+                .as_ref()
+                .map(|info| info.updated > since)
+                .unwrap_or(false);
+            let policy = if fresh {
+                CachePolicy::AllowStale
+            } else {
+                CachePolicy::FetchImmediate
+            };
+            let Some(info) = self.divine_process_list(policy) else {
+                return false;
+            };
+            fn only_shells(proc: &LocalProcessInfo) -> bool {
+                is_shell_name(&proc.name)
+                    && proc
+                        .children
+                        .values()
+                        .filter(|child| child.console != 0 && !is_console_host(&child.name))
+                        .all(only_shells)
+            }
+            return only_shells(&info.root);
+        }
+
+        #[allow(unreachable_code)]
+        false
+    }
+}
+
+/// Shells, by executable name: what a pane runs when it is at a prompt
+fn is_shell_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    // login shells show up as -bash on unix
+    let name = name.strip_prefix('-').unwrap_or(name);
+    matches!(
+        name,
+        "bash"
+            | "sh"
+            | "dash"
+            | "zsh"
+            | "fish"
+            | "ksh"
+            | "mksh"
+            | "tcsh"
+            | "csh"
+            | "nu"
+            | "elvish"
+            | "xonsh"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
+    )
+}
+
+#[cfg(windows)]
+fn is_console_host(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "conhost.exe" || name == "openconsole.exe"
 }
 
 impl Drop for LocalPane {
