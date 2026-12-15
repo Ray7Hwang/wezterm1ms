@@ -107,6 +107,8 @@ impl<T: Default> Default for Loaded<T> {
 #[derive(Default)]
 struct Store {
     dir: Option<PathBuf>,
+    /// The starter library differs between languages
+    language: config::UiLanguage,
     snippets: Loaded<SnippetFile>,
     hosts: Loaded<HostFile>,
     checked: Option<Instant>,
@@ -158,7 +160,7 @@ fn load<T: Default + for<'de> Deserialize<'de>>(
             Err(err) => {
                 // Keep what was read before: a file half written by hand
                 // must not empty the view, nor be saved over
-                into.error = Some(format!("{} 格式不對：{err}", path.display()));
+                into.error = Some(config::tf!("{} is not valid: {err}", "{} 格式不對：{err}", "{} 格式不对：{err}", path.display()));
             }
         },
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -167,11 +169,20 @@ fn load<T: Default + for<'de> Deserialize<'de>>(
                 .unwrap_or_default();
             into.error = None;
         }
-        Err(err) => into.error = Some(format!("讀不了 {}：{err}", path.display())),
+        Err(err) => into.error = Some(config::tf!("Cannot read {}: {err}", "讀不了 {}：{err}", "读不了 {}：{err}", path.display())),
     }
     into.loaded = true;
     into.modified = now;
     true
+}
+
+/// Why nothing can be changed while a file can't be read
+fn fix_first(err: &str) -> anyhow::Error {
+    anyhow::Error::msg(config::tf!(
+        "{err}. Repair the file first",
+        "{err}；先修好檔案再改",
+        "{err}；先修好文件再改"
+    ))
 }
 
 /// Runs `f` with the store, read again first if the directory or a file
@@ -180,9 +191,10 @@ fn with<R>(config: &config::ConfigHandle, f: impl FnOnce(&mut Store) -> R) -> R 
     let mut guard = STORE.lock().unwrap();
     let store = guard.get_or_insert_with(Store::default);
     let dir = data_dir(config);
-    if store.dir.as_ref() != Some(&dir) {
+    if store.dir.as_ref() != Some(&dir) || store.language != config.ui_language {
         *store = Store {
             dir: Some(dir.clone()),
+            language: config.ui_language,
             generation: store.generation + 1,
             ..Store::default()
         };
@@ -196,7 +208,7 @@ fn with<R>(config: &config::ConfigHandle, f: impl FnOnce(&mut Store) -> R) -> R 
         let a = load(
             &dir.join(SNIPPETS),
             &mut store.snippets,
-            config::builtin::builtin_file_contents(SNIPPETS),
+            Some(config::builtin::starter_snippets(config.ui_language)),
         );
         let b = load(&dir.join(HOSTS), &mut store.hosts, None);
         if a || b {
@@ -239,7 +251,7 @@ pub(super) fn update_snippets(
 ) -> anyhow::Result<()> {
     with(config, |s| {
         if let Some(err) = &s.snippets.error {
-            anyhow::bail!("{err}；先修好檔案再改");
+            return Err(fix_first(err));
         }
         let mut data = s.snippets.data.clone();
         f(&mut data);
@@ -262,7 +274,7 @@ pub(super) fn update_hosts(
 ) -> anyhow::Result<()> {
     with(config, |s| {
         if let Some(err) = &s.hosts.error {
-            anyhow::bail!("{err}；先修好檔案再改");
+            return Err(fix_first(err));
         }
         let mut data = s.hosts.data.clone();
         f(&mut data);

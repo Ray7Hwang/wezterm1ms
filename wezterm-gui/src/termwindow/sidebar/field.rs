@@ -504,8 +504,8 @@ pub(super) struct DrawnField {
 }
 
 impl crate::TermWindow {
-    /// Draws a field in `rect`: a rounded box, its border in the accent
-    /// color while it has the keyboard, its text wrapped and scrolled to
+    /// Draws a field in `rect`: a rounded box, outlined in the accent color
+    /// while it has the keyboard, its text wrapped and scrolled to
     /// the caret, or the placeholder when it is empty
     pub(super) fn draw_field(
         &mut self,
@@ -529,19 +529,20 @@ impl crate::TermWindow {
         let colors = &kit.colors;
         let cell_height = kit.cell_height();
         let line = (cell_height + kit.px(5.)).round();
-        let pad_x = kit.px(8.);
+        let pad_x = kit.px(10.);
         let text_width = (rect.width() - 2. * pad_x - left_inset).max(kit.px(20.));
         let visible = (((rect.height() - kit.px(4.)) / line).floor() as usize).max(1);
         let pad_y = ((rect.height() - visible as f32 * line) / 2.).floor().max(0.);
         let mut out = vec![];
 
-        let border = if focused { colors.accent } else { colors.edge };
-        let bg = super::mix(colors.bg, colors.text, 0.05);
-        out.push(kit.layout(self, &rounded(kit, &rect, border, kit.px(6.)), rect)?);
+        let bg = colors.hover;
+        let border = if focused { colors.accent } else { bg };
+        let radius = kit.px(super::RADIUS);
+        out.push(kit.layout(self, &rounded(kit, &rect, border, radius), rect)?);
         let inner = rect.inflate(-1., -1.);
         out.push(kit.layout(
             self,
-            &rounded(kit, &inner, bg, kit.px(5.)).item_type(UIItemType::Sidebar(item)),
+            &rounded(kit, &inner, bg, radius - 1.).item_type(UIItemType::Sidebar(item)),
             inner,
         )?);
 

@@ -84,6 +84,8 @@ pub struct GitMap {
     pub files: HashMap<String, GitStatus>,
     /// Folders with changes in them, up to the root
     pub dirs: HashMap<String, GitStatus>,
+    /// The branch the root is on, when it is in a repository
+    pub branch: Option<String>,
 }
 
 impl GitMap {
@@ -139,6 +141,17 @@ fn toplevel(dir: &Path) -> Option<PathBuf> {
     }
     let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (!s.is_empty()).then(|| PathBuf::from(s))
+}
+
+/// The name of the branch, also before its first commit; None on a
+/// detached HEAD
+fn branch(dir: &Path) -> Option<String> {
+    let out = git(dir)
+        .args(["symbolic-ref", "--short", "-q", "HEAD"])
+        .output()
+        .ok()?;
+    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    (out.status.success() && !s.is_empty()).then_some(s)
 }
 
 /// Adds the status of the repository whose top is `top`
@@ -200,6 +213,7 @@ pub fn read(root: &Path) -> GitMap {
     let mut map = GitMap::default();
     let mut repos = vec![];
     if let Some(top) = toplevel(root) {
+        map.branch = branch(root);
         repos.push(as_under(&top, root));
     }
     nested_repos(root, 1, &mut repos);

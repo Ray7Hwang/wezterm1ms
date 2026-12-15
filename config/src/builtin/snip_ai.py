@@ -68,14 +68,57 @@ NOISE_RE = re.compile(r'^(set [+-]o \S+|shopt -[su] \S+|history( -[acrw])*)$|Fun
 DEFAULT_ENV_FILE = os.path.join(AI_DIR, '.env')
 # 程式自帶的預設介面（隨 WezTerm 一起寫到這個指令碼旁邊）；使用者沒填的項用它
 DEFAULTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ai_defaults.json')
-# “還沒有……API Key”這幾個字 WezTerm 用來認出“沒設 key”，改的時候保留
-NO_KEY_MESSAGE = ('還沒有設定 AI 的 API Key。開啟設定（側邊欄豎條最下面的齒輪），在“AI”一欄選一家服務，'
-                  '填上 API Key，點別處就儲存。')
-NO_MODEL_MESSAGE = '還沒有填 AI 的模型名。開啟設定，在“AI”一欄的“模型”裡填上，或在模型列表裡點一個。'
-NO_URL_MESSAGE = '還沒有填 AI 的介面地址。開啟設定，在“AI”一欄的“介面地址”裡填上。'
+# 設定頁存的偏好，這裡只讀界面的語言
+PREFS_FILE = os.environ.get('WEZTERM_THEME_FILE') or os.path.join(HOME, '.wezterm-theme.json')
+
+
+def read_language():
+    try:
+        with open(PREFS_FILE, encoding='utf-8') as f:
+            return json.load(f).get('language')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+# 界面的語言：en（預設）、zh-TW、zh-CN。側邊欄發來的請求裡帶著 lang 時用它的（cmd_chat）
+LANG = read_language()
+
+
+def T(en, tw, cn):
+    return tw if LANG == 'zh-TW' else cn if LANG == 'zh-CN' else en
+
+
+class SetupError(RuntimeError):
+    """AI 還沒設好：返回的 JSON 帶 code = setup，WezTerm 看它決定要不要帶使用者去設定。"""
+
+
+def no_key():
+    return SetupError(T(
+        'The AI needs an API key. Open the settings (the gear at the bottom of the sidebar), '
+        'pick a service under “AI” and paste your key; it saves itself.',
+        '還沒有設定 AI 的 API Key。開啟設定（側邊欄豎條最下面的齒輪），在“AI 服務”一欄選一家服務，'
+        '填上 API Key，點別處就儲存。',
+        '还没有设置 AI 的 API Key。打开设置（侧边栏竖条最下面的齿轮），在“AI 服务”一栏选一家服务，'
+        '填上 API Key，点别处就保存。'))
+
+
+def no_model():
+    return SetupError(T(
+        'No AI model is set. Open the settings and enter one under “AI”, or pick one from the list of models.',
+        '還沒有填 AI 的模型名。開啟設定，在“AI 服務”一欄的“模型”裡填上，或在模型列表裡點一個。',
+        '还没有填 AI 的模型名。打开设置，在“AI 服务”一栏的“模型”里填上，或在模型列表里点一个。'))
+
+
+def no_url():
+    return SetupError(T(
+        'The AI service has no address. Open the settings and enter it under “AI”.',
+        '還沒有填 AI 的介面地址。開啟設定，在“AI 服務”一欄的“地址”裡填上。',
+        '还没有填 AI 的接口地址。打开设置，在“AI 服务”一栏的“地址”里填上。'))
+
+
 # WezTerm 配置檔案裡“AI 服務”那一段（設定頁寫的，見開頭）
-AI_BLOCK_BEGIN = '-- >>> AI 服務'
-AI_BLOCK_END = '-- <<< AI 服務'
+# 段的名字，後兩個是 261215 當天的版本寫的
+AI_BLOCK_NAMES = ('AI services', 'AI 服務', 'AI 服务')
 LUA_STR = r'''(?:'((?:[^'\\\r\n]|\\.)*)'|"((?:[^"\\\r\n]|\\.)*)")'''
 LUA_ESCAPES = {'n': '\n', 'r': '\r', 't': '\t', '\\': '\\', "'": "'", '"': '"'}
 # 設定項 → .env 裡的名稱
@@ -87,8 +130,12 @@ class ApiError(RuntimeError):
     """介面返回了 HTTP 錯誤：code 是狀態碼，body 是返回的正文（判斷要不要換個引數重試用）。"""
 
     def __init__(self, code, body):
-        hint = {401: '（API Key 不對或已失效）', 403: '（這個 key 沒有許可權）', 404: '（介面地址或模型名不對）',
-                429: '（太頻繁或額度用完了）'}.get(code, '')
+        hint = {
+            401: T(' (the API key is wrong or no longer valid)', '（API Key 不對或已失效）', '（API Key 不对或已失效）'),
+            403: T(' (this key is not allowed to)', '（這個 key 沒有許可權）', '（这个 key 没有权限）'),
+            404: T(' (wrong address or model name)', '（介面地址或模型名不對）', '（接口地址或模型名不对）'),
+            429: T(' (too many requests, or out of credit)', '（太頻繁或額度用完了）', '（太频繁或额度用完了）'),
+        }.get(code, '')
         super().__init__(f'HTTP {code}{hint}: {error_text(body)}')
         self.code = code
         self.body = body
@@ -180,9 +227,12 @@ def read_lua_services():
             text = f.read()
     except OSError:
         return None
-    start = text.find(AI_BLOCK_BEGIN)
-    end = text.find(AI_BLOCK_END, start) if start >= 0 else -1
-    if end < 0:
+    for name in AI_BLOCK_NAMES:
+        start = text.find('-- >>> ' + name)
+        end = text.find('-- <<< ' + name, start) if start >= 0 else -1
+        if end >= 0:
+            break
+    else:
         return None
     block = text[start:end]
     m = re.search(r'\bai_service\s*=\s*' + LUA_STR, block)
@@ -206,7 +256,7 @@ def load_lua_config(require_key):
     svc = next((s for s in services if s['name'] == active), services[0] if services else None)
     if svc is None:
         if require_key:
-            raise RuntimeError(NO_KEY_MESSAGE)
+            raise no_key()
         svc = {}
     model = (svc.get('model') or '').strip()
     key = (svc.get('api_key') or '').strip()
@@ -215,11 +265,11 @@ def load_lua_config(require_key):
            'api_key': key, 'key_source': 'own' if key else '', 'name': svc.get('name', '')}
     if require_key:
         if not cfg['base_url']:
-            raise RuntimeError(NO_URL_MESSAGE)
+            raise no_url()
         if not key:
-            raise RuntimeError(NO_KEY_MESSAGE)
+            raise no_key()
         if not model:
-            raise RuntimeError(NO_MODEL_MESSAGE)
+            raise no_model()
     return cfg
 
 
@@ -246,11 +296,11 @@ def load_config(require_key=True):
         cfg['api_key'], cfg['key_source'] = '', ''
     if require_key:
         if not cfg['base_url']:
-            raise RuntimeError(NO_URL_MESSAGE)
+            raise no_url()
         if not cfg['api_key']:
-            raise RuntimeError(NO_KEY_MESSAGE)
+            raise no_key()
         if not cfg['model']:
-            raise RuntimeError(NO_MODEL_MESSAGE)
+            raise no_model()
     return cfg
 
 
@@ -282,9 +332,12 @@ def api_request(cfg, path, body=None, timeout=15):
     except urllib.error.HTTPError as e:
         raise ApiError(e.code, e.read()[:2000].decode('utf-8', 'replace')) from None
     except urllib.error.URLError as e:
-        raise RuntimeError(f'網路錯誤：{e.reason}（介面地址 {cfg["base_url"]}）') from None
+        raise RuntimeError(T('Network error: ', '網路錯誤：', '网络错误：') + f'{e.reason} ({cfg["base_url"]})') from None
     except ValueError:
-        raise RuntimeError(f'{cfg["base_url"]}{path} 返回的不是 JSON，介面地址可能填錯了（要填到 /v1 這一級）') from None
+        raise RuntimeError(cfg['base_url'] + path + T(
+            ' did not return JSON. Is the address right? It should end with /v1',
+            ' 返回的不是 JSON，介面地址可能填錯了（要填到 /v1 這一級）',
+            ' 返回的不是 JSON，接口地址可能填错了（要填到 /v1 这一级）')) from None
 
 
 def post_chat(cfg, body, timeout):
@@ -305,7 +358,7 @@ def post_chat(cfg, body, timeout):
                 body.pop('response_format')                              # 不支援 JSON 模式，靠提示詞
             else:
                 raise
-    raise RuntimeError('介面一直拒絕這次請求的引數')
+    raise RuntimeError(T('The service keeps refusing the parameters of the request', '介面一直拒絕這次請求的引數', '接口一直拒绝这次请求的参数'))
 
 
 def parse_reply(content):
@@ -317,7 +370,7 @@ def parse_reply(content):
     m = re.search(r'\{.*\}', content, re.S)
     if m:
         return json.loads(m.group(0))
-    raise ValueError('找不到 JSON 物件')
+    raise ValueError(T('no JSON object found', '找不到 JSON 物件', '找不到 JSON 对象'))
 
 
 def chat(cfg, model, system, user, max_tokens, effort, timeout, history=()):
@@ -336,12 +389,15 @@ def chat(cfg, model, system, user, max_tokens, effort, timeout, history=()):
             choice = data['choices'][0]
             content = choice['message'].get('content') or ''
         except (KeyError, IndexError, TypeError):
-            raise RuntimeError(f'介面返回的格式不對（不是 OpenAI 格式？）：{json.dumps(data, ensure_ascii=False)[:200]}') from None
+            raise RuntimeError(T('Unexpected answer, not in the OpenAI format? ', '介面返回的格式不對（不是 OpenAI 格式？）：',
+                                 '接口返回的格式不对（不是 OpenAI 格式？）：')
+                               + json.dumps(data, ensure_ascii=False)[:200]) from None
         try:
             return parse_reply(content)
         except ValueError as e:
-            err = f'AI 返回的不是有效 JSON（finish_reason={choice.get("finish_reason")}，{len(content)} 字）：{e}'
-            print(f'第 {attempt} 次：{err}', file=sys.stderr)
+            err = (T('The AI did not return valid JSON', 'AI 返回的不是有效 JSON', 'AI 返回的不是有效 JSON')
+                   + f' (finish_reason={choice.get("finish_reason")}, {len(content)}): {e}')
+            print(f'#{attempt}: {err}', file=sys.stderr)
     raise RuntimeError(err)
 
 
@@ -905,10 +961,14 @@ def retry_note(bad):
 
 
 def lang_hint_for(query, field):
-    """回答語言跟隨提問：不含中文字元就當英文提問（只寫在 system 裡時模型常忽略，所以在使用者訊息末尾再明確一次）。"""
-    if not re.search(r'[㐀-鿿]', query):
-        return f'\n\n(Write {field} in English.)'
-    return f'\n\n（{field} 請跟隨提問語言，繁體提問用繁體中文、簡體提問用簡體中文。）'
+    """回答語言跟隨提問（只寫在 system 裡時模型常忽略，所以在使用者訊息末尾再明確一次）：
+    全是 ASCII 的當英文；有漢字、沒有假名的是中文；別的（日文、韓文、俄文……）照提問的語言。
+    <佔位> 也跟著：系統提示是中文的，不說的話英文提問也會給出 <容器名>。"""
+    if query.isascii():
+        return f'\n\n(Write {field} and every <placeholder> in English.)'
+    if re.search(r'[㐀-鿿]', query) and not re.search(r'[぀-ヿ]', query):
+        return f'\n\n（{field} 請跟隨提問語言，繁體提問用繁體中文、簡體提問用簡體中文。）'
+    return f'\n\n(Write {field} and every <placeholder> in the language of the question.)'
 
 
 def cmd_ask(args):
@@ -932,7 +992,7 @@ def cmd_ask(args):
         system += '\n' + tui_text
         if args.debug:
             print(tui_text, file=sys.stderr)
-    lang_hint = lang_hint_for(args.query, 'every "desc"' if not re.search(r'[㐀-鿿]', args.query) else 'desc')
+    lang_hint = lang_hint_for(args.query, 'desc')
 
     def ask_once(query):
         result = chat(cfg, cfg['model'], system, query + lang_hint, max_tokens=1500, effort='low', timeout=40)
@@ -1004,12 +1064,14 @@ def cmd_chat(args):
         os.remove(args.req)
     except OSError:
         pass
+    global LANG
+    LANG = req.get('lang') or LANG
     cfg = load_config()
     ctx = req.get('ctx') or {}
     ctx.setdefault('env', 'macos' if IS_MAC else 'gitbash')
     query = str(req.get('query', '')).strip()
     if not query:
-        raise RuntimeError('問題是空的')
+        raise RuntimeError(T('The question is empty', '問題是空的', '问题是空的'))
     env_text = build_env_text(ctx, screen_lines=80)
     system = CHAT_SYSTEM.format(env=env_text, tz=local_time_text())
     tui_text = describe_tui(ctx)
@@ -1025,13 +1087,13 @@ def cmd_chat(args):
     ran = [str(c) for c in (req.get('ran') or []) if str(c).strip()]
     if ran:
         user += '\n\n（剛才在終端執行了：' + '；'.join(ran[-5:]) + '。執行結果看【螢幕最近輸出】。）'
-    user += lang_hint_for(query, 'reply 和 desc')
+    user += lang_hint_for(query, '"reply", "desc"')
     history = chat_history(req.get('messages'))
 
     def chat_once(text):
         result = chat(cfg, cfg['model'], system, text, max_tokens=2000, effort='low', timeout=60, history=history)
         if not isinstance(result, dict):
-            raise RuntimeError('AI 返回的 JSON 不是物件')
+            raise RuntimeError(T('The AI returned JSON that is not an object', 'AI 返回的 JSON 不是物件', 'AI 返回的 JSON 不是对象'))
         commands, bad = check_commands(ctx, result.get('commands'))
         return str(result.get('reply', '')).strip(), commands, bad
 
@@ -1044,7 +1106,7 @@ def cmd_chat(args):
     if args.debug and bad:
         print('剔除：' + json.dumps(bad, ensure_ascii=False), file=sys.stderr)
     if not reply and not commands:
-        raise RuntimeError('AI 沒有給出回答')
+        raise RuntimeError(T('The AI gave no answer', 'AI 沒有給出回答', 'AI 没有给出回答'))
     return {'ok': True, 'reply': reply, 'commands': commands[:5], 'dropped': len(bad)}
 
 
@@ -1092,10 +1154,10 @@ ANALYZE_SYSTEM = """你幫使用者整理終端常用命令，生成命令面板
 - 找出真正常用、值得收藏的命令，按用途分 3~8 組，每組 3~15 條；忽略 cd/ls/clear/exit 這類過於簡單的命令和明顯的打錯。
 - 相似命令合併成通用寫法，變化部分用 <尖括號> 佔位（如 docker logs -f <容器名>）。
 - 使用者已有的手寫命令（下面列出）不要重複收錄。
-- group：繁體中文分組名，以「AI·」開頭；env：適用環境陣列，取值 linux / gitbash / pwsh / macos，通用指令可省略。
-- name：繁體中文簡短名稱（≤12 字）；run：唯讀且無需填引數的指令為 true，其餘為 false。
+- group：分組名，用{lang}，以「AI·」開頭；env：適用環境陣列，取值 linux / gitbash / pwsh / macos，通用指令可省略。
+- name：簡短名稱，用{lang}（中文 ≤12 字，英文 ≤5 個詞）；run：唯讀且無需填引數的指令為 true，其餘為 false。
 - 只輸出 JSON：{"groups":[{"group":"AI·...","env":["linux"],"items":[{"name":"...","cmd":"...","run":false}]}],
-  "summary":"用 2~4 句繁體中文總結使用者的指令使用習慣與建議"}"""
+  "summary":"用{lang}寫 2~4 句，總結使用者的指令使用習慣與建議"}"""
 
 
 def lua_str(s):
@@ -1105,8 +1167,8 @@ def lua_str(s):
 
 def write_ai_snippets(groups, summary):
     out = [
-        '-- 由 snip_ai.py analyze 自動生成，請勿手改（下次分析會覆蓋）',
-        f'-- 生成時間：{time.strftime("%Y-%m-%d %H:%M:%S")}',
+        '-- Written by snip_ai.py analyze, and again the next time: do not edit',
+        f'-- {time.strftime("%Y-%m-%d %H:%M:%S")}',
     ]
     for line in (summary or '').splitlines():
         out.append('-- ' + line)
@@ -1114,7 +1176,7 @@ def write_ai_snippets(groups, summary):
     for g in groups:
         env = [e for e in g.get('env') or [] if e in VALID_ENVS]
         env_part = (', env = { ' + ', '.join(lua_str(e) for e in env) + ' }') if env else ''
-        out.append(f'  {{ group = {lua_str(str(g.get("group", "AI·未命名")))}{env_part}, items = {{')
+        out.append(f'  {{ group = {lua_str(str(g.get("group", "AI")))}{env_part}, items = {{')
         for it in g.get('items', []):
             cmd = str(it.get('cmd', '')).strip()
             if not cmd:
@@ -1131,7 +1193,7 @@ def write_ai_snippets(groups, summary):
 
 def cmd_analyze(args):
     cfg = load_config()
-    print('讀取命令歷史…')
+    print(T('Reading the history of commands…', '讀取命令歷史…', '读取命令历史…'))
     raw = read_history()
     counter = collections.Counter()
     dropped = 0
@@ -1149,9 +1211,12 @@ def cmd_analyze(args):
             usage[(u.get('env') or '?', s)] += 1
 
     top = counter.most_common(400)
-    print(f'歷史 {len(raw)} 行，去重後 {len(counter)} 條，跳過噪聲或可能含金鑰的 {dropped} 行；面板使用記錄 {sum(usage.values())} 次')
+    print(T('History: {} lines, {} different commands, {} skipped as noise or possible secrets; used from the panel: {}',
+            '歷史 {} 行，去重後 {} 條，跳過噪聲或可能含金鑰的 {} 行；面板使用記錄 {} 次',
+            '历史 {} 行，去重后 {} 条，跳过噪声或可能含密钥的 {} 行；面板使用记录 {} 次')
+          .format(len(raw), len(counter), dropped, sum(usage.values())))
     if not top and not usage:
-        print('沒有可分析的命令。')
+        print(T('There are no commands to look at.', '沒有可分析的命令。', '没有可分析的命令。'))
         return {'ok': False, 'error': 'empty'}
 
     existing = ''
@@ -1168,29 +1233,34 @@ def cmd_analyze(args):
     payload = '\n'.join(parts)
     with open(os.path.join(AI_DIR, 'last_payload.txt'), 'w', encoding='utf-8', newline='\n') as f:
         f.write(payload)
-    print(f'將傳送 {len(top)} 條歷史命令 + {len(usage)} 條面板記錄到 {service_name(cfg)}（{cfg["analyze_model"]}）'
-          f'（內容已存 ~/.wezterm-ai/last_payload.txt，可先檢查）')
+    print(T('{} commands of the history and {} of the panel will be sent to {} ({}). '
+            'What is sent is in ~/.wezterm-ai/last_payload.txt, if you want to check it first',
+            '將傳送 {} 條歷史命令 + {} 條面板記錄到 {}（{}）（內容已存 ~/.wezterm-ai/last_payload.txt，可先檢查）',
+            '将发送 {} 条历史命令 + {} 条面板记录到 {}（{}）（内容已存 ~/.wezterm-ai/last_payload.txt，可先检查）')
+          .format(len(top), len(usage), service_name(cfg), cfg['analyze_model']))
     if args.pause:
         try:
-            input('按 Enter 繼續，Ctrl+C 取消… ')
+            input(T('Enter to go on, Ctrl+C to cancel… ', '按 Enter 繼續，Ctrl+C 取消… ', '按 Enter 继续，Ctrl+C 取消… '))
         except (KeyboardInterrupt, EOFError):
-            print('\n已取消。')
+            print('\n' + T('Cancelled.', '已取消。', '已取消。'))
             return {'ok': False, 'error': 'cancelled'}
 
-    print(f'呼叫 {cfg["analyze_model"]} 分析中（通常 20~60 秒）…')
+    print(T('{} is working on it, usually for 20 to 60 seconds…', '呼叫 {} 分析中（通常 20~60 秒）…', '正在用 {} 分析（通常 20~60 秒）…')
+          .format(cfg['analyze_model']))
     t = time.time()
     who = ('使用者環境：macOS 本機（zsh）+ 可能經 SSH 連線的 Linux 伺服器。本機命令用 zsh/bash 寫法和 macOS 自帶的 BSD 工具。'
            if IS_MAC else
            '使用者環境：Windows 本機（預設 shell 是 Git Bash，MSYS2 執行時）+ 可能經 SSH 連線的 Linux 伺服器。\n'
            "本機命令一律用 bash 寫法；只有 Windows 專屬操作才用 pwsh -NoProfile -Command '...'（外層單引號）。")
-    result = chat(cfg, cfg['analyze_model'], ANALYZE_SYSTEM.replace('{who}', who), payload,
+    result = chat(cfg, cfg['analyze_model'], ANALYZE_SYSTEM.replace('{who}', who).replace('{lang}', T('英文', '繁體中文', '簡體中文')), payload,
                   max_tokens=16000, effort='high', timeout=300)
     groups = result.get('groups') or []
     write_ai_snippets(groups, result.get('summary', ''))
-    print(f'完成（{time.time() - t:.0f} 秒）：生成 {len(groups)} 個分組，'
-          f'{sum(len(g.get("items", [])) for g in groups)} 條命令 → {AI_SNIPPETS_FILE}')
+    print(T('Done in {:.0f} s: {} groups, {} commands → {}', '完成（{:.0f} 秒）：生成 {} 個分組，{} 條命令 → {}',
+            '完成（{:.0f} 秒）：生成 {} 个分组，{} 条命令 → {}')
+          .format(time.time() - t, len(groups), sum(len(g.get('items', [])) for g in groups), AI_SNIPPETS_FILE))
     if result.get('summary'):
-        print('\n習慣總結：\n' + result['summary'])
+        print('\n' + result['summary'])
     return {'ok': True}
 
 
@@ -1267,7 +1337,7 @@ def check_connection(cfg):
 
 def key_tail(key):
     """只顯示開頭 3 個和最後 4 個字元，例如 sk-…a1b2；不帶括號，括號由顯示它的地方加。"""
-    return key[:3] + '…' + key[-4:] if len(key) > 12 else '太短，可能填錯了'
+    return key[:3] + '…' + key[-4:] if len(key) > 12 else T('too short, is it right?', '太短，可能填錯了', '太短，可能填错了')
 
 
 def set_env_values(path, updates):
@@ -1326,9 +1396,9 @@ def cmd_models(args):
     # 查模型列表只要地址和 key：還沒選模型時正要從列表裡挑
     cfg = load_config(require_key=False)
     if not cfg['base_url']:
-        raise RuntimeError(NO_URL_MESSAGE)
+        raise no_url()
     if not cfg['api_key']:
-        raise RuntimeError(NO_KEY_MESSAGE)
+        raise no_key()
     models, others = list_models_split(cfg)
     return {'ok': True, 'models': models, 'others': others, 'model': cfg['model'],
             'analyze_model': cfg['analyze_model']}
@@ -1356,12 +1426,15 @@ def cmd_set(args):
     if args.base_url is not None:
         url = norm_url(args.base_url)
         if not re.fullmatch(r'https?://[^\s/]+(/\S*)?', url):
-            raise RuntimeError('介面位址要以 http:// 或 https:// 開頭，例如 https://api.openai.com/v1')
+            raise RuntimeError(T(
+                'The address must start with http:// or https://, such as https://api.openai.com/v1',
+                '介面位址要以 http:// 或 https:// 開頭，例如 https://api.openai.com/v1',
+                '接口地址要以 http:// 或 https:// 开头，例如 https://api.openai.com/v1'))
         updates['AI_BASE_URL'] = url
     if args.model is not None:
         model = args.model.strip()
         if not re.fullmatch(r'\S+', model):
-            raise RuntimeError('模型名不能有空格，例如 gpt-4o-mini、claude-sonnet-4')
+            raise RuntimeError(T('The name of a model has no spaces', '模型名不能有空格', '模型名不能有空格'))
         updates['AI_MODEL'] = model
     if args.analyze_model is not None:
         updates['AI_ANALYZE_MODEL'] = args.analyze_model.strip() or None
@@ -1371,10 +1444,13 @@ def cmd_set(args):
             key = f.read().strip()
         os.remove(args.api_key_file)
         if not re.fullmatch(r'[\x21-\x7e]{3,}', key):
-            raise RuntimeError('這不像 API Key：應該是一串沒有空格的英文字母、數字和符號')
+            raise RuntimeError(T(
+                "This doesn't look like an API key: letters, digits and symbols without spaces",
+                '這不像 API Key：應該是一串沒有空格的英文字母、數字和符號',
+                '这不像 API Key：应该是一串没有空格的英文字母、数字和符号'))
         updates['AI_API_KEY'] = key
     if not updates:
-        raise RuntimeError('沒有要改的設定')
+        raise RuntimeError(T('Nothing to change', '沒有要改的設定', '没有要改的设置'))
     if os.path.exists(path):
         if args.api_key_file or args.reset:
             backup = path + '.bak-' + time.strftime('%Y-%m-%d-%H%M')
@@ -1385,7 +1461,7 @@ def cmd_set(args):
         # 第一次改：建 .env，只有自己能讀
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, 'w', encoding='utf-8', newline='\n') as f:
-            f.write('# WezTerm AI 助手的設定（OpenAI 相容介面），由設定頁寫入；沒寫的項用程式自帶的預設值\n')
+            f.write('# The AI of WezTerm (OpenAI-compatible), written by its settings; what is not here has the default\n')
         if os.name != 'nt':
             os.chmod(path, 0o600)
     if os.path.exists(path):
@@ -1435,17 +1511,18 @@ def main():
         try:
             print(json.dumps(json_modes[args.mode](args), ensure_ascii=False))
         except Exception as e:  # 給 Lua 端統一的錯誤格式
-            print(json.dumps({'ok': False, 'error': str(e)}, ensure_ascii=False))
+            code = {'code': 'setup'} if isinstance(e, SetupError) else {}
+            print(json.dumps({'ok': False, 'error': str(e), **code}, ensure_ascii=False))
     else:
         code = 0
         try:
             cmd_analyze(args)
         except Exception as e:
-            print(f'分析失敗：{e}')
+            print(T('It failed: ', '分析失敗：', '分析失败：') + str(e))
             code = 1
         if args.pause:
             try:
-                input('\n按 Enter 關閉… ')
+                input('\n' + T('Enter to close… ', '按 Enter 關閉… ', '按 Enter 关闭… '))
             except (KeyboardInterrupt, EOFError):
                 pass
         sys.exit(code)

@@ -19,7 +19,7 @@ use crate::termwindow::render::fancy_tab_bar::{border_follows_bg, rounded_corner
 use crate::termwindow::{UIItem, UIItemType};
 use crate::utilsprites::RenderMetrics;
 use config::keyassignment::ClipboardCopyDestination;
-use config::{ConfigHandle, Dimension, TabBarColors};
+use config::{ConfigHandle, Dimension, RgbaColor, TabBarColors};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -51,6 +51,9 @@ use icons::*;
 
 /// Sizes in pixels at 96 dpi
 const STRIP_WIDTH: f32 = 40.;
+/// Beside cards (content_card_gap), where the buttons stand on the color
+/// around them
+const CARD_STRIP_WIDTH: f32 = 46.;
 const VIEW_BUTTON: f32 = 30.;
 const MIN_PANEL_WIDTH: f32 = 160.;
 const MAX_PANEL_WIDTH: f32 = 900.;
@@ -198,6 +201,14 @@ fn ui_scale(config: &ConfigHandle, dpi: usize) -> f32 {
     dpi as f32 / 96. * text
 }
 
+fn strip_width(config: &ConfigHandle, scale: f32) -> f32 {
+    if config.content_card_gap > 0. {
+        (CARD_STRIP_WIDTH * scale).round()
+    } else {
+        (STRIP_WIDTH * scale).round()
+    }
+}
+
 /// The width the sidebar takes from the terminal, in pixels
 fn reserved_width(
     config: &ConfigHandle,
@@ -209,7 +220,7 @@ fn reserved_width(
         return 0;
     }
     let scale = ui_scale(config, dpi);
-    let strip = (STRIP_WIDTH * scale).round();
+    let strip = strip_width(config, scale);
     let panel = if sidebar.expanded {
         (sidebar.width * scale).round()
     } else {
@@ -233,48 +244,135 @@ fn is_light(c: LinearRgba) -> bool {
     0.2126 * c.0 + 0.7152 * c.1 + 0.0722 * c.2 > 0.3
 }
 
-/// The background and text of something filled with the accent: on a dark
-/// sidebar `amount` of it with the palette's white; on a light one the
-/// accent itself with white, the "white" of a light palette being a gray
-/// (261204)
-fn filled(colors: &Colors, fill: LinearRgba, amount: f32) -> (LinearRgba, LinearRgba) {
-    if is_light(colors.bg) {
-        (mix(colors.bg, fill, 0.92), LinearRgba(1., 1., 1., 1.))
-    } else {
-        (mix(colors.bg, fill, amount), colors.ansi[15])
-    }
-}
-
 /// The colors of the sidebar, from those of the tab bar and the palette,
 /// so that it follows the theme
 #[derive(Clone)]
 pub(super) struct Colors {
     pub bg: LinearRgba,
+    /// Lines, and the outlines of menus and swatches
     pub edge: LinearRgba,
+    pub edge_strong: LinearRgba,
     pub text: LinearRgba,
     pub bright: LinearRgba,
+    /// Icons and labels, which come second to the text
+    pub icon: LinearRgba,
+    /// Small print
     pub dim: LinearRgba,
+    /// Under the mouse; boxes to type into, the AI's commands
     pub hover: LinearRgba,
     pub selected: LinearRgba,
+    /// Menus
+    pub popup: LinearRgba,
     /// Under selected text, unlike `selected`, which is also the background
     /// of the user's messages
     pub selection: LinearRgba,
     pub accent: LinearRgba,
+    /// Text on the accent
+    pub accent_text: LinearRgba,
+    /// Errors, and what deletes or can do harm
+    pub danger: LinearRgba,
     /// ANSI colors 0-15, for the icons of files
     pub ansi: Vec<LinearRgba>,
 }
 
 /// What the views build their part of the sidebar with
+#[derive(Clone)]
 pub(super) struct Kit {
     pub font: Rc<LoadedFont>,
     pub metrics: RenderMetrics,
+    /// The font of small print and that of commands, see small() and code()
+    pub small_font: Rc<LoadedFont>,
+    pub code_font: Rc<LoadedFont>,
     pub colors: Colors,
     pub scale: f32,
     pub zindex: i8,
     pub line_width: isize,
 }
 
+/// The radius of what is inside a card: rows, buttons, boxes
+pub(super) const RADIUS: f32 = 6.;
+
 impl Kit {
+    pub fn new(
+        term: &crate::TermWindow,
+        colors: Colors,
+        scale: f32,
+        zindex: i8,
+    ) -> anyhow::Result<Self> {
+        let font = term.fonts.sidebar_font()?;
+        Ok(Self {
+            metrics: RenderMetrics::with_font_metrics(&font.metrics()),
+            font,
+            small_font: term.fonts.sidebar_small_font()?,
+            code_font: term.fonts.sidebar_code_font()?,
+            colors,
+            scale,
+            zindex,
+            line_width: (1.3 * scale).round().max(1.) as isize,
+        })
+    }
+
+    fn with_font(&self, font: &Rc<LoadedFont>) -> Self {
+        Self {
+            font: Rc::clone(font),
+            metrics: RenderMetrics::with_font_metrics(&font.metrics()),
+            ..self.clone()
+        }
+    }
+
+    /// For small print
+    pub fn small(&self) -> Self {
+        self.with_font(&self.small_font)
+    }
+
+    /// For commands, in the terminal's font
+    pub fn code(&self) -> Self {
+        self.with_font(&self.code_font)
+    }
+
+    /// For what is drawn on a hovered row: its buttons stand out from it
+    pub fn on_hover(&self) -> Self {
+        let mut kit = self.clone();
+        kit.colors.hover = kit.colors.selected;
+        kit
+    }
+
+    /// A line of text that ends with an ellipsis where `width` does,
+    /// centered in a row from `y`, `height` tall
+    #[allow(clippy::too_many_arguments)]
+    pub fn text(
+        &self,
+        term: &crate::TermWindow,
+        text: &str,
+        color: LinearRgba,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+    ) -> anyhow::Result<ComputedElement> {
+        let mut element = Element::new(&self.font, ElementContent::Text(text.to_string()))
+            // A pixel more: what was measured can come out a fraction short,
+            // and the text would lose its end to the dots
+            .max_width(Some(Dimension::Pixels(width.max(0.).ceil() + 1.)))
+            .colors(ElementColors {
+                border: BorderColor::default(),
+                bg: LinearRgba::TRANSPARENT.into(),
+                text: color.into(),
+            });
+        element.ellipsis = true;
+        let cell = self.cell_height();
+        self.layout(
+            term,
+            &element,
+            euclid::rect(
+                x,
+                y + ((height - cell) / 2.).round(),
+                width.max(0.) + self.px(4.),
+                cell,
+            ),
+        )
+    }
+
     pub fn layout(
         &self,
         term: &crate::TermWindow,
@@ -411,7 +509,7 @@ impl Kit {
             .colors(colors)
             .hover_colors(Some(hover))
             .item_type(UIItemType::Sidebar(item));
-        element.border_corners = Some(rounded_corners(Dimension::Pixels(self.px(5.))));
+        element.border_corners = Some(rounded_corners(Dimension::Pixels(self.px(RADIUS))));
         element
     }
 }
@@ -419,6 +517,23 @@ impl Kit {
 impl crate::TermWindow {
     pub fn file_sidebar_visible(&self) -> bool {
         self.config.file_sidebar && self.file_sidebar.visible
+    }
+
+    /// Whether the sidebar shows with its panel put in
+    pub fn file_sidebar_is_strip_only(&self) -> bool {
+        self.file_sidebar_visible() && !self.file_sidebar.expanded
+    }
+
+    /// The background of the panel
+    pub fn file_sidebar_surface_color(&self) -> LinearRgba {
+        self.config
+            .ui_colors
+            .as_ref()
+            .and_then(|c| c.surface)
+            .unwrap_or(self.config.resolved_palette.background.unwrap_or_else(|| {
+                wezterm_term::color::ColorPalette::default().background.into()
+            }))
+            .to_linear()
     }
 
     pub fn file_sidebar_reserved_width(&self, dpi: usize, window_width: usize) -> usize {
@@ -446,7 +561,7 @@ impl crate::TermWindow {
             self.dimensions.pixel_height as f32 - border.bottom.get() as f32 - bottom_bar;
         let right = self.dimensions.pixel_width as f32 - border.right.get() as f32;
         let height = (bottom - top).max(0.);
-        let strip_width = (STRIP_WIDTH * scale).round();
+        let strip_width = strip_width(&self.config, scale);
         let strip = euclid::rect(right - strip_width, top, strip_width, height);
 
         let sidebar = &self.file_sidebar;
@@ -459,7 +574,12 @@ impl crate::TermWindow {
             None
         }
         .filter(|w| *w > 0.)
-        .map(|w| euclid::rect(strip.min_x() - w, top, w, height));
+        .map(|w| {
+            let insets = self.content_card_insets(self.dimensions.dpi);
+            let y = top + insets.top as f32;
+            let height = (bottom - insets.bottom as f32 - y).max(0.);
+            euclid::rect(strip.min_x() - w, y, w, height)
+        });
 
         Some(SidebarGeometry {
             strip,
@@ -489,23 +609,39 @@ impl crate::TermWindow {
         let ansi: Vec<LinearRgba> = (0..16u8)
             .map(|i| palette.resolve_fg(ColorAttribute::PaletteIndex(i)).to_linear())
             .collect();
-        let accent = self
-            .config
-            .file_sidebar_accent_color
-            .map(|c| c.to_linear())
-            .unwrap_or(ansi[12]);
+        let ui = self.config.ui_colors.clone().unwrap_or_default();
+        let cards = self.config.content_card_gap > 0.;
+        let pick = |c: Option<RgbaColor>, default: LinearRgba| {
+            c.map(|c| c.to_linear()).unwrap_or(default)
+        };
+        let accent = pick(
+            ui.accent.or(self.config.file_sidebar_accent_color),
+            ansi[12],
+        );
+        let bg = if cards { self.file_sidebar_surface_color() } else { pick(ui.surface, bg) };
+        let text = pick(ui.text, text);
+        let dim = pick(ui.text_tertiary, mix(bg, text, 0.6));
+        let edge = pick(ui.line, mix(bg, text, 0.16));
         Colors {
             bg,
-            edge: mix(bg, text, 0.16),
+            edge,
+            edge_strong: pick(ui.line_strong, mix(bg, text, 0.22)),
             text,
-            bright,
-            dim: mix(bg, text, 0.6),
-            hover: mix(bg, text, 0.09),
-            selected: mix(bg, accent, 0.2),
+            bright: pick(ui.text, bright),
+            icon: pick(ui.text_secondary, mix(bg, text, 0.75)),
+            dim,
+            hover: pick(ui.raised, mix(bg, text, 0.09)),
+            selected: pick(ui.selected, mix(bg, accent, 0.2)),
+            popup: pick(ui.popup, mix(bg, text, if is_light(bg) { 0. } else { 0.06 })),
             // Mostly grey: the text keeps its color on it, whatever the
             // accent, the bubbles of the user's messages too
             selection: mix(mix(bg, text, 0.28), accent, 0.15),
             accent,
+            danger: pick(ui.danger, ansi[9]),
+            accent_text: pick(
+                ui.accent_text,
+                if is_light(accent) { LinearRgba(0., 0., 0., 1.) } else { LinearRgba(1., 1., 1., 1.) },
+            ),
             ansi,
         }
     }
@@ -519,7 +655,7 @@ impl crate::TermWindow {
         if geometry.panel.is_some() {
             match self.file_sidebar.view {
                 SidebarView::Files => self.files_view_refresh(),
-                SidebarView::Ai => {}
+                SidebarView::Ai => self.file_sidebar.context = self.sidebar_pane_context(),
                 SidebarView::Snippets => {
                     self.file_sidebar.context = self.sidebar_pane_context();
                     self.snippets_view_refresh();
@@ -593,24 +729,16 @@ impl crate::TermWindow {
                 s.hosts.hash_state(&mut hasher);
             }
             SidebarView::Settings => s.settings.hash_state(&mut hasher),
-            SidebarView::Files | SidebarView::Ai => {}
+            SidebarView::Ai => s.context.hash(&mut hasher),
+            SidebarView::Files => {}
         }
         hasher.finish()
     }
 
     fn build_sidebar(&mut self, geometry: &SidebarGeometry) -> anyhow::Result<Vec<ComputedElement>> {
-        let font = self.fonts.sidebar_font()?;
-        let metrics = RenderMetrics::with_font_metrics(&font.metrics());
         let colors = self.file_sidebar_colors();
-        let scale = geometry.scale;
-        let kit = Kit {
-            font,
-            metrics,
-            colors,
-            scale,
-            zindex: 2,
-            line_width: (1.3 * scale).round().max(1.) as isize,
-        };
+        let kit = Kit::new(self, colors, geometry.scale, 2)?;
+        let cards = self.config.content_card_gap > 0.;
         let mut out = vec![];
 
         // ---- The strip: the view buttons from the top, the settings at the
@@ -618,25 +746,35 @@ impl crate::TermWindow {
         let strip = geometry.strip;
         out.push(kit.layout(
             self,
-            &kit.block(&strip, kit.colors.bg, Some(kit.colors.edge))
-                .item_type(UIItemType::Sidebar(SidebarItem::Strip)),
+            &if cards {
+                // On the color around the cards, see paint_content_card
+                kit.block(&strip, LinearRgba::TRANSPARENT, None)
+            } else {
+                kit.block(&strip, kit.colors.bg, Some(kit.colors.edge))
+            }
+            .item_type(UIItemType::Sidebar(SidebarItem::Strip)),
             strip,
         )?);
         let size = kit.px(VIEW_BUTTON);
         let glyph = kit.px(20.);
         let inset = ((strip.width() - size) / 2.).round();
-        let mut y = strip.min_y() + kit.px(8.);
+        let mut y = strip.min_y() + kit.px(6.);
         let panel_shown = geometry.panel.is_some();
+        // The button of the view shown is as light as the cards
+        let mut active_kit = kit.clone();
+        if cards {
+            active_kit.colors.hover = kit.colors.bg;
+        }
         for &view in SidebarView::ALL {
             let active = view == self.file_sidebar.view;
-            let color = if active && panel_shown {
-                kit.colors.accent
+            let (button_kit, color) = if active && panel_shown {
+                (&active_kit, kit.colors.accent)
             } else {
-                kit.colors.dim
+                (&kit, kit.colors.icon)
             };
             out.push(kit.layout(
                 self,
-                &kit.button(
+                &button_kit.button(
                     view.icon(),
                     size,
                     glyph,
@@ -646,20 +784,20 @@ impl crate::TermWindow {
                 ),
                 euclid::rect(strip.min_x() + inset, y, size, size),
             )?);
-            y += size + kit.px(4.);
+            y += size + kit.px(6.);
         }
         let settings_y = strip.max_y() - kit.px(8.) - size;
         let settings_on = panel_shown && self.file_sidebar.view == SidebarView::Settings;
         out.push(kit.layout(
             self,
-            &kit.button(
+            &if settings_on { &active_kit } else { &kit }.button(
                 SETTINGS,
                 size,
-                kit.px(18.),
+                glyph,
                 if settings_on {
                     kit.colors.accent
                 } else {
-                    kit.colors.dim
+                    kit.colors.icon
                 },
                 settings_on,
                 SidebarItem::View(SidebarView::Settings),
@@ -674,31 +812,33 @@ impl crate::TermWindow {
         };
         out.push(kit.layout(
             self,
-            &kit.block(&panel, kit.colors.bg, Some(kit.colors.edge))
-                .item_type(UIItemType::Sidebar(SidebarItem::Panel)),
+            &if cards {
+                kit.block(&panel, LinearRgba::TRANSPARENT, None)
+            } else {
+                kit.block(&panel, kit.colors.bg, Some(kit.colors.edge))
+            }
+            .item_type(UIItemType::Sidebar(SidebarItem::Panel)),
             panel,
         )?);
         // Inside the edge
-        let content = euclid::rect(
-            panel.min_x() + 1.,
-            panel.min_y(),
-            panel.width() - 1.,
-            panel.height(),
-        );
+        let content = if cards {
+            euclid::rect(
+                panel.min_x() + 1.,
+                panel.min_y() + kit.px(4.),
+                panel.width() - 2.,
+                (panel.height() - kit.px(4.) - 1.).max(0.),
+            )
+        } else {
+            euclid::rect(
+                panel.min_x() + 1.,
+                panel.min_y(),
+                panel.width() - 1.,
+                panel.height(),
+            )
+        };
         match self.file_sidebar.view {
             SidebarView::Files => out.extend(self.build_files_view(&kit, content)?),
-            SidebarView::Ai => {
-                let code_font = self.fonts.sidebar_code_font()?;
-                let code_kit = Kit {
-                    metrics: RenderMetrics::with_font_metrics(&code_font.metrics()),
-                    font: code_font,
-                    colors: kit.colors.clone(),
-                    scale: kit.scale,
-                    zindex: kit.zindex,
-                    line_width: kit.line_width,
-                };
-                out.extend(self.build_ai_view(&kit, &code_kit, content)?)
-            }
+            SidebarView::Ai => out.extend(self.build_ai_view(&kit, &kit.code(), content)?),
             SidebarView::Snippets => out.extend(self.build_snippets_view(&kit, content)?),
             SidebarView::Hosts => out.extend(self.build_hosts_view(&kit, content)?),
             SidebarView::Settings => out.extend(self.build_settings_view(&kit, content)?),
@@ -707,18 +847,25 @@ impl crate::TermWindow {
         // The left edge, to drag the panel wider or narrower; last, so that
         // it wins over what is under it
         let resizer_width = kit.px(RESIZER_WIDTH);
-        let resizer = euclid::rect(
-            panel.min_x() - resizer_width / 2.,
-            panel.min_y(),
-            resizer_width,
-            panel.height(),
-        );
+        let gap = crate::termwindow::render::card::card_gap(&self.config, self.dimensions.dpi) as f32;
+        let resizer = if gap > 0. {
+            // The gap between the cards, with a line in the middle of it
+            // under the mouse
+            euclid::rect(panel.min_x() - gap, panel.min_y(), gap, panel.height())
+        } else {
+            euclid::rect(
+                panel.min_x() - resizer_width / 2.,
+                panel.min_y(),
+                resizer_width,
+                panel.height(),
+            )
+        };
         out.push(kit.layout(
             self,
             &kit.block(&resizer, LinearRgba::TRANSPARENT, None)
                 .hover_colors(Some(ElementColors {
                     border: BorderColor::default(),
-                    bg: kit.colors.accent.mul_alpha(0.6).into(),
+                    bg: kit.colors.accent.mul_alpha(if gap > 0. { 0.35 } else { 0.6 }).into(),
                     text: kit.colors.text.into(),
                 }))
                 .item_type(UIItemType::Sidebar(SidebarItem::Resizer)),

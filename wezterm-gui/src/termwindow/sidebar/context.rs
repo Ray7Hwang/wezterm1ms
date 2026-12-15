@@ -1,18 +1,11 @@
 //! What the sidebar knows of the pane it works on, the active pane of the
 //! window: which tab and pane it is, its environment (the commands view
 //! puts the groups for it first), its directory or program, and the host
-//! the hosts view connected it to. The bar at the top of the commands and
-//! hosts views shows it, so that it is clear where a command will go.
+//! the hosts view connected it to. place() names it in a word, for the
+//! small print that tells where a command will go.
 
-use super::Kit;
-use super::SidebarItem;
-use crate::termwindow::box_model::*;
-use crate::termwindow::UIItemType;
-use config::Dimension;
 use mux::pane::{CachePolicy, Pane, PaneId};
 use std::sync::Arc;
-use window::color::LinearRgba;
-use window::RectF;
 
 #[derive(Debug, Clone, Default, Hash, PartialEq, Eq)]
 pub(super) struct PaneContext {
@@ -37,7 +30,7 @@ pub(super) fn env_label(env: &str) -> &'static str {
         "gitbash" => "Git Bash",
         "pwsh" => "PowerShell",
         "macos" => "macOS",
-        _ => "通用",
+        _ => config::t!("Any", "通用", "通用"),
     }
 }
 
@@ -180,76 +173,30 @@ impl crate::TermWindow {
             }),
         }
     }
+}
 
-    /// The bar of the pane the sidebar works on
-    pub(super) fn build_context_bar(
-        &mut self,
-        kit: &Kit,
-        rect: RectF,
-        item: SidebarItem,
-    ) -> anyhow::Result<Vec<ComputedElement>> {
-        let ctx = self.file_sidebar.context.clone();
-        let colors = kit.colors.clone();
-        let cell_height = kit.cell_height();
-        let mut out = vec![];
-        let bg = super::mix(colors.bg, colors.text, 0.045);
-        out.push(kit.layout(
-            self,
-            &super::field::rounded(kit, &rect, bg, kit.px(6.))
-                .item_type(UIItemType::Sidebar(item)),
-            rect,
-        )?);
-        if ctx.pane_id.is_none() {
-            return Ok(out);
+impl PaneContext {
+    /// What the user would call the pane: its host, the program in it or
+    /// the folder it is in, with its number when the tab has several
+    pub fn place(&self) -> String {
+        let folder = self
+            .cwd
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let name = match &self.host {
+            Some((name, _)) => name.clone(),
+            None if !self.program.is_empty() => self.program.clone(),
+            None if !folder.is_empty() => folder,
+            None => config::tf!("Tab {}", "標籤 {}", "标签 {}", self.tab),
+        };
+        if self.panes > 1 {
+            config::tf!("{name} (pane {})", "{name}（窗格 {}）", "{name}（窗格 {}）", self.pane)
+        } else {
+            name
         }
-        let place = if ctx.panes > 1 {
-            format!("標籤 {} · 窗格 {}/{}", ctx.tab, ctx.pane, ctx.panes)
-        } else {
-            format!("標籤 {}", ctx.tab)
-        };
-        let detail = match &ctx.host {
-            Some((name, target)) => format!("{name} · {target}"),
-            None if !ctx.program.is_empty() => {
-                format!("{} · 執行 {}", env_label(ctx.env), ctx.program)
-            }
-            None if !ctx.cwd.is_empty() => format!("{} · {}", env_label(ctx.env), ctx.cwd),
-            None => env_label(ctx.env).to_string(),
-        };
-        let dot_color = if ctx.host.is_some() {
-            colors.ansi[10]
-        } else {
-            colors.accent
-        };
-        let text_colors = |c: LinearRgba| ElementColors {
-            border: BorderColor::default(),
-            bg: LinearRgba::TRANSPARENT.into(),
-            text: c.into(),
-        };
-        let dot = kit.px(6.);
-        let left = rect.min_x() + kit.px(9.);
-        let y = rect.min_y() + ((rect.height() - cell_height) / 2.).floor();
-        let dot_rect = euclid::rect(
-            left,
-            rect.min_y() + ((rect.height() - dot) / 2.).round(),
-            dot,
-            dot,
-        );
-        out.push(kit.layout(self, &kit.icon(super::icons::DOT, dot, dot_color), dot_rect)?);
-        let x = dot_rect.max_x() + kit.px(7.);
-        let place_width = self.sidebar_measure(kit, &place);
-        out.push(kit.layout(
-            self,
-            &Element::new(&kit.font, ElementContent::Text(place)).colors(text_colors(colors.bright)),
-            euclid::rect(x, y, place_width + kit.px(2.), cell_height),
-        )?);
-        let x = x + place_width + kit.px(10.);
-        let width = (rect.max_x() - kit.px(8.) - x).max(0.);
-        let mut detail = Element::new(&kit.font, ElementContent::Text(detail))
-            .max_width(Some(Dimension::Pixels(width)))
-            .colors(text_colors(colors.dim));
-        detail.ellipsis = true;
-        out.push(kit.layout(self, &detail, euclid::rect(x, y, width + kit.px(2.), cell_height))?);
-        Ok(out)
     }
 }
 

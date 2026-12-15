@@ -9,7 +9,7 @@ use super::icons::*;
 use super::{reveal, Kit, SidebarItem};
 use crate::termwindow::box_model::*;
 use crate::termwindow::{UIItem, UIItemType};
-use config::Dimension;
+use config::{t, tf, Dimension};
 use mux::pane::CachePolicy;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -148,11 +148,13 @@ impl FilesView {
         self.scroll.hash(hasher);
         self.selected.hash(hasher);
         self.hover_row.hash(hasher);
+        self.git.branch.hash(hasher);
     }
 
     fn set_root(&mut self, root: Option<PathBuf>) {
         if root != self.root {
             self.root = root;
+            self.git.branch = None;
             self.scroll = 0;
             self.hover_row = None;
             self.last_click = None;
@@ -178,7 +180,7 @@ impl FilesView {
         let root = match self.root.clone() {
             Some(root) => root,
             None => {
-                self.message = Some("這個窗格沒有報告工作目錄".to_string());
+                self.message = Some(t!("This pane doesn't report its folder", "這個窗格沒有報告工作目錄", "这个窗格没有报告工作目录").to_string());
                 return;
             }
         };
@@ -190,7 +192,7 @@ impl FilesView {
         let mut rows = vec![];
         self.add_rows(&root, 0, &expanded, &mut rows);
         if rows.is_empty() {
-            self.message = Some("空資料夾".to_string());
+            self.message = Some(t!("Empty folder", "空資料夾", "空文件夹").to_string());
         }
         self.rows = rows;
         // Drop the listings of directories no longer shown
@@ -290,7 +292,7 @@ fn read_listing(dir: &Path) -> Listing {
             });
         }
         Err(err) => {
-            error = Some(format!("讀不了 {}：{}", dir.display(), err));
+            error = Some(tf!("Cannot read {}: {}", "讀不了 {}：{}", "读不了 {}：{}", dir.display(), err));
         }
     }
     Listing {
@@ -314,21 +316,6 @@ fn is_hidden_by_attributes(entry: &std::fs::DirEntry) -> bool {
 #[cfg(not(windows))]
 fn is_hidden_by_attributes(_entry: &std::fs::DirEntry) -> bool {
     false
-}
-
-/// The ANSI color for the icon of a file, by its kind: scripts green,
-/// documents blue, data yellow, pictures magenta; None for the rest
-fn file_color_index(name: &str) -> Option<usize> {
-    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
-    Some(match ext.as_str() {
-        "sh" | "bash" | "zsh" | "ps1" | "bat" | "cmd" | "py" | "lua" | "js" | "ts" | "rs"
-        | "go" | "rb" | "pl" | "exe" => 10,
-        "md" | "txt" | "html" | "htm" | "pdf" | "doc" | "docx" | "rst" => 12,
-        "json" | "toml" | "yaml" | "yml" | "ini" | "conf" | "cfg" | "xml" | "csv" | "env"
-        | "lock" => 11,
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "svg" | "ico" | "bmp" | "mp4" | "mov" => 13,
-        _ => return None,
-    })
 }
 
 fn percent_decode(s: &str) -> String {
@@ -496,10 +483,10 @@ impl crate::TermWindow {
             (REFRESH, HeaderButton::Refresh),
         ];
         let button = kit.px(26.);
-        let gap = kit.px(4.);
+        let gap = kit.px(2.);
         let buttons_width =
             header_buttons.len() as f32 * button + (header_buttons.len() - 1) as f32 * gap;
-        let margin = kit.px(10.);
+        let margin = kit.px(12.);
         let root_name = match &files.root {
             Some(root) => root
                 .file_name()
@@ -507,29 +494,40 @@ impl crate::TermWindow {
                 .unwrap_or_else(|| root.display().to_string()),
             None => String::new(),
         };
-        let name_width = (area.width() - buttons_width - 2. * margin).max(0.);
-        let mut name = Element::new(&kit.font, ElementContent::Text(root_name))
-            .display(DisplayType::Block)
-            .min_height(Some(Dimension::Pixels(header_height)))
-            .max_width(Some(Dimension::Pixels(name_width + margin + kit.px(4.))))
-            .padding(BoxDimension {
-                left: Dimension::Pixels(margin + kit.px(4.)),
-                right: Dimension::Pixels(kit.px(4.)),
-                top: Dimension::Pixels(text_top(header_height)),
-                ..BoxDimension::default()
-            })
-            .colors(ElementColors {
-                border: BorderColor::default(),
-                bg: LinearRgba::TRANSPARENT.into(),
-                text: colors.bright.into(),
-            })
-            .item_type(item(FilesItem::Header(HeaderButton::Root)));
-        name.ellipsis = true;
+        // The name, with the branch after it in small print; the name goes
+        // first when there is little room
+        let branch = files.git.branch.clone().unwrap_or_default();
+        let name_left = area.min_x() + kit.px(16.);
+        let name_room = (area.max_x() - margin - buttons_width - kit.px(8.) - name_left).max(0.);
+        let name_width = self.sidebar_measure(kit, &root_name).min(name_room);
+        let target = euclid::rect(area.min_x(), area.min_y(), name_room + kit.px(16.), header_height);
         out.push(kit.layout(
             self,
-            &name,
-            euclid::rect(area.min_x(), area.min_y(), name_width + margin, header_height),
+            &kit.block(&target, LinearRgba::TRANSPARENT, None)
+                .item_type(item(FilesItem::Header(HeaderButton::Root))),
+            target,
         )?);
+        out.push(kit.text(
+            self,
+            &root_name,
+            colors.bright,
+            name_left,
+            area.min_y(),
+            name_width,
+            header_height,
+        )?);
+        let branch_room = name_room - name_width - kit.px(8.);
+        if !branch.is_empty() && branch_room > kit.px(24.) {
+            out.push(kit.small().text(
+                self,
+                &branch,
+                colors.dim,
+                name_left + name_width + kit.px(8.),
+                area.min_y() + kit.px(0.5),
+                branch_room,
+                header_height,
+            )?);
+        }
         let mut x = area.max_x() - margin - buttons_width;
         let button_y = area.min_y() + ((header_height - button) / 2.).round();
         for (poly, which) in header_buttons {
@@ -539,7 +537,7 @@ impl crate::TermWindow {
                     poly,
                     button,
                     kit.px(16.),
-                    colors.dim,
+                    colors.icon,
                     false,
                     SidebarItem::Files(FilesItem::Header(which)),
                 ),
@@ -581,11 +579,12 @@ impl crate::TermWindow {
 
         let actions = [(TERMINAL, RowAction::Insert), (REVEAL, RowAction::Reveal)];
         let action_size = (row_height - kit.px(4.)).round();
+        let action_kit = kit.on_hover();
         let inner_gap = kit.px(6.);
         let first = files.scroll;
         let last = (first + page).min(files.rows.len());
         // Rows are inset, so that their rounded backgrounds float
-        let inset = kit.px(6.);
+        let inset = kit.px(8.);
         for idx in first..last {
             let row = &files.rows[idx];
             let y = rows_top + (idx - first) as f32 * row_height;
@@ -615,19 +614,10 @@ impl crate::TermWindow {
                     right: Dimension::Pixels(kit.px(4.)),
                     ..BoxDimension::default()
                 });
-            let (poly, color) = if row.is_dir {
-                (
-                    if row.expanded { FOLDER_OPEN } else { FOLDER },
-                    colors.accent,
-                )
-            } else {
-                (
-                    FILE,
-                    file_color_index(&row.name)
-                        .map(|i| colors.ansi[i])
-                        .unwrap_or(colors.dim),
-                )
-            };
+            // All in one quiet color: what git says of the file is the only
+            // color in the list
+            let poly = if row.is_dir { FILES_VIEW } else { FILE };
+            let color = colors.dim;
             let file_icon = kit.icon(poly, icon, color).padding(BoxDimension {
                 right: Dimension::Pixels(inner_gap),
                 ..BoxDimension::default()
@@ -699,7 +689,7 @@ impl crate::TermWindow {
             .hover_colors(Some(hover_colors))
             .item_type(item(FilesItem::Row(idx)));
             row_element.border_corners =
-                Some(super::rounded_corners(Dimension::Pixels(kit.px(5.))));
+                Some(super::rounded_corners(Dimension::Pixels(kit.px(super::RADIUS))));
             out.push(kit.layout(self, &row_element, rect)?);
 
             if let (false, Some(status), Some(color)) = (hovered, row.git, git_color) {
@@ -740,11 +730,11 @@ impl crate::TermWindow {
                 for (poly, action) in actions {
                     out.push(kit.layout(
                         self,
-                        &kit.button(
+                        &action_kit.button(
                             poly,
                             action_size,
                             kit.px(14.),
-                            colors.text,
+                            colors.icon,
                             false,
                             SidebarItem::Files(FilesItem::RowAction(idx, action)),
                         ),
@@ -895,12 +885,12 @@ mod test {
     #[cfg(windows)]
     fn osc7_paths() {
         assert_eq!(
-            path_from_url_path("/D:/DeepResearch/a%20b").unwrap(),
-            PathBuf::from("D:\\DeepResearch\\a b")
+            path_from_url_path("/D:/Projects/a%20b").unwrap(),
+            PathBuf::from("D:\\Projects\\a b")
         );
         assert_eq!(
-            path_from_url_path("/d/DeepResearch").unwrap(),
-            PathBuf::from("D:\\DeepResearch")
+            path_from_url_path("/d/Projects").unwrap(),
+            PathBuf::from("D:\\Projects")
         );
         assert_eq!(path_from_url_path("/C:/").unwrap(), PathBuf::from("C:\\"));
         assert_eq!(path_from_url_path("/c").unwrap(), PathBuf::from("C:\\"));
@@ -923,11 +913,4 @@ mod test {
         assert!(!is_local_host(Some("some-server-far-away")));
     }
 
-    #[test]
-    fn file_colors() {
-        assert_eq!(file_color_index("build.sh"), Some(10));
-        assert_eq!(file_color_index("總結.md"), Some(12));
-        assert_eq!(file_color_index("WezTerm.lnk"), None);
-        assert_eq!(file_color_index("Makefile"), None);
-    }
 }

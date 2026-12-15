@@ -1,7 +1,7 @@
-//! What the commands and hosts views have in common: a header with a title
-//! and buttons, the bar of the pane the sidebar works on, a search box,
-//! then groups that fold, with rows of two lines whose buttons show under
-//! the mouse; a line for a message at the bottom.
+//! What the commands and hosts views have in common: a search box with a
+//! button to add something next to it, a line of small print, then groups
+//! that fold, with rows of two lines whose buttons show under the mouse; a
+//! message at the bottom.
 
 use super::field::{rounded, TextField};
 use super::icons::*;
@@ -17,9 +17,9 @@ use window::color::LinearRgba;
 use window::RectF;
 
 /// Sizes in pixels at 96 dpi
-pub(super) const HEADER_HEIGHT: f32 = 36.;
-const SECTION_HEIGHT: f32 = 26.;
-const MARGIN: f32 = 8.;
+/// With the space above it
+const SECTION_HEIGHT: f32 = 36.;
+const MARGIN: f32 = 12.;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ListItem {
@@ -50,14 +50,6 @@ pub enum FormItem {
     Delete,
 }
 
-/// A small colored square with a letter before a row's title: a host's
-/// system
-#[derive(Debug, Clone, Hash)]
-pub(super) struct Badge {
-    pub letter: String,
-    pub color: LinearRgba,
-}
-
 #[derive(Debug, Clone)]
 pub(super) enum Row {
     Section {
@@ -65,21 +57,17 @@ pub(super) enum Row {
         title: String,
         count: usize,
         open: bool,
-        /// A note on the right: "適合當前", "● 2 已連線"
-        badge: Option<(String, LinearRgba)>,
-        dim: bool,
+        /// A note before the count: the environment the group is for
+        note: String,
     },
     Item {
         id: String,
         title: String,
         sub: String,
-        badge: Option<Badge>,
         /// On the right, when the mouse isn't over it
         tag: Option<(String, LinearRgba)>,
         actions: Vec<(&'static [Poly], u8)>,
         selected: bool,
-        /// A bar on the left: the pane the sidebar works on is this one
-        current: bool,
     },
 }
 
@@ -90,15 +78,13 @@ impl Hash for Row {
                 key,
                 count,
                 open,
-                badge,
-                dim,
+                note,
                 ..
             } => {
                 key.hash(h);
                 count.hash(h);
                 open.hash(h);
-                badge.as_ref().map(|b| &b.0).hash(h);
-                dim.hash(h);
+                note.hash(h);
             }
             Row::Item {
                 id,
@@ -106,7 +92,6 @@ impl Hash for Row {
                 sub,
                 tag,
                 selected,
-                current,
                 ..
             } => {
                 id.hash(h);
@@ -114,7 +99,6 @@ impl Hash for Row {
                 sub.hash(h);
                 tag.as_ref().map(|t| &t.0).hash(h);
                 selected.hash(h);
-                current.hash(h);
             }
         }
     }
@@ -257,13 +241,13 @@ pub(super) fn first_line(cmd: &str) -> String {
 }
 
 pub(super) struct ListSpec<'a> {
-    pub title: &'a str,
-    /// Icon, number, shown as on
+    /// Beside the search box: icon, number, shown as on
     pub header_buttons: Vec<(&'static [Poly], u8, bool)>,
+    /// A line of small print under the search box
+    pub hint: String,
     pub search_placeholder: &'a str,
     pub search_focused: bool,
     pub empty: &'a str,
-    pub footer: &'a str,
     pub item: fn(ListItem) -> SidebarItem,
 }
 
@@ -284,8 +268,7 @@ fn text_colors(color: LinearRgba) -> ElementColors {
 }
 
 impl crate::TermWindow {
-    /// The header, the bar of the pane, the search box and, below them,
-    /// the rows from `state.scroll`; or, with `form_only`, the room for a
+    /// The search box, the line of small print and, below them, the rows from `state.scroll`; or, with `form_only`, the room for a
     /// form instead of the rows
     pub(super) fn build_list(
         &mut self,
@@ -298,7 +281,7 @@ impl crate::TermWindow {
         let colors = kit.colors.clone();
         let cell_height = kit.cell_height();
         let margin = kit.px(MARGIN);
-        let header_height = kit.px(HEADER_HEIGHT).max(cell_height + kit.px(12.));
+        let small = kit.small();
         let item = spec.item;
         let mut out = vec![];
 
@@ -309,29 +292,19 @@ impl crate::TermWindow {
             area,
         )?);
 
-        // ---- The header
-        let button = kit.px(26.);
-        let gap = kit.px(2.);
+        // ---- The search box, with the buttons beside it
+        let mut y = area.min_y() + kit.px(5.);
+        let search_height = (cell_height + kit.px(12.)).round();
+        let button = kit.px(28.);
+        let gap = kit.px(4.);
         let buttons_width = spec.header_buttons.len() as f32 * (button + gap);
-        let title_width = (area.width() - buttons_width - 2. * margin).max(0.);
-        let mut title = Element::new(&kit.font, ElementContent::Text(spec.title.to_string()))
-            .display(DisplayType::Block)
-            .max_width(Some(Dimension::Pixels(title_width)))
-            .min_height(Some(Dimension::Pixels(header_height)))
-            .padding(BoxDimension {
-                left: Dimension::Pixels(margin + kit.px(6.)),
-                top: Dimension::Pixels(((header_height - cell_height) / 2.).floor()),
-                ..BoxDimension::default()
-            })
-            .colors(text_colors(colors.bright));
-        title.ellipsis = true;
-        out.push(kit.layout(
-            self,
-            &title,
-            euclid::rect(area.min_x(), area.min_y(), title_width + margin, header_height),
-        )?);
-        let mut x = area.max_x() - margin - buttons_width;
-        let button_y = area.min_y() + ((header_height - button) / 2.).round();
+        let search_rect = euclid::rect(
+            area.min_x() + margin,
+            y,
+            area.width() - 2. * margin - buttons_width + kit.px(4.),
+            search_height,
+        );
+        let mut x = search_rect.max_x() + gap;
         for (poly, n, on) in &spec.header_buttons {
             out.push(kit.layout(
                 self,
@@ -339,35 +312,14 @@ impl crate::TermWindow {
                     poly,
                     button,
                     kit.px(16.),
-                    if *on { colors.accent } else { colors.dim },
+                    if *on { colors.accent } else { colors.icon },
                     *on,
                     item(ListItem::Header(*n)),
                 ),
-                euclid::rect(x, button_y, button, button),
+                euclid::rect(x, y + ((search_height - button) / 2.).round(), button, button),
             )?);
             x += button + gap;
         }
-        let mut y = area.min_y() + header_height;
-
-        // ---- The bar of the pane
-        let bar_height = (cell_height + kit.px(10.)).round();
-        let bar = euclid::rect(
-            area.min_x() + margin,
-            y,
-            area.width() - 2. * margin,
-            bar_height,
-        );
-        out.extend(self.build_context_bar(kit, bar, item(ListItem::Context))?);
-        y += bar_height + kit.px(6.);
-
-        // ---- The search box
-        let search_height = (cell_height + kit.px(12.)).round();
-        let search_rect = euclid::rect(
-            area.min_x() + margin,
-            y,
-            area.width() - 2. * margin,
-            search_height,
-        );
         let icon = kit.px(14.);
         let drawn = self.draw_field(
             kit,
@@ -409,39 +361,58 @@ impl crate::TermWindow {
                 ),
             )?);
         }
-        y += search_height + kit.px(6.);
+        y += search_height + kit.px(4.);
 
-        // ---- The message and the hint at the bottom
-        let line = (cell_height + kit.px(8.)).round();
-        let mut bottom = area.max_y() - kit.px(4.);
-        let footer = match &state.message {
-            Some((text, error)) => Some((text.clone(), if *error { colors.ansi[9] } else { colors.ansi[10] }, true)),
-            None if !spec.footer.is_empty() && !form_only => {
-                Some((spec.footer.to_string(), colors.dim, false))
+        // ---- The small print; a click on it goes back to the terminal
+        if !spec.hint.is_empty() && !form_only {
+            let h = (small.cell_height() + kit.px(6.)).round();
+            let rect = euclid::rect(area.min_x() + margin, y, area.width() - 2. * margin, h);
+            out.push(kit.layout(
+                self,
+                &kit.block(&rect, LinearRgba::TRANSPARENT, None)
+                    .item_type(UIItemType::Sidebar(item(ListItem::Context))),
+                rect,
+            )?);
+            out.push(small.text(
+                self,
+                &spec.hint,
+                colors.dim,
+                rect.min_x() + kit.px(4.),
+                y,
+                rect.width() - kit.px(8.),
+                h,
+            )?);
+            y += h;
+        }
+
+        // ---- The message at the bottom, in a box of its own
+        let mut bottom = area.max_y() - kit.px(8.);
+        if let (Some((text, error)), Some(window)) = (&state.message, self.window.clone()) {
+            let line = (small.cell_height() + kit.px(3.)).round();
+            let pad = kit.px(8.);
+            let width = area.width() - 2. * margin - 2. * pad;
+            let wrapped = super::ai::wrap(&small.font, &window, text, width);
+            let lines = wrapped.lines.len().clamp(1, 4);
+            let h = lines as f32 * line + 2. * kit.px(6.);
+            let rect = euclid::rect(area.min_x() + margin, bottom - h, area.width() - 2. * margin, h);
+            out.push(kit.layout(
+                self,
+                &rounded(kit, &rect, colors.hover, kit.px(super::RADIUS))
+                    .item_type(UIItemType::Sidebar(item(ListItem::Message))),
+                rect,
+            )?);
+            for (i, l) in wrapped.lines.iter().take(lines).enumerate() {
+                out.push(small.text(
+                    self,
+                    &text[l.start..l.end],
+                    if *error { colors.danger } else { colors.icon },
+                    rect.min_x() + pad,
+                    rect.min_y() + kit.px(6.) + i as f32 * line,
+                    width + kit.px(2.),
+                    line,
+                )?);
             }
-            None => None,
-        };
-        if let Some((text, color, is_message)) = footer {
-            let rect = euclid::rect(area.min_x(), bottom - line, area.width(), line);
-            let mut element = Element::new(&kit.font, ElementContent::Text(text))
-                .display(DisplayType::Block)
-                .max_width(Some(Dimension::Pixels(area.width() - kit.px(4.))))
-                .min_height(Some(Dimension::Pixels(line)))
-                .padding(BoxDimension {
-                    left: Dimension::Pixels(margin + kit.px(6.)),
-                    top: Dimension::Pixels(((line - cell_height) / 2.).floor()),
-                    ..BoxDimension::default()
-                })
-                .colors(text_colors(color));
-            element.ellipsis = true;
-            if is_message {
-                element = element.item_type(UIItemType::Sidebar(item(ListItem::Message)));
-            }
-            out.push(kit.layout(self, &element, rect)?);
-            // The rule above it
-            let rule = euclid::rect(area.min_x() + margin, rect.min_y(), area.width() - 2. * margin, 1.);
-            out.push(kit.layout(self, &kit.block(&rule, colors.edge, None), rule)?);
-            bottom = rect.min_y() - kit.px(2.);
+            bottom = rect.min_y() - kit.px(4.);
         }
         let body = euclid::rect(area.min_x(), y, area.width(), (bottom - y).max(0.));
         if form_only {
@@ -454,8 +425,9 @@ impl crate::TermWindow {
         }
 
         // ---- The rows
-        let section_height = kit.px(SECTION_HEIGHT).max(cell_height + kit.px(6.));
-        let item_height = (2. * cell_height + kit.px(12.)).round();
+        let section_height = kit.px(SECTION_HEIGHT).max(small.cell_height() + kit.px(14.));
+        let item_height =
+            (cell_height + kit.code().cell_height() + kit.px(2.) + 2. * kit.px(6.)).round();
         let height_of = |row: &Row| match row {
             Row::Section { .. } => section_height,
             Row::Item { .. } => item_height,
@@ -486,7 +458,7 @@ impl crate::TermWindow {
             out.push(kit.layout(self, &element, body)?);
         }
 
-        let inset = kit.px(6.);
+        let inset = kit.px(8.);
         let mut y = body.min_y();
         for (idx, row) in rows.iter().enumerate().skip(first) {
             let h = height_of(row);
@@ -500,27 +472,23 @@ impl crate::TermWindow {
                     title,
                     count,
                     open,
-                    badge,
-                    dim,
+                    note,
                     ..
                 } => {
-                    out.extend(self.list_section(
-                        kit, rect, idx, title, *count, *open, badge, *dim, item,
-                    )?);
+                    out.extend(
+                        self.list_section(kit, &small, rect, idx, title, *count, *open, note, item)?,
+                    );
                 }
                 Row::Item {
                     title,
                     sub,
-                    badge,
                     tag,
                     actions,
                     selected,
-                    current,
                     ..
                 } => {
                     out.extend(self.list_item(
-                        kit, rect, idx, title, sub, badge, tag, actions, *selected, *current,
-                        hovered, item,
+                        kit, &small, rect, idx, title, sub, tag, actions, *selected, hovered, item,
                     )?);
                 }
             }
@@ -539,96 +507,52 @@ impl crate::TermWindow {
     fn list_section(
         &mut self,
         kit: &Kit,
+        small: &Kit,
         rect: RectF,
         idx: usize,
         title: &str,
         count: usize,
         open: bool,
-        badge: &Option<(String, LinearRgba)>,
-        dim: bool,
+        note: &str,
         item: fn(ListItem) -> SidebarItem,
     ) -> anyhow::Result<Vec<ComputedElement>> {
         let colors = &kit.colors;
-        let cell_height = kit.cell_height();
-        let icon = kit.px(14.);
-        let color = if dim {
-            super::mix(colors.bg, colors.dim, 0.7)
-        } else {
-            colors.dim
-        };
-        let chevron = kit
-            .icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }, icon, color)
-            .padding(BoxDimension {
-                right: Dimension::Pixels(kit.px(4.)),
-                ..BoxDimension::default()
-            });
-        let badge_width = match badge {
-            Some((text, _)) => {
-                self.sidebar_measure(kit, text) + kit.px(12.)
-            }
-            None => 0.,
-        };
-        let count_text = format!("  {count}");
-        let name_width = (rect.width() - kit.px(8.) - icon - kit.px(4.) - badge_width
-            - self.sidebar_measure(kit, &count_text))
-        .max(0.);
-        let mut name = Element::new(&kit.font, ElementContent::Text(title.to_string()))
-            .max_width(Some(Dimension::Pixels(name_width)))
-            .vertical_align(VerticalAlign::Middle)
-            .colors(text_colors(if dim { color } else { colors.text }));
-        name.ellipsis = true;
-        let count = Element::new(&kit.font, ElementContent::Text(count_text))
-            .vertical_align(VerticalAlign::Middle)
-            .colors(text_colors(color));
-        let mut row_colors = ElementColors {
-            border: BorderColor::default(),
-            bg: LinearRgba::TRANSPARENT.into(),
-            text: colors.text.into(),
-        };
+        let mut out = vec![];
+        // The space above it is not part of the button
+        let h = (rect.height() - kit.px(8.)).round();
+        let y = rect.max_y() - h;
+        let back = euclid::rect(rect.min_x(), y, rect.width(), h);
+        let mut element = rounded(kit, &back, LinearRgba::TRANSPARENT, kit.px(super::RADIUS))
+            .item_type(UIItemType::Sidebar(item(ListItem::Row(idx))));
         let mut hover = ElementColors {
             border: BorderColor::default(),
             bg: colors.hover.into(),
-            text: colors.bright.into(),
+            text: colors.text.into(),
         };
-        super::border_follows_bg(&mut row_colors);
         super::border_follows_bg(&mut hover);
-        let mut element = Element::new(
-            &kit.font,
-            ElementContent::Children(vec![chevron, name, count]),
-        )
-        .display(DisplayType::Block)
-        .min_width(Some(Dimension::Pixels(rect.width() - 2. - kit.px(4.))))
-        .min_height(Some(Dimension::Pixels(rect.height() - 2.)))
-        .border(BoxDimension::new(Dimension::Pixels(1.)))
-        .padding(BoxDimension {
-            left: Dimension::Pixels(kit.px(4.)),
-            top: Dimension::Pixels(((rect.height() - 2. - icon.max(cell_height)) / 2.).floor()),
-            ..BoxDimension::default()
-        })
-        .colors(row_colors)
-        .hover_colors(Some(hover))
-        .item_type(UIItemType::Sidebar(item(ListItem::Row(idx))));
-        element.border_corners = Some(super::rounded_corners(Dimension::Pixels(kit.px(5.))));
-        let mut out = vec![kit.layout(self, &element, rect)?];
-        if let Some((text, color)) = badge {
-            let r = euclid::rect(
-                rect.max_x() - badge_width,
-                rect.min_y(),
-                badge_width,
-                rect.height(),
-            );
-            out.push(kit.layout(
-                self,
-                &Element::new(&kit.font, ElementContent::Text(text.clone()))
-                    .display(DisplayType::Block)
-                    .padding(BoxDimension {
-                        top: Dimension::Pixels(((rect.height() - cell_height) / 2.).floor()),
-                        ..BoxDimension::default()
-                    })
-                    .colors(text_colors(*color)),
-                r,
-            )?);
+        element = element.hover_colors(Some(hover));
+        out.push(kit.layout(self, &element, back)?);
+
+        let icon = kit.px(12.);
+        let x = rect.min_x() + kit.px(8.);
+        out.push(kit.layout(
+            self,
+            &kit.icon(if open { CHEVRON_DOWN } else { CHEVRON_RIGHT }, icon, colors.dim),
+            euclid::rect(x, y + ((h - icon) / 2.).round(), icon, icon),
+        )?);
+        let count = count.to_string();
+        let count_width = self.sidebar_measure(small, &count);
+        let mut right = rect.max_x() - kit.px(8.) - count_width;
+        out.push(small.text(self, &count, colors.dim, right, y, count_width + kit.px(2.), h)?);
+        right -= kit.px(10.);
+        if !note.is_empty() {
+            let w = self.sidebar_measure(small, note);
+            right -= w;
+            out.push(small.text(self, note, colors.dim, right, y, w + kit.px(2.), h)?);
+            right -= kit.px(10.);
         }
+        let left = x + icon + kit.px(6.);
+        out.push(small.text(self, title, colors.icon, left, y, right - left, h)?);
         Ok(out)
     }
 
@@ -636,119 +560,82 @@ impl crate::TermWindow {
     fn list_item(
         &mut self,
         kit: &Kit,
+        small: &Kit,
         rect: RectF,
         idx: usize,
         title: &str,
         sub: &str,
-        badge: &Option<Badge>,
         tag: &Option<(String, LinearRgba)>,
         actions: &[(&'static [Poly], u8)],
         selected: bool,
-        current: bool,
         hovered: bool,
         item: fn(ListItem) -> SidebarItem,
     ) -> anyhow::Result<Vec<ComputedElement>> {
         let colors = kit.colors.clone();
-        let cell_height = kit.cell_height();
+        let code = kit.code();
         let mut out = vec![];
-        let bg = if selected {
-            colors.selected
-        } else {
-            LinearRgba::TRANSPARENT
-        };
-        let mut row_colors = ElementColors {
-            border: BorderColor::default(),
-            bg: bg.into(),
-            text: colors.text.into(),
-        };
+        let bg = if selected { colors.selected } else { LinearRgba::TRANSPARENT };
         let mut hover = ElementColors {
             border: BorderColor::default(),
             bg: if selected { colors.selected } else { colors.hover }.into(),
             text: colors.bright.into(),
         };
-        super::border_follows_bg(&mut row_colors);
         super::border_follows_bg(&mut hover);
-        let mut back = Element::new(&kit.font, ElementContent::Text(String::new()))
-            .display(DisplayType::Block)
-            .min_width(Some(Dimension::Pixels(rect.width() - 2.)))
-            .min_height(Some(Dimension::Pixels(rect.height() - 2.)))
-            .border(BoxDimension::new(Dimension::Pixels(1.)))
-            .colors(row_colors)
+        let back = rounded(kit, &rect, bg, kit.px(super::RADIUS))
             .hover_colors(Some(hover))
             .item_type(UIItemType::Sidebar(item(ListItem::Row(idx))));
-        back.border_corners = Some(super::rounded_corners(Dimension::Pixels(kit.px(5.))));
         out.push(kit.layout(self, &back, rect)?);
-        if current {
-            let bar = euclid::rect(rect.min_x() + kit.px(1.), rect.min_y() + kit.px(6.), kit.px(2.5).max(2.), rect.height() - kit.px(12.));
-            out.push(kit.layout(self, &kit.block(&bar, colors.accent, None), bar)?);
-        }
 
-        let left = rect.min_x() + kit.px(22.);
-        let mut text_left = left;
-        let line1 = rect.min_y() + kit.px(5.);
-        let line2 = line1 + cell_height + kit.px(2.);
-        if let Some(badge) = badge {
-            let size = (cell_height * 0.95).round();
-            let r = euclid::rect(left, line1 + ((cell_height - size) / 2.).round(), size, size);
-            out.push(kit.layout(self, &rounded(kit, &r, badge.color, kit.px(3.)), r)?);
-            if !badge.letter.is_empty() {
-                let w = self.sidebar_measure(kit, &badge.letter);
-                out.push(kit.layout(
-                    self,
-                    &Element::new(&kit.font, ElementContent::Text(badge.letter.clone()))
-                        .colors(text_colors(colors.bg)),
-                    euclid::rect(
-                        r.min_x() + ((size - w) / 2.).round(),
-                        line1,
-                        w + kit.px(2.),
-                        cell_height,
-                    ),
-                )?);
-            }
-            text_left = r.max_x() + kit.px(6.);
-        }
-
-        let action_size = (cell_height + kit.px(8.)).round();
+        let left = rect.min_x() + kit.px(8.);
+        let line1 = rect.min_y() + kit.px(6.);
+        let line2 = line1 + kit.cell_height() + kit.px(2.);
+        let action_size = kit.px(26.);
         let right_reserved = if hovered {
-            action_size * actions.len() as f32 + kit.px(6.)
+            action_size * actions.len() as f32 + kit.px(10.)
         } else {
             match tag {
-                Some((text, _)) => self.sidebar_measure(kit, text) + kit.px(12.),
-                None => kit.px(6.),
+                Some((text, _)) => self.sidebar_measure(small, text) + kit.px(16.),
+                None => kit.px(8.),
             }
         };
-        let width1 = (rect.max_x() - text_left - right_reserved).max(0.);
-        let mut title_el = Element::new(&kit.font, ElementContent::Text(title.to_string()))
-            .max_width(Some(Dimension::Pixels(width1)))
-            .colors(text_colors(if selected { colors.bright } else { colors.text }));
-        title_el.ellipsis = true;
-        out.push(kit.layout(
+        out.push(kit.text(
             self,
-            &title_el,
-            euclid::rect(text_left, line1, width1 + kit.px(4.), cell_height),
+            title,
+            colors.text,
+            left,
+            line1,
+            rect.max_x() - left - right_reserved,
+            kit.cell_height(),
         )?);
-        let width2 = (rect.max_x() - left - kit.px(8.) - if hovered { right_reserved } else { 0. }).max(0.);
-        let mut sub_el = Element::new(&kit.font, ElementContent::Text(sub.to_string()))
-            .max_width(Some(Dimension::Pixels(width2)))
-            .colors(text_colors(if selected { colors.text } else { colors.dim }));
-        sub_el.ellipsis = true;
-        out.push(kit.layout(
+        let sub_reserved = if hovered { right_reserved } else { kit.px(8.) };
+        out.push(code.text(
             self,
-            &sub_el,
-            euclid::rect(left, line2, width2 + kit.px(4.), cell_height),
+            sub,
+            if selected { colors.icon } else { colors.dim },
+            left,
+            line2,
+            rect.max_x() - left - sub_reserved,
+            code.cell_height(),
         )?);
 
         if hovered {
-            let mut x = rect.max_x() - kit.px(4.) - action_size * actions.len() as f32;
+            let on_hover = if selected {
+                let mut k = kit.clone();
+                k.colors.hover = colors.hover;
+                k
+            } else {
+                kit.on_hover()
+            };
+            let mut x = rect.max_x() - kit.px(6.) - action_size * actions.len() as f32;
             let y = rect.min_y() + ((rect.height() - action_size) / 2.).round();
             for (poly, n) in actions {
                 out.push(kit.layout(
                     self,
-                    &kit.button(
+                    &on_hover.button(
                         poly,
                         action_size,
-                        kit.px(15.),
-                        colors.text,
+                        kit.px(16.),
+                        colors.icon,
                         false,
                         item(ListItem::Action(idx, *n)),
                     ),
@@ -757,12 +644,15 @@ impl crate::TermWindow {
                 x += action_size;
             }
         } else if let Some((text, color)) = tag {
-            let w = self.sidebar_measure(kit, text);
-            out.push(kit.layout(
+            let w = self.sidebar_measure(small, text);
+            out.push(small.text(
                 self,
-                &Element::new(&kit.font, ElementContent::Text(text.clone()))
-                    .colors(text_colors(*color)),
-                euclid::rect(rect.max_x() - kit.px(8.) - w, line1, w + kit.px(2.), cell_height),
+                text,
+                *color,
+                rect.max_x() - kit.px(8.) - w,
+                line1,
+                w + kit.px(2.),
+                kit.cell_height(),
             )?);
         }
         Ok(out)

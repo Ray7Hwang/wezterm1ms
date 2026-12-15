@@ -10,8 +10,9 @@ and next to it a panel with the chosen view. A button in the tab bar, next
 to the window buttons, shows and hides the whole sidebar; a new window
 starts with it hidden unless `file_sidebar_visible` is true.
 
-The icons of the sidebar and of the tab bar's buttons are
+The icons of the sidebar are
 [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons).
+Its texts are in the language of [ui_language](ui_language.md).
 
 The sidebar's text is in the font of the tab bar (see `window_frame`), a
 size smaller: 8/9 of the tab bar's size, 12 for 13.5, so that the sidebar
@@ -61,10 +62,9 @@ Escape or a click on the terminal gives the keyboard back.
 The third view keeps commands to put into the terminal, in groups, like
 the snippets of Termius. The groups for the environment of the active pane
 (`linux`, `gitbash`, `pwsh`, `macos`: a remote domain, or ssh or wsl in
-front, is `linux`) come first and open; those for others come after them,
-folded and dim, and the filter button in the header hides them. A bar at
-the top shows the pane the commands go to: its tab, its pane, its
-environment and directory, or the host it is connected to. A click on a
+front, is `linux`) come first and open; those for others are behind one
+folded row at the end. A line below the search box names the pane the
+commands go to. A click on a
 command fills it in on the pane's command line, through the
 `sidebar-ai-fill` event as the AI's cards do; the buttons of a row run it
 (Enter after it), fill it in, copy it or edit it. A command for another
@@ -82,7 +82,7 @@ tab, in a split of the active pane, or in the active pane itself (the ssh
 command is typed into its shell), or edit the host. When ssh asks for the
 password or the key's passphrase, it is typed in, once: asked again, it was
 wrong, and the user takes over. A host that is connected shows the tab it
-is in, `當前` when it is in the active pane; a double click on it goes
+is in, "Here" when it is in the active pane; a double click on it goes
 there instead of connecting again. The ssh program is
 `file_sidebar_ssh_program`, `ssh` on the PATH by default. Unknown host keys
 are accepted the first time (`StrictHostKeyChecking=accept-new`).
@@ -121,8 +121,8 @@ keyboard back.
 
 Only clicks show and hide things; nothing goes away by itself. The button
 in the tab bar (or `ToggleFileSidebar`) shows the sidebar with the panel
-out, at the files the first time, and hides it again; it is in the accent
-color while the sidebar shows. A click on a view's button in the strip
+out, at the files the first time, and hides it again; the right part of its
+icon is filled while the sidebar shows. A click on a view's button in the strip
 shows that view, or puts the panel in when it is the one shown, leaving
 the strip; a click on either brings the panel out again. The panel takes
 its room from the terminal.
@@ -136,11 +136,16 @@ config.file_sidebar_width = 280
 -- By default, the tab bar's font, a size smaller
 config.file_sidebar_font = wezterm.font 'Segoe UI'
 config.file_sidebar_font_size = 11
+-- Small print, such as the titles of groups, is this much of it
+config.file_sidebar_small_scale = 0.9
 -- Where the commands and hosts are kept
 config.file_sidebar_data_dir = 'D:/notes/sidebar'
 -- On Windows, Git's ssh takes private keys wherever they are
 config.file_sidebar_ssh_program = 'C:/Program Files/Git/usr/bin/ssh.exe'
 ```
+
+With [content_card_gap](content_card_gap.md) the panel is a card next to
+the terminal's, and [ui_colors](ui_colors.md) sets the colors.
 
 The [ToggleFileSidebar](../keyassignment/ToggleFileSidebar.md) key
 assignment shows and hides the sidebar, like the button in the tab bar.

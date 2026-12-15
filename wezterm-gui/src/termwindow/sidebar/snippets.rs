@@ -1,6 +1,7 @@
 //! The commands view: the commands kept in `snippets.json`, in groups.
 //! The groups for the environment of the pane the sidebar works on come
-//! first and open, the others after them, folded and dim. A click on a
+//! first and open, those for any after them, and the rest is behind one
+//! line at the end, which shows them when clicked. A click on a
 //! command puts it on the pane's command line; its buttons run it, fill it
 //! in, copy it or edit it. A command for another environment wants a
 //! second click. The form adds, edits and deletes commands; the Lua
@@ -13,24 +14,21 @@ use super::store::{self, Snippet, SnippetGroup};
 use super::{Focus, Kit, SidebarItem};
 use crate::termwindow::box_model::ComputedElement;
 use config::keyassignment::ClipboardCopyDestination;
+use config::{t, tf};
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 use window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, RectF, WindowOps};
 
-const ENVS: &[(&str, &str)] = &[
-    ("", "通用"),
-    ("linux", "Linux"),
-    ("gitbash", "Git Bash"),
-    ("pwsh", "PowerShell"),
-    ("macos", "macOS"),
-];
+/// What commands can be for, named by env_label; the first is for any
+const ENVS: &[&str] = &["", "linux", "gitbash", "pwsh", "macos"];
+/// The key of the line the groups for other environments are behind: no
+/// group has such a name
+const OTHERS: &str = "\0others";
 const DOUBLE_CLICK: Duration = Duration::from_millis(450);
 
 #[derive(Default)]
 pub(super) struct SnippetsView {
     pub list: ListState,
-    /// Hides the groups for other environments
-    pub only_fit: bool,
     pub form: Option<Form>,
     /// A command for another environment was clicked once
     warned: Option<String>,
@@ -39,7 +37,6 @@ pub(super) struct SnippetsView {
 impl SnippetsView {
     pub fn hash_state<H: Hasher>(&self, h: &mut H) {
         self.list.hash_state(h);
-        self.only_fit.hash(h);
         self.form.hash(h);
     }
 }
@@ -71,11 +68,9 @@ impl crate::TermWindow {
         // Stable: the order of the file within each kind
         groups.sort_by_key(|g| std::cmp::Reverse(fit(g, env)));
         let mut rows = vec![];
+        let mut others_open = None;
         for group in &groups {
             let fit = fit(group, env);
-            if view.only_fit && fit == 0 {
-                continue;
-            }
             let items: Vec<&Snippet> = data
                 .snippets
                 .iter()
@@ -86,27 +81,55 @@ impl crate::TermWindow {
             if items.is_empty() {
                 continue;
             }
-            let open = view.list.is_open(&group.name, fit == 2);
-            let badge = match fit {
-                2 => Some(("適合當前".to_string(), colors.ansi[10])),
-                0 => Some((
-                    group
-                        .env
-                        .iter()
-                        .map(|e| super::context::env_label(e))
-                        .collect::<Vec<_>>()
-                        .join(" / "),
-                    colors.dim,
-                )),
-                _ => None,
+            if fit == 0 {
+                // The first of the rest, which come last
+                let open = match others_open {
+                    Some(open) => open,
+                    None => {
+                        let open = view.list.is_open(OTHERS, false);
+                        others_open = Some(open);
+                        let count = data
+                            .snippets
+                            .iter()
+                            .filter(|s| {
+                                matches(&terms, &[&s.name, &s.cmd, &s.group])
+                                    && groups
+                                        .iter()
+                                        .any(|g| g.name == s.group && self::fit(g, env) == 0)
+                            })
+                            .count();
+                        rows.push(Row::Section {
+                            key: OTHERS.to_string(),
+                            title: tf!("For other systems (this is {})", "給其他環境用的（現在是 {}）", "给其他环境用的（现在是 {}）", super::context::env_label(env)),
+                            count,
+                            open,
+                            note: String::new(),
+                        });
+                        open
+                    }
+                };
+                if !open {
+                    break;
+                }
+            }
+            let open = view.list.is_open(&group.name, true);
+            let note = if fit == 0 {
+                group
+                    .env
+                    .iter()
+                    .map(|e| super::context::env_label(e))
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            } else {
+                String::new()
             };
             rows.push(Row::Section {
                 key: group.name.clone(),
                 title: group.name.clone(),
                 count: items.len(),
                 open,
-                badge,
-                dim: fit == 0,
+                // Said once is enough: Linux, for the group "Linux"
+                note: if group.name.contains(&note) { String::new() } else { note },
             });
             if !open {
                 continue;
@@ -117,11 +140,9 @@ impl crate::TermWindow {
                     id: s.id.clone(),
                     title: s.name.clone(),
                     sub: first_line(&s.cmd),
-                    badge: None,
-                    tag: multiline.then(|| ("多行".to_string(), colors.dim)),
-                    actions: vec![(RUN, 1), (TERMINAL, 2), (COPY, 3), (EDIT, 4)],
+                    tag: multiline.then(|| (t!("Multi-line", "多行", "多行").to_string(), colors.dim)),
+                    actions: vec![(RUN, 1), (COPY, 3), (EDIT, 4)],
                     selected: view.list.selected.as_deref() == Some(s.id.as_str()),
-                    current: false,
                 });
             }
         }
@@ -140,19 +161,15 @@ impl crate::TermWindow {
         let list = std::mem::take(&mut self.file_sidebar.snippets.list);
         let form = self.file_sidebar.snippets.form.clone();
         let spec = ListSpec {
-            title: "命令",
-            header_buttons: vec![
-                (FILTER, 0, self.file_sidebar.snippets.only_fit),
-                (ADD, 1, form.as_ref().map_or(false, |f| f.editing.is_none())),
-            ],
-            search_placeholder: "搜尋命令、內容、分組",
+            header_buttons: vec![(ADD, 1, form.as_ref().map_or(false, |f| f.editing.is_none()))],
+            hint: tf!("Click to insert into {}", "點一下填到 {} 的命令列", "点一下填到 {} 的命令行", self.file_sidebar.context.place()),
+            search_placeholder: t!("Search commands", "搜尋命令", "搜索命令"),
             search_focused: focus == Some(Focus::Search),
             empty: if list.search.text.trim().is_empty() {
-                "還沒有命令，點右上角的 + 新增"
+                t!("No commands yet. Add one with + above", "還沒有命令，點右上角的 + 新增", "还没有命令，点右上角的 + 添加")
             } else {
-                "沒有找到"
+                t!("Nothing found", "沒有找到", "没有找到")
             },
-            footer: "單擊填入終端  ▶ 填入並回車",
             item,
         };
         let built = self.build_list(kit, area, &spec, &list, form.is_some());
@@ -219,11 +236,17 @@ impl crate::TermWindow {
                 .map(|e| super::context::env_label(e))
                 .collect();
             view.list.message = Some((
-                format!(
+                tf!(
+                    "Made for {}, but this is {}. Click again to {} it anyway",
                     "這條是給 {} 用的，當前是 {}；再點一次照樣{}",
+                    "这条是给 {} 用的，当前是 {}；再点一次照样{}",
                     envs.join(" / "),
                     super::context::env_label(env),
-                    if run { "執行" } else { "填入" }
+                    if run {
+                        t!("run", "執行", "执行")
+                    } else {
+                        t!("insert", "填入", "填入")
+                    }
                 ),
                 true,
             ));
@@ -235,12 +258,12 @@ impl crate::TermWindow {
             None => return,
         };
         let ctx = &self.file_sidebar.context;
-        let place = format!("標籤 {}", ctx.tab);
+        let place = tf!("tab {}", "標籤 {}", "标签 {}", ctx.tab);
         self.file_sidebar.snippets.list.message = Some((
             if run {
-                format!("已在{place} 執行：{}", s.name)
+                tf!("Ran in {place}: {}", "已在{place} 執行：{}", "已在{place} 执行：{}", s.name)
             } else {
-                format!("已填入{place}：{}", s.name)
+                tf!("Inserted into {place}: {}", "已填入{place}：{}", "已填入{place}：{}", s.name)
             },
             false,
         ));
@@ -252,7 +275,7 @@ impl crate::TermWindow {
     fn snippet_form(&mut self, id: Option<&str>) {
         let (title, editing, name, group, env, cmd, run) = match id.and_then(|id| self.snippet(id)) {
             Some((s, g)) => (
-                "編輯命令",
+                t!("Edit command", "編輯命令", "编辑命令"),
                 Some(s.id.clone()),
                 s.name,
                 s.group,
@@ -271,20 +294,25 @@ impl crate::TermWindow {
                     .and_then(|id| self.snippet(&id))
                     .map(|(s, g)| (s.group, g.env.first().cloned().unwrap_or_default()))
                     .unwrap_or_default();
-                ("新增命令", None, String::new(), group.0, group.1, String::new(), false)
+                (t!("New command", "新增命令", "添加命令"), None, String::new(), group.0, group.1, String::new(), false)
             }
         };
-        let env_index = ENVS.iter().position(|(e, _)| *e == env).unwrap_or(0);
-        let labels: Vec<&str> = ENVS.iter().map(|(_, l)| *l).collect();
+        let env_index = ENVS.iter().position(|e| *e == env).unwrap_or(0);
+        let labels: Vec<&str> = ENVS.iter().map(|e| super::context::env_label(e)).collect();
         let form = Form::new(
             title,
             editing,
             vec![
-                FormField::text("名稱", &name, ""),
-                FormField::text("分組", &group, "新名字就是新分組"),
-                FormField::choice("環境", &labels, env_index, "整組共用"),
-                FormField::multiline("命令", &cmd, "可以多行"),
-                FormField::choice("命令面板裡選中後", &["只填入", "直接執行"], run as usize, ""),
+                FormField::text(t!("Name", "名稱", "名称"), &name, ""),
+                FormField::text(t!("Group", "分組", "分组"), &group, t!("New or existing", "新名字就是新分組", "新名字就是新分组")),
+                FormField::choice(t!("For", "環境", "环境"), &labels, env_index, t!("Shared by the group", "整組共用", "整组共用")),
+                FormField::multiline(t!("Command", "命令", "命令"), &cmd, t!("One or more lines, Ctrl+Enter to save", "可以多行，Ctrl+Enter 儲存", "可以多行，Ctrl+Enter 保存")),
+                FormField::choice(
+                    t!("On click", "選中後", "选中后"),
+                    &[t!("Insert", "只填入", "只填入"), t!("Run", "直接執行", "直接执行")],
+                    run as usize,
+                    "",
+                ),
             ],
         );
         let view = &mut self.file_sidebar.snippets;
@@ -300,19 +328,19 @@ impl crate::TermWindow {
         };
         let name = form.text(0).trim().to_string();
         let group = match form.text(1).trim() {
-            "" => "未分組".to_string(),
+            "" => t!("Ungrouped", "未分組", "未分组").to_string(),
             g => g.to_string(),
         };
         let env: Vec<String> = match ENVS.get(form.choice(2)) {
-            Some((e, _)) if !e.is_empty() => vec![e.to_string()],
+            Some(e) if !e.is_empty() => vec![e.to_string()],
             _ => vec![],
         };
         let cmd = form.text(3).trim_end().to_string();
         let run = form.choice(4) == 1;
         let error = if name.is_empty() {
-            Some("名稱不能空")
+            Some(t!("Enter a name", "名稱不能空", "名称不能为空"))
         } else if cmd.trim().is_empty() {
-            Some("命令不能空")
+            Some(t!("Enter a command", "命令不能空", "命令不能为空"))
         } else {
             None
         };
@@ -346,7 +374,7 @@ impl crate::TermWindow {
                 let view = &mut self.file_sidebar.snippets;
                 view.form = None;
                 view.list.reveal(&id, &saved_group);
-                view.list.message = Some((format!("已儲存：{name}"), false));
+                view.list.message = Some((tf!("Saved {name}", "已儲存：{name}", "已保存：{name}"), false));
                 self.file_sidebar.focus = None;
             }
             Err(err) => {
@@ -376,7 +404,7 @@ impl crate::TermWindow {
                 let view = &mut self.file_sidebar.snippets;
                 view.form = None;
                 view.list.selected = None;
-                view.list.message = Some((format!("已刪除：{name}"), false));
+                view.list.message = Some((tf!("Deleted {name}", "已刪除：{name}", "已删除：{name}"), false));
                 self.file_sidebar.focus = None;
             }
             Err(err) => {
@@ -466,11 +494,6 @@ impl crate::TermWindow {
 
     fn snippets_click(&mut self, list_item: ListItem) {
         match list_item {
-            ListItem::Header(0) => {
-                let view = &mut self.file_sidebar.snippets;
-                view.only_fit = !view.only_fit;
-                view.list.scroll = 0;
-            }
             ListItem::Header(_) => self.snippet_form(None),
             ListItem::Search => {
                 self.file_sidebar.focus = Some(Focus::Search);
@@ -515,7 +538,7 @@ impl crate::TermWindow {
                             );
                             let list = &mut self.file_sidebar.snippets.list;
                             list.selected = Some(id);
-                            list.message = Some((format!("已複製：{}", s.name), false));
+                            list.message = Some((tf!("Copied {}", "已複製：{}", "已复制：{}", s.name), false));
                         }
                     }
                     _ => self.snippet_form(Some(&id)),
