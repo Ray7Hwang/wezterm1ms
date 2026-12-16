@@ -1,7 +1,7 @@
 //! The AI view: a small chat about what is going on in the terminal.
 //!
 //! A question goes to a program (`file_sidebar_ai_command`, by default
-//! `~/.wezterm-ai/snip_ai.py chat`) with the conversation so far and the
+//! the AI built into this one, `wezterm-gui __ai chat`) with the conversation so far and the
 //! state of the active pane: its directory, its shell or program and the
 //! last lines on its screen, which the `sidebar-ai-context` event of the
 //! Lua config can provide. So the AI sees what came of the commands it
@@ -2002,8 +2002,7 @@ impl crate::TermWindow {
                 "ctx": ctx,
             });
             let result = promise::spawn::spawn_into_new_thread(move || {
-                // Looking for Python may start a few processes: not on the
-                // thread that paints
+                // The answer takes seconds: not on the thread that paints
                 Ok(ai_command_line(&config)
                     .and_then(|command| run_ai_command(command, request, id, cancel)))
             })
@@ -2040,8 +2039,6 @@ impl crate::TermWindow {
                 Message {
                     role: Role::Error,
                     text: if let Some(hint) = setup {
-                        hint.to_string()
-                    } else if let Some(hint) = err.strip_prefix(NO_PYTHON_MARK) {
                         hint.to_string()
                     } else {
                         tf!("Something went wrong: {err}", "出錯了：{err}", "出错了：{err}")
@@ -2454,16 +2451,13 @@ fn fallback_context(pane: &Arc<dyn Pane>) -> serde_json::Value {
     })
 }
 
-/// Put before an error that is already a whole sentence for the user
-const NO_PYTHON_MARK: &str = "\u{1}";
-
 /// Put before what the AI backend says when the AI isn't set up yet, with
 /// no API key, model or address (`"code": "setup"`, from load_config of
-/// snip_ai.py)
+/// aicli.rs)
 const SETUP_MARK: &str = "\u{2}";
 
-/// What to tell the user when that is what went wrong. A snip_ai.py of
-/// one's own from before there was a code is told by its text
+/// What to tell the user when that is what went wrong. A program of one's
+/// own (file_sidebar_ai_command) without the code is told by its text
 fn setup_hint(err: &str) -> Option<&str> {
     err.strip_prefix(SETUP_MARK).or_else(|| {
         let old = err.contains("還沒有") || err.contains("还没有");
@@ -2471,28 +2465,22 @@ fn setup_hint(err: &str) -> Option<&str> {
     })
 }
 
-/// The AI program: file_sidebar_ai_command, or snip_ai.py run by Python 3.
-/// The script is one's own copy in ~/.wezterm-ai when there is one,
-/// otherwise the one inside the program (261204)
+/// The AI program: file_sidebar_ai_command, or the AI built into this
+/// program (aicli.rs; until 261216 snip_ai.py, run by Python)
 fn ai_command_line(config: &config::ConfigHandle) -> Result<Vec<String>, String> {
     if !config.file_sidebar_ai_command.is_empty() {
         return Ok(config.file_sidebar_ai_command.clone());
     }
-    let own = config::HOME_DIR.join(".wezterm-ai").join("snip_ai.py");
-    let script = if own.is_file() {
-        own
-    } else {
-        config::builtin::builtin_file("snip_ai.py")
-            .map_err(|e| tf!("Cannot write the AI script: {e:#}", "放不下 AI 指令碼：{e:#}", "写不了 AI 脚本：{e:#}"))?
-    };
-    let python = config::builtin::python()
-        .ok_or_else(|| format!("{NO_PYTHON_MARK}{}", config::builtin::python_missing_hint(config.ui_language)))?;
+    let exe = std::env::current_exe().map_err(|e| {
+        tf!(
+            "Cannot find the program itself: {e}",
+            "找不到程式自己：{e}",
+            "找不到程序自己：{e}"
+        )
+    })?;
     Ok(vec![
-        python.to_string_lossy().to_string(),
-        "-I".to_string(),
-        "-X".to_string(),
-        "utf8".to_string(),
-        script.to_string_lossy().to_string(),
+        exe.to_string_lossy().to_string(),
+        crate::aicli::COMMAND.to_string(),
         "chat".to_string(),
     ])
 }

@@ -225,7 +225,7 @@ fn std_handle_is_usable(id: DWORD) -> bool {
 }
 
 /// Attaches to the console of the parent, returning false if it doesn't have one
-fn attach_parent_console() -> bool {
+pub fn attach_parent_console() -> bool {
     if unsafe { AttachConsole(ATTACH_PARENT_PROCESS) } == 0 {
         return false;
     }
