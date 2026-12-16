@@ -9,8 +9,8 @@
 //! tf!("Saved {name}", "已儲存：{name}", "已保存：{name}")  // String
 //! ```
 //!
-//! The Lua side (`T` in `builtin/wezterm_default.lua`) and the AI script
-//! (`T` in `builtin/snip_ai.py`) do the same.
+//! The Lua side (`T` in `builtin/wezterm_default.lua`) and the AI
+//! (`t` in wezterm-gui's `aicli.rs`) do the same.
 
 use std::convert::TryFrom;
 use wezterm_dynamic::{FromDynamic, ToDynamic};

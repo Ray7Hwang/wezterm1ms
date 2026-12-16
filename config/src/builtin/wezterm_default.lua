@@ -52,15 +52,6 @@ local function builtin_fn(name)
   return type(f) == 'function' and f or function() return nil end
 end
 
--- Python 3 在哪裡：AI 助手和 Alt+S 問 AI 要用（程式替你找：Windows 跳過微軟商店的空殼，
--- macOS 不碰沒裝命令列工具時的 /usr/bin/python3）。第一次問時才找，沒有就是 nil
-local function python()
-  local g = wezterm.GLOBAL
-  if g.python_path == nil then
-    g.python_path = builtin_fn('python_path')() or false
-  end
-  return g.python_path or nil
-end
 
 -- =================================================
 -- 0. 設定頁存的偏好（~/.wezterm-theme.json）
@@ -232,7 +223,7 @@ end
 --     { name = 'OpenAI', base_url = 'https://api.openai.com/v1', model = 'gpt-5.6-luna', api_key = 'sk-…' },
 --   }
 --   -- <<< AI services
--- 這兩個 local 設定本身不用：設定頁（這裡）和 AI 指令碼 snip_ai.py 讀這一段的文字。snip_ai.py 只認這種
+-- 這兩個 local 設定本身不用：設定頁（這裡）和程式內建的 AI（aicli.rs）讀這一段的文字。AI 只認這種
 -- 一家一行、值用引號括起來的寫法，手改時照這個樣子。設定頁改了哪項就把整段重寫一遍
 local AI_BLOCK_NAME = 'AI services'
 -- 段的名字，後兩個是 261215 當天的版本寫的，照樣認得，重寫時換成第一個
@@ -914,7 +905,7 @@ end
 --   ? 或 ？ 開頭      → 跳過本地搜尋，直接問 AI
 -- 命令庫：側邊欄資料目錄的 snippets.json（側邊欄“命令”欄增刪改的就是它；還沒改過時用程式帶的入門命令）
 --         + ~/.wezterm-ai/snippets_ai.lua（AI 分析生成，AI· 開頭）
--- AI 後端：snip_ai.py（OpenAI 相容介面，預設 OpenAI），要 Python 3；~/.wezterm-ai/snip_ai.py 存在就用它，否則用程式內建的。
+-- AI 後端：程式內建（OpenAI 相容介面，wezterm-gui __ai；261216 以前是要 Python 3 的 snip_ai.py）。
 --          提問時附帶當前窗格環境：本機/遠端、系統與 shell、當前目錄、螢幕最近幾十行（已脫敏）、收藏的命令
 -- ✎ = 只填到命令列，自己按 Enter；▶ = 選中後直接執行（run = true）；⚠ = AI 判斷為危險操作
 -- AI 給出的命令一律只填入，不自動執行；只顯示和當前窗格環境匹配的分組（命令庫裡的 env 欄位）
@@ -971,27 +962,15 @@ end
 local AI_DIR = wezterm.home_dir .. '/.wezterm-ai'
 local AI_SNIPPETS_FILE = AI_DIR .. '/snippets_ai.lua'
 
--- AI 後端 snip_ai.py：自己在 ~/.wezterm-ai 放了一份就用那份，否則用程式帶的（第一次用時寫到資料目錄）
-local function ai_script()
-  local own = AI_DIR .. '/snip_ai.py'
-  if file_exists(own) then
-    return own
-  end
-  local ok, path = pcall(wezterm.builtin_file or error, 'snip_ai.py')
-  return ok and path or nil
-end
-
--- 執行 snip_ai.py 的命令列，後面接子命令和引數；用不了時返回 nil 和給使用者看的說明
+-- 執行程式內建 AI 的命令列（wezterm-gui __ai，261216 起，不用 Python），後面接子命令和引數；
+-- 用不了時返回 nil 和給使用者看的說明
 local function ai_command(...)
-  local py, script = python(), ai_script()
-  if not py then
-    return nil, wezterm.python_missing_hint(LANG)
-  end
-  if not script then
-    return nil, T('The AI script snip_ai.py is missing', '找不到 AI 指令碼 snip_ai.py', '找不到 AI 脚本 snip_ai.py')
+  local base = builtin_fn('ai_command')()
+  if not base then
+    return nil, T('This WezTerm has no built-in AI, restart it to use the new version', '這個 WezTerm 還沒有內建 AI，重啟換上新版再用', '这个 WezTerm 还没有内置 AI，重启换上新版再用')
   end
   make_dir(AI_DIR)
-  local cmd = { py, '-I', '-X', 'utf8', script }
+  local cmd = { table.unpack(base) }
   for _, a in ipairs { ... } do
     table.insert(cmd, a)
   end
@@ -999,7 +978,7 @@ local function ai_command(...)
 end
 
 -- AI 說還沒設好（沒有 API Key、模型或介面地址）：開啟側邊欄的設定，那裡能填
--- （snip_ai.py 給的 code；使用者自己放的舊版指令碼沒有 code，看它說的話）
+-- （AI 給的 code；以前使用者自己放的舊版指令碼沒有 code，看它說的話）
 local function is_missing_key(res)
   local text = tostring(res.error or '')
   return res.code == 'setup' or (text:find('還沒有', 1, true) ~= nil and text:find('API Key', 1, true) ~= nil)
@@ -1308,7 +1287,7 @@ local function search_snippets(groups, env, query)
   return hits
 end
 
--- 發給 AI 的環境資訊（Python 端再補充本機系統、工具、目錄內容並脫敏）
+-- 發給 AI 的環境資訊（AI 那邊再補充本機系統、工具、目錄內容並脫敏）
 local function collect_context(pane, env, groups)
   local domain = pane:get_domain_name()
   local ctx = {
@@ -1319,7 +1298,7 @@ local function collect_context(pane, env, groups)
     process = pane:get_foreground_process_name(),
     user_vars = pane:get_user_vars(),
   }
-  -- 前臺 TUI：id/名稱 + 程序鏈（shell → 程式 → 子程序）+ 程式命令列（Python 端脫敏）
+  -- 前臺 TUI：id/名稱 + 程序鏈（shell → 程式 → 子程序）+ 程式命令列（AI 那邊脫敏）
   local tui = pane_tui[pane:pane_id()]
   if tui then
     ctx.tui = { id = tui.id, label = tui.label, shell_prefix = tui.shell_prefix,
@@ -1501,6 +1480,11 @@ local function analyze_with_ai(window, pane)
   if not args then
     window:toast_notification('WezTerm AI', why, nil, 10000)
     return
+  end
+  if IS_WIN then
+    -- wezterm-gui.exe 是視窗程式，自己沒有控制檯：經 cmd 執行，它接上 cmd 的控制檯才能顯示、能按 Enter
+    table.insert(args, 1, '/c')
+    table.insert(args, 1, 'cmd.exe')
   end
   window:perform_action(act.SpawnCommandInNewTab {
     domain = { DomainName = 'local' },
@@ -1684,7 +1668,7 @@ local function open_command_panel_action(window, pane)
 end
 
 -- 側邊欄 AI 檢視（261202）：自編譯版右側側邊欄豎條的第二格，一個迷你 AI 對話方塊。
--- 後端是 snip_ai.py chat（同一個 AI 介面、同一套本機 bash 規則和命令核對）。WezTerm 在兩個時候來問 Lua：
+-- 後端是程式內建的 AI（__ai chat，同一個 AI 介面、同一套本機 bash 規則和命令核對）。WezTerm 在兩個時候來問 Lua：
 --   sidebar-ai-context  發訊息時：返回當前窗格環境的 JSON（和 Alt+S 同一套識別：本機/遠端、shell、TUI、
 --                       收藏的命令），螢幕取最近 120 行，讓 AI 看到上一條命令的執行結果
 --   sidebar-ai-fill     點命令卡片的“執行”或“填入終端”時：和 Alt+S 選中 AI 候選一樣填進終端——shell 先清空當前行，
@@ -1760,7 +1744,7 @@ end
 --   AI     幾家 OpenAI 相容的服務（出廠 OpenAI、OpenRouter，可以改、刪、新增），點一下切換（261215）。
 --          存在配置檔案 ~/.wezterm.lua 的“AI 服務”那一段（第 0 節末尾），不再寫 ~/.wezterm-ai/.env；
 --          以前 .env 裡的設定第一次開啟設定時搬過來。每個框改完點別處、Tab 或 Enter 就儲存；
---          查到的模型列表可搜尋，最多兩行，滾輪翻。測試連線、查模型由 snip_ai.py 做
+--          查到的模型列表可搜尋，最多兩行，滾輪翻。測試連線、查模型由程式內建的 AI 做
 --   會話   重啟（有窗格在忙時列出來，點一下跳過去）、取消重啟、恢復視窗
 --   配置檔案 用的是內建配置還是自己的 ~/.wezterm.lua；可以替你建一份自己的
 --   快捷鍵 一覽
@@ -1789,7 +1773,7 @@ local function settings_busy(window, text)
   } or '')
 end
 
--- 調 snip_ai.py 的設定子命令：成功返回結果表，失敗返回 nil 和原因。
+-- 調程式內建 AI 的設定子命令：成功返回結果表，失敗返回 nil 和原因。
 -- busy_text 為 nil 時不動標籤欄右邊（那裡可能正顯示著“等窗格空閒後重啟”）
 local function ai_settings_call(window, busy_text, args)
   if busy_text then
@@ -2677,7 +2661,7 @@ end
 -- 每個框改完點別處、Tab 或 Enter 就儲存（側邊欄離開輸入框時自動發過來），不用一項項按 Enter。
 -- 查到的模型列表按服務名記在 wezterm.GLOBAL 裡，在設定頁裡列成可搜尋、最多兩行、滾輪翻的選項。
 -- 列表平時收起，點“選模型”才展開（GLOBAL.ai_models_open 記著展開的是哪家），點了模型、換了一家就收起。
--- snip_ai.py 已經排好：能對話的、版本新的、檔次高的在上面；語音、影象、嵌入這類不列出來（others），
+-- AI 那邊已經排好：能對話的、版本新的、檔次高的在上面；語音、影象、嵌入這類不列出來（others），
 -- 但使用者自己填了它們也不算填錯
 
 local function ai_models_key(name)
@@ -2688,7 +2672,7 @@ local function ai_others_key(name)
   return 'ai_models_other_' .. tostring(name)
 end
 
--- 記下 / 清掉 / 改名一家的模型列表（r 是 snip_ai.py models 或 test 的結果；nil 就是清掉）
+-- 記下 / 清掉 / 改名一家的模型列表（r 是 __ai models 或 test 的結果；nil 就是清掉）
 local function set_ai_models(name, r)
   wezterm.GLOBAL[ai_models_key(name)] = r and r.models or nil
   wezterm.GLOBAL[ai_others_key(name)] = r and r.others or nil
@@ -2746,7 +2730,7 @@ local function ensure_ai_services(window)
   end
   active = 'OpenAI'
   local note = string.format(T('OpenAI and OpenRouter were added to %s. Enter an API key to use them', '已把 OpenAI、OpenRouter 兩家寫進 %s，填上 API Key 就能用', '已把 OpenAI、OpenRouter 两家写进 %s，填上 API Key 就能用'), CONFIG_FILE)
-  local old = python() and ai_settings_call(window, nil, { 'legacy' }) or nil
+  local old = ai_settings_call(window, nil, { 'legacy' })
   if old and ((old.api_key or '') ~= '' or (old.base_url or '') ~= '' or (old.model or '') ~= '') then
     -- 以前的預設介面是 OpenAI：沒寫位址的就是它
     local url = norm_base_url((old.base_url or '') ~= '' and old.base_url or 'https://api.openai.com/v1')
@@ -2789,12 +2773,6 @@ local function ai_settings_section(window)
   end
   local cur = find_service(services, active) or services[1]
   local rows = {}
-  -- 自己放的 ~/.wezterm-ai/snip_ai.py 比 261215 舊：它只讀 .env，讀不到配置檔案裡的這一段
-  local own = read_file(AI_DIR .. '/snip_ai.py')
-  if own and not own:find('AI_BLOCK_NAMES', 1, true) then
-    table.insert(rows, { kind = 'info', label = T('Note', '注意', '注意'),
-      text = AI_DIR .. T('/snip_ai.py is an old copy that can\'t read these settings. Delete or rename it to use the one in WezTerm', '/snip_ai.py 是舊版，AI 讀不到這裡的設定。刪掉它（或改個名）就會用程式自帶的那份', '/snip_ai.py 是旧版，AI 读不到这里的设置。删掉它（或改个名）就会用程序自带的那份') })
-  end
   local opts = {}
   for _, s in ipairs(services) do
     table.insert(opts, { label = s.name, value = s.name })

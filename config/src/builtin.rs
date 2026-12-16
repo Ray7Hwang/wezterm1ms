@@ -7,17 +7,16 @@
 //! * `wezterm_user.lua`, such a configuration of one's own, written to
 //!   `~/.wezterm.lua` by the GUI the first time it starts and finds no
 //!   wezterm.lua (261214); the font size is set there.
-//! * helper files the configuration and the sidebar run: the AI backend
-//!   `snip_ai.py` with empty defaults for user-provided AI settings
-//!   (`ai_defaults.json`), and a starter library of commands. They are written out to
-//!   `DATA_DIR/builtin/` when first asked for, and again when the program
-//!   carries a different copy (after an update).
+//! * helper files the configuration and the sidebar read: a starter library
+//!   of commands. They are written out to `DATA_DIR/builtin/` when first
+//!   asked for, and again when the program carries a different copy (after
+//!   an update). The AI used to be one of them, snip_ai.py run by Python; it
+//!   is part of the program since 261216 (wezterm-gui's aicli.rs).
 //! * small questions about the machine the Lua configuration can't answer by
-//!   itself without starting a process: where a working Python 3 is, and
-//!   which build of Windows this is.
+//!   itself without starting a process, such as which build of Windows this is.
 use crate::UiLanguage;
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use wezterm_dynamic::ToDynamic;
 
@@ -77,16 +76,15 @@ pub fn write_first_config(named_or_skipped: bool) -> Option<PathBuf> {
 
 /// The helper files: (name, contents)
 const FILES: &[(&str, &str)] = &[
-    ("snip_ai.py", include_str!("builtin/snip_ai.py")),
     ("snippets.en.json", include_str!("builtin/snippets.en.json")),
     ("snippets.zh-TW.json", include_str!("builtin/snippets.zh-TW.json")),
     ("snippets.zh-CN.json", include_str!("builtin/snippets.zh-CN.json")),
-    ("ai_defaults.json", include_str!("builtin/ai_defaults.json")),
 ];
 
 /// Files written out along with another one, which reads them from its
-/// own directory: (file, what goes with it)
-const COMPANIONS: &[(&str, &str)] = &[("snip_ai.py", "ai_defaults.json")];
+/// own directory: (file, what goes with it). None since the AI moved into
+/// the program (261216)
+const COMPANIONS: &[(&str, &str)] = &[];
 
 /// Where the helper files are written out
 pub fn builtin_dir() -> PathBuf {
@@ -127,7 +125,7 @@ fn write_out(name: &str) -> anyhow::Result<PathBuf> {
     if !same {
         std::fs::create_dir_all(&dir)?;
         // Write to the side and move it over: a script being read by a
-        // running python must never be seen half written
+        // reader must never see it half written
         let tmp = dir.join(format!("{name}.{}.tmp", std::process::id()));
         std::fs::write(&tmp, text)?;
         if let Err(err) = std::fs::rename(&tmp, &path) {
@@ -136,224 +134,6 @@ fn write_out(name: &str) -> anyhow::Result<PathBuf> {
         }
     }
     Ok(path)
-}
-
-/// A working Python 3, found once per process. `None` when there isn't one
-/// that can run without asking the user to install something first.
-pub fn python() -> Option<PathBuf> {
-    static PYTHON: OnceLock<Option<PathBuf>> = OnceLock::new();
-    PYTHON
-        .get_or_init(|| {
-            let found = find_python();
-            log::debug!("python for the helpers: {found:?}");
-            found
-        })
-        .clone()
-}
-
-fn is_file(p: &Path) -> bool {
-    p.is_file()
-}
-
-fn search_path(names: &[&str], skip: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    for dir in std::env::split_paths(&path) {
-        if skip(&dir) {
-            continue;
-        }
-        for name in names {
-            let candidate = dir.join(name);
-            if is_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(windows)]
-fn quiet_command(program: &Path) -> std::process::Command {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let mut cmd = std::process::Command::new(program);
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    cmd
-}
-
-#[cfg(not(windows))]
-fn quiet_command(program: &Path) -> std::process::Command {
-    std::process::Command::new(program)
-}
-
-/// Whether `python` is a Python 3 that runs: the Microsoft Store puts a
-/// `python.exe` on the PATH that only opens the Store
-fn runs_python3(python: &Path) -> bool {
-    quiet_command(python)
-        .args(["-c", "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)"])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
-
-#[cfg(windows)]
-fn find_python() -> Option<PathBuf> {
-    // python.exe on the PATH, but not the Store's stand-in in WindowsApps
-    let in_store_dir = |dir: &Path| {
-        dir.to_string_lossy()
-            .to_ascii_lowercase()
-            .contains("\\microsoft\\windowsapps")
-    };
-    if let Some(p) = search_path(&["python.exe"], in_store_dir) {
-        if runs_python3(&p) {
-            return Some(p);
-        }
-    }
-    // The py launcher knows the installed versions
-    if let Some(py) = search_path(&["py.exe"], in_store_dir) {
-        if let Ok(out) = quiet_command(&py)
-            .args(["-3", "-c", "import sys; print(sys.executable)"])
-            .stdin(std::process::Stdio::null())
-            .output()
-        {
-            let exe = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if out.status.success() && !exe.is_empty() && Path::new(&exe).is_file() {
-                return Some(PathBuf::from(exe));
-            }
-        }
-    }
-    // The usual places of an installer that wasn't told to touch the PATH
-    let mut roots = vec![];
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        roots.push(PathBuf::from(local).join("Programs").join("Python"));
-    }
-    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(pf) = std::env::var_os(var) {
-            roots.push(PathBuf::from(pf));
-        }
-    }
-    for root in roots {
-        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&root)
-            .map(|rd| {
-                rd.flatten()
-                    .map(|e| e.path())
-                    .filter(|p| {
-                        p.file_name()
-                            .map(|n| n.to_string_lossy().to_ascii_lowercase().starts_with("python3"))
-                            .unwrap_or(false)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        // Newest first: Python313 sorts after Python39 only by length
-        dirs.sort_by_key(|p| {
-            let name = p.file_name().unwrap().to_string_lossy().to_string();
-            (name.len(), name)
-        });
-        for dir in dirs.into_iter().rev() {
-            let exe = dir.join("python.exe");
-            if exe.is_file() && runs_python3(&exe) {
-                return Some(exe);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(target_os = "macos")]
-fn find_python() -> Option<PathBuf> {
-    // An app opened from the Finder or the Dock gets a PATH of only the
-    // system directories, so look where Python is usually installed first
-    let home = &*crate::HOME_DIR;
-    for p in [
-        PathBuf::from("/opt/homebrew/bin/python3"),
-        PathBuf::from("/usr/local/bin/python3"),
-        PathBuf::from("/Library/Frameworks/Python.framework/Versions/Current/bin/python3"),
-        home.join(".pyenv/shims/python3"),
-    ] {
-        if is_file(&p) && runs_python3(&p) {
-            return Some(p);
-        }
-    }
-    if let Some(p) = search_path(&["python3"], |dir| dir == Path::new("/usr/bin")) {
-        if runs_python3(&p) {
-            return Some(p);
-        }
-    }
-    // /usr/bin/python3 is a stand-in that asks to install the command line
-    // developer tools when they aren't there; use the real one inside them
-    if let Ok(out) = std::process::Command::new("/usr/bin/xcode-select")
-        .arg("-p")
-        .stderr(std::process::Stdio::null())
-        .output()
-    {
-        if out.status.success() {
-            let dev = PathBuf::from(String::from_utf8_lossy(&out.stdout).trim());
-            for p in [dev.join("usr/bin/python3"), dev.join("Library/Frameworks/Python3.framework/Versions/Current/bin/python3")] {
-                if is_file(&p) && runs_python3(&p) {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    None
-}
-
-#[cfg(not(any(windows, target_os = "macos")))]
-fn find_python() -> Option<PathBuf> {
-    let p = search_path(&["python3", "python"], |_| false)?;
-    runs_python3(&p).then_some(p)
-}
-
-/// What to tell someone who has no Python 3, so the AI can work. The
-/// language is an argument as the configuration asks while it is loaded
-pub fn python_missing_hint(lang: UiLanguage) -> &'static str {
-    use UiLanguage::*;
-    if cfg!(windows) {
-        match lang {
-            English => {
-                "The AI needs Python 3.8 or later. Install it from https://www.python.org/downloads/ \
-                 with “Add python.exe to PATH” ticked, then reopen WezTerm."
-            }
-            TraditionalChinese => {
-                "AI 助手要用 Python 3（3.8 或更新）。到 https://www.python.org/downloads/ 下載安裝，\
-                 安裝時勾選“Add python.exe to PATH”，裝好後重開 WezTerm。"
-            }
-            SimplifiedChinese => {
-                "AI 助手要用 Python 3（3.8 或更新）。到 https://www.python.org/downloads/ 下载安装，\
-                 安装时勾选“Add python.exe to PATH”，装好后重开 WezTerm。"
-            }
-        }
-    } else if cfg!(target_os = "macos") {
-        match lang {
-            English => {
-                "The AI needs Python 3. Run xcode-select --install in a terminal (Apple's command line \
-                 tools include it), or brew install python with Homebrew, then reopen WezTerm."
-            }
-            TraditionalChinese => {
-                "AI 助手要用 Python 3。在終端裡執行 xcode-select --install 裝蘋果的命令列工具（自帶 Python 3），\
-                 或者用 Homebrew 執行 brew install python，裝好後重開 WezTerm。"
-            }
-            SimplifiedChinese => {
-                "AI 助手要用 Python 3。在终端里运行 xcode-select --install 安装苹果的命令行工具（自带 Python 3），\
-                 或者用 Homebrew 运行 brew install python，装好后重开 WezTerm。"
-            }
-        }
-    } else {
-        match lang {
-            English => {
-                "The AI needs Python 3. Install python3 with your package manager, then reopen WezTerm."
-            }
-            TraditionalChinese => {
-                "AI 助手要用 Python 3，請用系統的包管理器安裝 python3，裝好後重開 WezTerm。"
-            }
-            SimplifiedChinese => {
-                "AI 助手要用 Python 3，请用系统的包管理器安装 python3，装好后重开 WezTerm。"
-            }
-        }
-    }
 }
 
 /// The build number of Windows (22000 and up is Windows 11); `None`
@@ -663,7 +443,6 @@ mod test {
     #[test]
     fn the_builtin_files_are_there() {
         assert!(DEFAULT_CONFIG.contains("return config"));
-        assert!(builtin_file_contents("snip_ai.py").unwrap().contains("def main"));
         // The same commands in every language
         let starter = |lang| -> Vec<(String, String)> {
             let json: serde_json::Value = serde_json::from_str(starter_snippets(lang)).unwrap();
@@ -682,11 +461,6 @@ mod test {
         assert!(english.len() > 10);
         assert_eq!(english, starter(UiLanguage::TraditionalChinese));
         assert_eq!(english, starter(UiLanguage::SimplifiedChinese));
-        let ai: serde_json::Value =
-            serde_json::from_str(builtin_file_contents("ai_defaults.json").unwrap()).unwrap();
-        for key in ["base_url", "model", "analyze_model", "api_key"] {
-            assert_eq!(ai[key].as_str(), Some(""), "{key} in ai_defaults.json");
-        }
         assert!(builtin_file_contents("nothing").is_none());
     }
 
@@ -741,7 +515,7 @@ mod test {
         let before = std::env::var_os("WEZTERM_THEME_FILE");
         std::env::set_var("WEZTERM_THEME_FILE", &theme);
 
-        let lua = crate::lua::make_lua_context(Path::new("/tmp/wezterm_test.lua")).unwrap();
+        let lua = crate::lua::make_lua_context(std::path::Path::new("/tmp/wezterm_test.lua")).unwrap();
         // What other crates add to the wezterm module
         lua.globals().set("PREFS_JSON", prefs).unwrap();
         lua.load(

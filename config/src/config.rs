@@ -595,8 +595,8 @@ pub struct Config {
     /// question, the conversation so far and what the
     /// `sidebar-ai-context` event returned, as JSON; the program prints
     /// `{"ok": true, "reply": "...", "commands": [{"cmd", "desc",
-    /// "danger"}]}` or `{"ok": false, "error": "..."}`. The default runs
-    /// `~/.wezterm-ai/snip_ai.py chat` with python.
+    /// "danger"}]}` or `{"ok": false, "error": "..."}`. The default is
+    /// the AI built into the program, `wezterm-gui __ai chat` (261216).
     #[dynamic(default)]
     pub file_sidebar_ai_command: Vec<String>,
 

@@ -34,6 +34,7 @@ use wezterm_gui_subcommands::*;
 use wezterm_mux_server_impl::update_mux_domains;
 use wezterm_toast_notification::*;
 
+mod aicli;
 mod colorease;
 mod commands;
 mod customglyph;
@@ -865,6 +866,19 @@ fn terminate_with_error(err: anyhow::Error) -> ! {
 fn main() {
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
+
+    // The AI (261216): a JSON command for the sidebar or the Lua config, or
+    // analyze in a tab of its own, which prints for a person to read
+    if let Some(args) = aicli::requested() {
+        #[cfg(windows)]
+        if args.first().map(String::as_str) == Some("analyze") && selfextract::attach_parent_console()
+        {
+            // Ctrl+C cancels, as it says there; a process that a window
+            // started has it ignored, and passes that on
+            unsafe { winapi::um::consoleapi::SetConsoleCtrlHandler(None, 0) };
+        }
+        std::process::exit(aicli::run(args));
+    }
 
     #[cfg(windows)]
     if let Some(code) = selfextract::early_main() {
