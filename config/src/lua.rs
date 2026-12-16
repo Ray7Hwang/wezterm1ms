@@ -357,7 +357,7 @@ end
             "user_config_template",
             lua.create_function(|_, ()| Ok(crate::builtin::USER_CONFIG))?,
         )?;
-        // Path of a helper file (snip_ai.py, snippets.json), written out first
+        // Path of a helper file (snippets.json), written out first
         wezterm_mod.set(
             "builtin_file",
             lua.create_function(|_, name: String| {
@@ -366,20 +366,14 @@ end
                     .map_err(|e| mlua::Error::external(format!("{e:#}")))
             })?,
         )?;
-        // A working Python 3, or nil
+        // The command line of the AI built into the program (261216):
+        // { this program, '__ai' }, to be followed by the AI command
         wezterm_mod.set(
-            "python_path",
+            "ai_command",
             lua.create_function(|_, ()| {
-                Ok(crate::builtin::python().map(|p| p.to_string_lossy().to_string()))
-            })?,
-        )?;
-        // What to tell someone without Python 3, in a language of ui_language
-        wezterm_mod.set(
-            "python_missing_hint",
-            lua.create_function(|_, lang: String| {
-                use std::convert::TryFrom;
-                let lang = crate::UiLanguage::try_from(lang).unwrap_or_default();
-                Ok(crate::builtin::python_missing_hint(lang))
+                let exe = std::env::current_exe()
+                    .map_err(|e| mlua::Error::external(format!("{e:#}")))?;
+                Ok(vec![exe.to_string_lossy().to_string(), "__ai".to_string()])
             })?,
         )?;
         // The build number of Windows, nil elsewhere
