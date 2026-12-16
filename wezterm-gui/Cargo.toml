@@ -57,7 +57,6 @@ frecency.workspace = true
 futures.workspace = true
 hdrhistogram.workspace = true
 hostname.workspace = true
-http_req.workspace = true
 image.workspace = true
 lazy_static.workspace = true
 lfucache.workspace = true
@@ -92,6 +91,8 @@ tiny-skia.workspace = true
 umask.workspace = true
 unicode-normalization.workspace = true
 unicode-segmentation.workspace = true
+# The updates (update.rs): the SHA-256 of the download
+sha2.workspace = true
 # The AI (aicli.rs): small, blocking, with HTTP proxies; TLS of its own
 # (rustls with the root certificates built in), nothing of the system
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
@@ -109,9 +110,16 @@ wezterm-open-url.workspace = true
 wezterm-ssh.workspace = true
 wezterm-term.workspace = true
 wezterm-toast-notification.workspace = true
+# The version, set first thing in main(), before --version is parsed
+wezterm-version.workspace = true
 wgpu.workspace = true
 window-funcs.workspace = true
 window.workspace = true
+
+# The updates on macOS (update.rs): the app comes as a .tar.gz
+[target.'cfg(target_os = "macos")'.dependencies]
+flate2 = "1"
+tar.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 procinfo.workspace = true
@@ -129,6 +137,11 @@ winapi = { workspace=true, features = [
     "namedpipeapi",
     "synchapi",
     "winsock2",
+    "shellapi",
+    "processthreadsapi",
+    "winbase",
+    "winerror",
+    "errhandlingapi",
 ]}
 windows = { workspace=true, features = [
     "Win32_UI_Shell",

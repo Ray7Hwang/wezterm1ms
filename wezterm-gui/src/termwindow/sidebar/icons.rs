@@ -389,6 +389,21 @@ pub const TAB_SIDEBAR_OPEN: &[Poly] = &[
     ]),
 ];
 
+/// TAB_SIDEBAR with a dot at its top right corner: a newer version is out
+/// (update.rs), and the gear that says so is in the sidebar
+pub const TAB_SIDEBAR_UPDATE: &[Poly] = &[
+    PANEL_FRAME,
+    Poly {
+        path: &[at(8, 1), to(8, 11)],
+        intensity: BlockAlpha::Full,
+        style: PolyStyle::OutlineThin,
+    },
+    fill(&[PolyCommand::Circle {
+        center: (BlockCoord::Frac(11, 12), BlockCoord::Frac(1, 12)),
+        radius: BlockCoord::Frac(1, 5),
+    }]),
+];
+
 /// Files in the sidebar, in the menu of a tab (Fluent `panel_right_16_regular`)
 pub const MENU_SIDEBAR: &[Poly] = &[fill(&[
         mv(118, 36), qd(117, 26, 111, 19), qd(104, 12, 94, 12), ln(26, 12), qd(16, 12, 9, 19),
