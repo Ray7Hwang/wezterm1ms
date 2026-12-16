@@ -29,6 +29,7 @@ pub struct FreeTypeRasterizer {
     face: RefCell<ftwrap::Face>,
     _lib: ftwrap::Library,
     synthesize_bold: bool,
+    synthesize_bold_mild: bool,
     freetype_load_target: Option<FreeTypeLoadTarget>,
     freetype_render_target: Option<FreeTypeLoadTarget>,
     freetype_load_flags: Option<FreeTypeLoadFlags>,
@@ -62,6 +63,7 @@ impl FontRasterizer for FreeTypeRasterizer {
             load_flags,
             render_mode,
             self.synthesize_bold,
+            self.synthesize_bold_mild,
         ) {
             Ok(g) => g,
             Err(err) => {
@@ -402,6 +404,7 @@ impl FreeTypeRasterizer {
             face: RefCell::new(face),
             has_color,
             synthesize_bold: parsed.synthesize_bold,
+            synthesize_bold_mild: parsed.synthesize_bold_mild,
             freetype_load_flags: parsed.freetype_load_flags,
             freetype_load_target: parsed.freetype_load_target,
             freetype_render_target: parsed.freetype_render_target,

@@ -730,10 +730,12 @@ mod test {
         assert_eq!(system_fonts(false), fonts);
     }
 
-    /// The families of `config.font` in the built-in configuration, with
-    /// these preferences
+    /// Evaluate the built-in configuration in Lua with the given theme prefs JSON
     #[cfg(target_os = "macos")]
-    fn terminal_families(prefs: &str) -> Vec<String> {
+    fn eval_default_config<T>(prefs: &str, inspect: impl FnOnce(&mlua::Table) -> T) -> T {
+        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
         let theme = std::env::temp_dir().join(format!("wezterm_prefs_{}.json", std::process::id()));
         std::fs::write(&theme, prefs).unwrap();
         let before = std::env::var_os("WEZTERM_THEME_FILE");
@@ -770,11 +772,21 @@ wezterm.json_encode = wezterm.json_encode or function() return '{}' end
         }
         std::fs::remove_file(&theme).ok();
 
-        let font: mlua::Table = config.unwrap().get("font").unwrap();
-        let list: mlua::Table = font.get("font").unwrap();
-        list.sequence_values::<mlua::Table>()
-            .map(|f| f.unwrap().get::<_, String>("family").unwrap())
-            .collect()
+        let result = inspect(&config.unwrap());
+        result
+    }
+
+    /// The families of `config.font` in the built-in configuration, with
+    /// these preferences
+    #[cfg(target_os = "macos")]
+    fn terminal_families(prefs: &str) -> Vec<String> {
+        eval_default_config(prefs, |config| {
+            let font: mlua::Table = config.get("font").unwrap();
+            let list: mlua::Table = font.get("font").unwrap();
+            list.sequence_values::<mlua::Table>()
+                .map(|f| f.unwrap().get::<_, String>("family").unwrap())
+                .collect()
+        })
     }
 
     #[cfg(target_os = "macos")]
@@ -793,5 +805,124 @@ wezterm.json_encode = wezterm.json_encode or function() return '{}' end
         // or from the font chosen for it
         let menlo = terminal_families(r#"{"font_en":"Menlo","font_zh":"bundled"}"#);
         assert_eq!(menlo[2], MAPLE);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn light_themes_have_legible_contrast_and_bold_rules() {
+        use crate::SrgbaTuple;
+        use std::str::FromStr;
+
+        for theme_id in [
+            "pine",
+            "graphite",
+            "neutral",
+            "ink",
+            "termius",
+            "tokyo-night",
+            "github",
+            "catppuccin",
+        ] {
+            let prefs = format!(r#"{{"theme":"{theme_id}","mode":"light"}}"#);
+            eval_default_config(&prefs, |config| {
+                let min_contrast: f32 = config.get("text_min_contrast_ratio").unwrap();
+                assert!(
+                    (min_contrast - 2.5).abs() < 0.01,
+                    "{}: expected text_min_contrast_ratio=2.5, got {}",
+                    theme_id,
+                    min_contrast
+                );
+
+                let scheme_name: String = config.get("color_scheme").unwrap();
+                let schemes: mlua::Table = config.get("color_schemes").unwrap();
+                let scheme: mlua::Table = schemes
+                    .get(scheme_name.as_str())
+                    .unwrap_or_else(|_| panic!("{}: missing scheme {}", theme_id, scheme_name));
+
+                let bg_hex: String = scheme.get("background").unwrap();
+                let fg_hex: String = scheme.get("foreground").unwrap();
+                let bg = SrgbaTuple::from_str(&bg_hex).unwrap().to_linear();
+                let fg = SrgbaTuple::from_str(&fg_hex).unwrap().to_linear();
+                assert!(
+                    fg.contrast_ratio(&bg) >= 11.5,
+                    "{}: fg {} on {} contrast too low: {}",
+                    theme_id,
+                    fg_hex,
+                    bg_hex,
+                    fg.contrast_ratio(&bg)
+                );
+
+                let ansi: Vec<String> = scheme
+                    .get::<_, mlua::Table>("ansi")
+                    .unwrap()
+                    .sequence_values::<String>()
+                    .map(|v| v.unwrap())
+                    .collect();
+                let brights: Vec<String> = scheme
+                    .get::<_, mlua::Table>("brights")
+                    .unwrap()
+                    .sequence_values::<String>()
+                    .map(|v| v.unwrap())
+                    .collect();
+                assert_eq!(ansi.len(), 8);
+                assert_eq!(brights.len(), 8);
+
+                // ansi[0] (black) and chromatic colors 1..=6 must be vivid and legible,
+                // while ansi[7]/brights[7] stay soft light gray for \e[47m/\e[107m pills.
+                let black = SrgbaTuple::from_str(&ansi[0]).unwrap().to_linear();
+                let br_black = SrgbaTuple::from_str(&brights[0]).unwrap().to_linear();
+                assert!(black.contrast_ratio(&bg) >= 11.5);
+                assert!(br_black.contrast_ratio(&bg) >= 3.2);
+
+                for i in 1..=6 {
+                    let a = SrgbaTuple::from_str(&ansi[i]).unwrap().to_linear();
+                    let b = SrgbaTuple::from_str(&brights[i]).unwrap().to_linear();
+                    assert!(
+                        a.contrast_ratio(&bg) >= 3.1,
+                        "{}: ansi[{}] {} on {} contrast {}",
+                        theme_id,
+                        i,
+                        ansi[i],
+                        bg_hex,
+                        a.contrast_ratio(&bg)
+                    );
+                    assert!(
+                        b.contrast_ratio(&bg) >= 4.0,
+                        "{}: brights[{}] {} on {} contrast {}",
+                        theme_id,
+                        i,
+                        brights[i],
+                        bg_hex,
+                        b.contrast_ratio(&bg)
+                    );
+                    assert_ne!(
+                        ansi[i], brights[i],
+                        "{}: ansi[{}] and brights[{}] should be distinct",
+                        theme_id, i, i
+                    );
+                }
+
+                // Light mode defines distinct Bold (#000000) and Half (soft gray) rules
+                let rules: mlua::Table = config.get("font_rules").unwrap();
+                assert_eq!(rules.raw_len(), 4, "{}: expected 4 font_rules", theme_id);
+                let bold_rule: mlua::Table = rules.get(1).unwrap();
+                let bold_font: mlua::Table = bold_rule.get("font").unwrap();
+                let bold_fg_hex: String = bold_font.get("foreground").unwrap();
+                let bold_fg = SrgbaTuple::from_str(&bold_fg_hex).unwrap().to_linear();
+                assert!(
+                    bold_fg.contrast_ratio(&bg) > fg.contrast_ratio(&bg),
+                    "{}: bold fg {} should be darker than normal fg {}",
+                    theme_id,
+                    bold_fg_hex,
+                    fg_hex
+                );
+            });
+        }
+
+        // Dark mode should leave text_min_contrast_ratio unset
+        eval_default_config(r#"{"theme":"ink","mode":"dark"}"#, |config| {
+            let min_contrast: Option<f32> = config.get("text_min_contrast_ratio").unwrap();
+            assert!(min_contrast.is_none());
+        });
     }
 }

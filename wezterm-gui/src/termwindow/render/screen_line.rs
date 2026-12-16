@@ -12,7 +12,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::Instant;
 use termwiz::cell::{unicode_column_width, Blink};
-use termwiz::color::LinearRgba;
+use termwiz::color::{LinearRgba, SrgbaTuple};
 use termwiz::surface::CursorShape;
 use wezterm_bidi::Direction;
 use wezterm_term::color::ColorAttribute;
@@ -453,6 +453,12 @@ impl crate::TermWindow {
 
         for item in shaped.iter() {
             let cluster = &item.cluster;
+            let style_overrides_default_fg = cluster.attrs.foreground() == ColorAttribute::Default
+                && params
+                    .style
+                    .unwrap_or_else(|| self.fonts.match_style(params.config, &cluster.attrs))
+                    .foreground
+                    .is_some();
             let glyph_info = &item.glyph_info;
             let images = cluster.attrs.images().unwrap_or_else(|| vec![]);
             let valign_adjust = match cluster.attrs.vertical_align() {
@@ -660,6 +666,56 @@ impl crate::TermWindow {
 
                             let texture_rect = texture.texture.to_texture_coords(pixel_rect);
 
+                            let mut glyph_color = glyph_color;
+                            let mut fg_color_alt = fg_color_alt;
+                            let quad_hsv = if glyph.brightness_adjust != 1.0
+                                && !style_overrides_default_fg
+                            {
+                                if bg_color.relative_luminance() > glyph_color.relative_luminance()
+                                {
+                                    // On a light background, scaling HSV brightness down makes
+                                    // dark text darker (almost bold) instead of dimmer. Fade
+                                    // toward the background in sRGB space while preserving
+                                    // legibility.
+                                    let fade =
+                                        ((1.0 - glyph.brightness_adjust) * 0.7).clamp(0.0, 0.5);
+                                    let dim_on_light = |fg: LinearRgba| {
+                                        let f = fg.to_srgb();
+                                        let b = bg_color.to_srgb();
+                                        let dimmed = SrgbaTuple(
+                                            f.0 + (b.0 - f.0) * fade,
+                                            f.1 + (b.1 - f.1) * fade,
+                                            f.2 + (b.2 - f.2) * fade,
+                                            f.3,
+                                        )
+                                        .to_linear();
+                                        if let Some(min_ratio) =
+                                            params.config.text_min_contrast_ratio
+                                        {
+                                            let dim_min = (min_ratio * 0.7).max(3.0);
+                                            dimmed
+                                                .ensure_contrast_ratio(&bg_color, dim_min)
+                                                .unwrap_or(dimmed)
+                                        } else {
+                                            dimmed
+                                        }
+                                    };
+                                    glyph_color = dim_on_light(glyph_color);
+                                    if fg_color_mix != 0.0 {
+                                        fg_color_alt = dim_on_light(fg_color_alt);
+                                    }
+                                    hsv
+                                } else {
+                                    let hsv = hsv.unwrap_or_else(|| HsbTransform::default());
+                                    Some(HsbTransform {
+                                        brightness: hsv.brightness * glyph.brightness_adjust,
+                                        ..hsv
+                                    })
+                                }
+                            } else {
+                                hsv
+                            };
+
                             let mut quad = layers.allocate(1).context("layers.allocate(1)")?;
                             quad.set_position(
                                 gl_x + range.start,
@@ -670,15 +726,7 @@ impl crate::TermWindow {
                             quad.set_fg_color(glyph_color);
                             quad.set_alt_color_and_mix_value(fg_color_alt, fg_color_mix);
                             quad.set_texture(texture_rect);
-                            quad.set_hsv(if glyph.brightness_adjust != 1.0 {
-                                let hsv = hsv.unwrap_or_else(|| HsbTransform::default());
-                                Some(HsbTransform {
-                                    brightness: hsv.brightness * glyph.brightness_adjust,
-                                    ..hsv
-                                })
-                            } else {
-                                hsv
-                            });
+                            quad.set_hsv(quad_hsv);
                             quad.set_has_color(glyph.has_color);
                         }
                     }

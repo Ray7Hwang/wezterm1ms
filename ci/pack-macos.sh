@@ -40,7 +40,7 @@ SHORT=$(echo "$VERSION" | awk -F- '{print $1 "." $2}')
   -c "Set :CFBundleVersion $SHORT" "$APP/Contents/Info.plist"
 
 # ---- the signature
-IDENTITY=-
+IDENTITY=${CODESIGN_IDENTITY:--}
 KC_ARGS=()
 if [ -n "${SELFSIGN_P12:-}" ]; then
   KC=$WORK/sign.keychain-db

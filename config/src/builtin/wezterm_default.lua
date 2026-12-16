@@ -449,9 +449,9 @@ local THEMES = {
     },
     light = {
       bg = '#fcfdfc', chrome = '#eef2f0', raise = '#eef2f0', sel = '#dee5e1', pop = '#fcfdfc',
-      line = '#e2e8e5', line2 = '#d0d8d4', fg = '#18211d', fg2 = '#4f5d57', fg3 = '#63716b',
-      acc = '#1b7656', accfg = '#ffffff',
-      red = '#b03d33', grn = '#22734f', yel = '#855f0a', blu = '#2b638f', mag = '#7c4a92', cyn = '#1a6f6b',
+      line = '#e2e8e5', line2 = '#d0d8d4', fg = '#141a17', fg2 = '#4d5c55', fg3 = '#687670',
+      acc = '#14855c', accfg = '#ffffff',
+      red = '#dc2f2f', grn = '#149448', yel = '#cf7200', blu = '#1d63dc', mag = '#a82ca8', cyn = '#008e99',
     },
   },
   {
@@ -463,10 +463,10 @@ local THEMES = {
       red = '#e5857f', grn = '#93c193', yel = '#d8b372', blu = '#8bb1e0', mag = '#c49bd8', cyn = '#82bfc1',
     },
     light = {
-      bg = '#ffffff', chrome = '#f1f1f3', raise = '#f1f1f3', sel = '#e3e3e6', pop = '#ffffff',
-      line = '#e7e7ea', line2 = '#d6d7db', fg = '#1b1c1e', fg2 = '#55575d', fg3 = '#6b6d74',
-      acc = '#1b1c1e', accfg = '#ffffff',
-      red = '#b53a35', grn = '#2c7440', yel = '#8a5d00', blu = '#2a5fae', mag = '#86439b', cyn = '#1a6f79',
+      bg = '#fdfdfe', chrome = '#f1f1f3', raise = '#f1f1f3', sel = '#e3e3e6', pop = '#fdfdfe',
+      line = '#e7e7ea', line2 = '#d6d7db', fg = '#16171a', fg2 = '#52555c', fg3 = '#6e717a',
+      acc = '#16171a', accfg = '#ffffff',
+      red = '#dc2626', grn = '#169442', yel = '#d47200', blu = '#2260e0', mag = '#a62bb0', cyn = '#028da3',
     },
   },
   {
@@ -478,10 +478,10 @@ local THEMES = {
       red = '#ff8178', grn = '#77cf80', yel = '#f0c060', blu = '#70b1ff', mag = '#d79cf5', cyn = '#72cbe0',
     },
     light = {
-      bg = '#ffffff', chrome = '#ebebee', raise = '#f1f1f4', sel = '#e2e2e7', pop = '#ffffff',
-      line = '#e5e5e9', line2 = '#d3d3d9', fg = '#1d1d1f', fg2 = '#55555c', fg3 = '#696970',
+      bg = '#fdfdfe', chrome = '#ebebee', raise = '#f1f1f4', sel = '#e2e2e7', pop = '#fdfdfe',
+      line = '#e5e5e9', line2 = '#d3d3d9', fg = '#141417', fg2 = '#505058', fg3 = '#6c6c75',
       acc = '#0a63d1', accfg = '#ffffff',
-      red = '#c4231c', grn = '#1f7a37', yel = '#8f5a00', blu = '#0a5fc7', mag = '#8541a6', cyn = '#0b7184',
+      red = '#e02424', grn = '#15963c', yel = '#d97100', blu = '#1464e6', mag = '#a82cb8', cyn = '#008da8',
     },
   },
   {
@@ -494,9 +494,9 @@ local THEMES = {
     },
     light = {
       bg = '#fcfcfe', chrome = '#eeeff6', raise = '#eff0f7', sel = '#dfe1ee', pop = '#fcfcfe',
-      line = '#e4e5ef', line2 = '#d1d3e2', fg = '#1a1d2b', fg2 = '#51566c', fg3 = '#666b82',
-      acc = '#4254c5', accfg = '#ffffff',
-      red = '#b5353f', grn = '#25744a', yel = '#855c08', blu = '#3257b8', mag = '#7a45a8', cyn = '#1b6c82',
+      line = '#e4e5ef', line2 = '#d1d3e2', fg = '#161926', fg2 = '#4e5369', fg3 = '#6b7088',
+      acc = '#3b4fd4', accfg = '#ffffff',
+      red = '#df2642', grn = '#14944e', yel = '#d47200', blu = '#255ee8', mag = '#b02aa8', cyn = '#008fa6',
     },
   },
   {
@@ -510,10 +510,10 @@ local THEMES = {
     },
     light = {
       scheme = 'Termius Light',
-      bg = '#f7f8fb', chrome = '#eceef4', raise = '#eaecf2', sel = '#d8dce6', pop = '#ffffff',
-      line = '#e1e4ec', line2 = '#cfd3de', fg = '#1f2a3d', fg2 = '#545b6d', fg3 = '#636a7c',
-      acc = '#0f7a47', accfg = '#ffffff',
-      red = '#b02a2d', grn = '#117a48', yel = '#8f560a', blu = '#0b5fa5',
+      bg = '#f8f9fc', chrome = '#eceef4', raise = '#eaecf2', sel = '#d8dce6', pop = '#ffffff',
+      line = '#e1e4ec', line2 = '#cfd3de', fg = '#151d2b', fg2 = '#545b6d', fg3 = '#6c7387',
+      acc = '#10884f', accfg = '#ffffff',
+      red = '#dc2f36', grn = '#129152', yel = '#cc7000', blu = '#1366d6',
     },
   },
   {
@@ -527,10 +527,10 @@ local THEMES = {
     },
     light = {
       scheme = 'Tokyo Night Day',
-      bg = '#e1e2e7', chrome = '#d0d5e3', raise = '#d3d6e1', sel = '#c4c8da', pop = '#e9e9ed',
-      line = '#cfd2de', line2 = '#b4b9d0', fg = '#343b59', fg2 = '#475079', fg3 = '#505a86',
-      acc = '#2e5fc4', accfg = '#ffffff',
-      red = '#9c2244', grn = '#4a6a2a', yel = '#7a5c30', blu = '#2e5fc4',
+      bg = '#e8e9ee', chrome = '#d5dae6', raise = '#d8dbe5', sel = '#c8ccdc', pop = '#f0f1f5',
+      line = '#d0d3df', line2 = '#b7bcd2', fg = '#1d2238', fg2 = '#4b5372', fg3 = '#626a8a',
+      acc = '#2560d8', accfg = '#ffffff',
+      red = '#d42054', grn = '#288234', yel = '#b86800', blu = '#2560d8',
     },
   },
   {
@@ -544,10 +544,10 @@ local THEMES = {
     },
     light = {
       scheme = 'GitHub Light',
-      bg = '#ffffff', chrome = '#f1f4f7', raise = '#f3f5f8', sel = '#e4e8ed', pop = '#ffffff',
-      line = '#e1e5ea', line2 = '#d0d7de', fg = '#1f2328', fg2 = '#4f5861', fg3 = '#59636e',
+      bg = '#fdfdfe', chrome = '#f1f4f7', raise = '#f3f5f8', sel = '#e4e8ed', pop = '#fdfdfe',
+      line = '#e1e5ea', line2 = '#d0d7de', fg = '#181c20', fg2 = '#57606a', fg3 = '#6e7781',
       acc = '#0969da', accfg = '#ffffff',
-      red = '#c71f2b', grn = '#1a7f37', yel = '#9a6700', blu = '#0969da',
+      red = '#da2632', grn = '#188f3d', yel = '#cc6e00', blu = '#0969da',
     },
   },
   {
@@ -561,10 +561,10 @@ local THEMES = {
     },
     light = {
       scheme = 'Catppuccin Latte',
-      bg = '#eff1f5', chrome = '#e3e6ec', raise = '#e4e7ee', sel = '#d3d7e0', pop = '#f7f8fa',
-      line = '#dfe2e9', line2 = '#ccd0da', fg = '#4c4f69', fg2 = '#565a74', fg3 = '#5f627a',
+      bg = '#f2f4f8', chrome = '#e4e7ee', raise = '#e5e8f0', sel = '#d5d9e3', pop = '#f9fafc',
+      line = '#dfe2e9', line2 = '#ccd0da', fg = '#2b2e42', fg2 = '#565a74', fg3 = '#6c708a',
       acc = '#8839ef', accfg = '#ffffff',
-      red = '#b5163a', grn = '#2f7a20', yel = '#8f5a10', blu = '#1a5fe8',
+      red = '#d61842', grn = '#248c20', yel = '#c46b00', blu = '#1e62eb',
     },
   },
 }
@@ -589,20 +589,38 @@ config.color_schemes = {
   },
   -- Termius 的淺色版，照深色版的色相配的（白底、深字，綠色當強調）
   ['Termius Light'] = {
-    foreground = '#1f2a3d', background = '#f7f8fb',
-    cursor_bg = '#14995a', cursor_fg = '#ffffff', cursor_border = '#14995a',
-    selection_bg = 'rgba(20, 153, 90, 0.22)', selection_fg = 'none',
-    ansi = { '#3a4459', '#d93b3d', '#117a48', '#a8650a', '#0b5fa5', '#a8296f', '#0e7fc4', '#8a90a3' },
-    brights = { '#5f6678', '#e5534b', '#14995a', '#c27c0e', '#2f7fc1', '#c03b86', '#2496d6', '#6b7285' },
-    split = '#d9dce6', scrollbar_thumb = '#c3c7d4', compose_cursor = '#c27c0e',
+    foreground = '#151d2b', background = '#f8f9fc',
+    cursor_bg = '#10884f', cursor_fg = '#ffffff', cursor_border = '#10884f',
+    selection_bg = 'rgba(16, 136, 79, 0.22)', selection_fg = 'none',
+    ansi = { '#151d2b', '#dc2f36', '#129152', '#cc7000', '#1366d6', '#b82c80', '#008ea8', '#cfd5df' },
+    brights = { '#767d90', '#be1c24', '#08753e', '#ab5b00', '#064eb5', '#991b67', '#00738a', '#e6eaf0' },
+    split = '#d9dce6', scrollbar_thumb = '#c3c7d4', compose_cursor = '#cc7000',
+  },
+  -- 覆寫 WezTerm 內建的 Tokyo Night Day：原版正文是藍色、ansi[0] 幾乎和底色一樣白、亮色與普通色完全相同
+  ['Tokyo Night Day'] = {
+    foreground = '#1d2238', background = '#e8e9ee',
+    cursor_bg = '#2560d8', cursor_fg = '#ffffff', cursor_border = '#2560d8',
+    selection_bg = 'rgba(37, 96, 216, 0.22)', selection_fg = 'none',
+    ansi = { '#1d2238', '#d42054', '#288234', '#b86800', '#2560d8', '#9038d6', '#007f99', '#c4c8d8' },
+    brights = { '#6a7290', '#b31240', '#1a6925', '#965200', '#1649b8', '#7522ba', '#00667d', '#dadde8' },
+    split = '#d0d3df', scrollbar_thumb = '#b7bcd2', compose_cursor = '#b86800',
   },
   ['GitHub Light'] = {
-    foreground = '#1f2328', background = '#ffffff',
+    foreground = '#181c20', background = '#fdfdfe',
     cursor_bg = '#0969da', cursor_fg = '#ffffff', cursor_border = '#0969da',
     selection_bg = 'rgba(9, 105, 218, 0.2)', selection_fg = 'none',
-    ansi = { '#24292f', '#cf222e', '#116329', '#4d2d00', '#0969da', '#8250df', '#1b7c83', '#6e7781' },
-    brights = { '#57606a', '#a40e26', '#1a7f37', '#633c01', '#218bff', '#a475f9', '#3192aa', '#8c959f' },
-    split = '#d0d7de', scrollbar_thumb = '#d0d7de', compose_cursor = '#bf8700',
+    ansi = { '#181c20', '#da2632', '#188f3d', '#cc6e00', '#0969da', '#8a4be6', '#088a96', '#d0d5dd' },
+    brights = { '#78808a', '#b81422', '#0e732d', '#a85800', '#0550ae', '#6f32cc', '#006f7a', '#e7eaef' },
+    split = '#d0d7de', scrollbar_thumb = '#d0d7de', compose_cursor = '#cc6e00',
+  },
+  -- 覆寫 WezTerm 內建的 Catppuccin Latte：原版 ansi[0]/黃/粉對比度不足 2.4，亮色與普通色完全相同
+  ['Catppuccin Latte'] = {
+    foreground = '#2b2e42', background = '#f2f4f8',
+    cursor_bg = '#8839ef', cursor_fg = '#ffffff', cursor_border = '#8839ef',
+    selection_bg = 'rgba(136, 57, 239, 0.18)', selection_fg = 'none',
+    ansi = { '#2b2e42', '#d61842', '#248c20', '#c46b00', '#1e62eb', '#bd289c', '#008a94', '#cdd1de' },
+    brights = { '#727690', '#b50d32', '#177014', '#a35500', '#1049c4', '#9e1980', '#006e78', '#e3e6ef' },
+    split = '#dfe2e9', scrollbar_thumb = '#ccd0da', compose_cursor = '#c46b00',
   },
 }
 
@@ -641,16 +659,58 @@ end
 -- 沒寫 scheme 的主題：終端的 16 色由它那套配色算出來
 if not UI.scheme then
   UI.scheme = THEME.name[1] .. (IS_DARK and ' Dark' or ' Light')
-  -- 亮色版：深色主題往白色、淺色主題往黑色靠一點，都更醒目
-  local function bright(c) return mix(c, IS_DARK and '#ffffff' or '#000000', IS_DARK and 0.22 or 0.12) end
+  -- 亮色版：深色主題往白色提亮；淺色主題在 HSL 空間提高飽和度並加深，保留鮮明色相且與普通色明顯區分
+  local function bright(c)
+    if IS_DARK then
+      return mix(c, '#ffffff', 0.22)
+    end
+    local r = tonumber(c:sub(2, 3), 16) / 255
+    local g = tonumber(c:sub(4, 5), 16) / 255
+    local b = tonumber(c:sub(6, 7), 16) / 255
+    local mx, mn = math.max(r, g, b), math.min(r, g, b)
+    local l = (mx + mn) / 2
+    local h, s = 0, 0
+    if mx ~= mn then
+      local d = mx - mn
+      s = l > 0.5 and d / (2 - mx - mn) or d / (mx + mn)
+      if mx == r then
+        h = (g - b) / d + (g < b and 6 or 0)
+      elseif mx == g then
+        h = (b - r) / d + 2
+      else
+        h = (r - g) / d + 4
+      end
+      h = h / 6
+    end
+    s = math.min(1, s * 1.15 + 0.06)
+    l = l * 0.84
+    local function hue2rgb(p, q, t)
+      if t < 0 then t = t + 1 end
+      if t > 1 then t = t - 1 end
+      if t < 1 / 6 then return p + (q - p) * 6 * t end
+      if t < 1 / 2 then return q end
+      if t < 2 / 3 then return p + (q - p) * (2 / 3 - t) * 6 end
+      return p
+    end
+    local q = l < 0.5 and l * (1 + s) or l + s - l * s
+    local p = 2 * l - q
+    return string.format(
+      '#%02x%02x%02x',
+      math.floor(hue2rgb(p, q, h + 1 / 3) * 255 + 0.5),
+      math.floor(hue2rgb(p, q, h) * 255 + 0.5),
+      math.floor(hue2rgb(p, q, h - 1 / 3) * 255 + 0.5)
+    )
+  end
   config.color_schemes[UI.scheme] = {
     foreground = UI.fg, background = UI.bg,
-    cursor_bg = UI.fg, cursor_fg = UI.bg, cursor_border = UI.fg,
+    cursor_bg = IS_DARK and UI.fg or UI.acc,
+    cursor_fg = IS_DARK and UI.bg or UI.accfg,
+    cursor_border = IS_DARK and UI.fg or UI.acc,
     selection_bg = mix(UI.bg, UI.acc, IS_DARK and 0.30 or 0.20), selection_fg = 'none',
     ansi = { IS_DARK and UI.line2 or UI.fg, UI.red, UI.grn, UI.yel, UI.blu, UI.mag, UI.cyn,
-             IS_DARK and mix(UI.fg, UI.fg2, 0.3) or UI.fg3 },
-    brights = { UI.fg3, bright(UI.red), bright(UI.grn), bright(UI.yel), bright(UI.blu), bright(UI.mag),
-                bright(UI.cyn), IS_DARK and '#ffffff' or UI.fg2 },
+             IS_DARK and mix(UI.fg, UI.fg2, 0.3) or UI.line2 },
+    brights = { IS_DARK and UI.fg3 or mix(UI.fg, UI.bg, 0.45), bright(UI.red), bright(UI.grn), bright(UI.yel),
+                bright(UI.blu), bright(UI.mag), bright(UI.cyn), IS_DARK and '#ffffff' or UI.raise },
     split = UI.line, scrollbar_thumb = UI.line2, compose_cursor = UI.yel,
   }
 end
@@ -715,7 +775,49 @@ function fonts.terminal()
   end
   return list
 end
+function fonts.styled(weight, italic, fg)
+  local base = fonts.terminal()
+  local out = {}
+  for _, item in ipairs(base) do
+    local entry = {}
+    if type(item) == 'table' then
+      for k, v in pairs(item) do
+        entry[k] = v
+      end
+    else
+      entry.family = item
+    end
+    if weight then
+      entry.weight = weight
+    end
+    if italic then
+      entry.style = 'Italic'
+    end
+    table.insert(out, entry)
+  end
+  local style = wezterm.font_with_fallback(out)
+  if fg then
+    style.foreground = fg
+  end
+  return style
+end
+
 config.font = wezterm.font_with_fallback(fonts.terminal())
+-- 淺色主題優化：
+--   1. 保證最低對比度 >= 2.5（在 Oklab 空間保留色相），救回專為深色終端設計的純白/螢光淺黃，
+--      同時保留淺色主題原本清爽柔和的次要灰字、分隔線和代碼背景色塊
+--   2. 拉開「淡化 / 正文 / 加粗」三層視覺層次：淡化用清爽淺灰 + Light 字重，正文用銳利深墨，
+--      加粗用純黑 #000000 + 粗體字形
+if not IS_DARK then
+  config.text_min_contrast_ratio = 2.5
+  local dim_fg = mix(UI.fg, UI.bg, 0.48)
+  config.font_rules = {
+    { intensity = 'Bold', italic = false, font = fonts.styled('ExtraBold', false, '#000000') },
+    { intensity = 'Bold', italic = true, font = fonts.styled('ExtraBold', true, '#000000') },
+    { intensity = 'Half', italic = false, font = fonts.styled('Light', false, dim_fg) },
+    { intensity = 'Half', italic = true, font = fonts.styled('Light', true, dim_fg) },
+  }
+end
 -- 字號見第 0 節末尾：配置檔案那一行寫的，沒有就是 13；命令面板（Ctrl+Shift+P）、
 -- 字元選擇（Ctrl+Shift+U）原來是 14、18，也統一成 13（261214）
 config.font_size = file_font_size() or DEFAULT_FONT_SIZE
@@ -3110,6 +3212,23 @@ local function settings_state(window)
   end
   table.insert(sections, { title = T('Session', '會話', '会话'), rows = rows })
 
+  local more = {}
+  if IS_MAC then
+    table.insert(more, {
+      kind = 'buttons',
+      label = T('Disk access', '磁碟取用權限', '磁盘访问权限'),
+      note = T(
+        'One-time setup so cd, Tab completion & sidebar avoid per-folder prompts',
+        '一次授權後，cd、Tab 補全與側邊欄不再逐個目錄彈窗',
+        '一次授权后，cd、Tab 补全与侧边栏不再逐个目录弹窗'
+      ),
+      buttons = {
+        { text = T('Full Disk Access', '完整磁碟取用權', '完全磁盘访问'), op = 'open_privacy', value = 'all_files', primary = true },
+        { text = T('Files & Folders', '檔案與資料夾', '文件与文件夹'), op = 'open_privacy', value = 'files' },
+        { text = T('Reveal App', '定位程式', '定位应用'), op = 'open_privacy', value = 'reveal_app', plain = true },
+      },
+    })
+  end
   local file = wezterm.using_builtin_config
     and { kind = 'buttons', label = T('Your own configuration', '自己的設定檔', '自己的配置文件'), note = T('Only what you want to change', '寫上想改的幾行就行', '写上想改的几行就行'),
           buttons = { { text = T('Create', '建立', '新建'), op = 'make_config' } } }
@@ -3118,7 +3237,10 @@ local function settings_state(window)
           note = (wezterm.config_file:gsub('\\', '/'):gsub('^' .. wezterm.home_dir:gsub('\\', '/'):gsub('%p', '%%%0'), '~')),
           buttons = { { text = T('Open', '開啟', '打开'), op = 'open_config' } } }
   if file then
-    table.insert(sections, { title = T('More', '更多', '更多'), rows = { file } })
+    table.insert(more, file)
+  end
+  if #more > 0 then
+    table.insert(sections, { title = T('More', '更多', '更多'), rows = more })
   end
 
   table.insert(sections, { title = T('Shortcuts', '快捷鍵', '快捷键'), rows = { { kind = 'keys', options = settings_keys() } } })
@@ -3211,6 +3333,41 @@ wezterm.on('sidebar-settings', function(window, pane, request)
   elseif op == 'open_config' then
     if wezterm.config_file then
       wezterm.open_with(wezterm.config_file)
+    end
+  elseif op == 'open_privacy' and IS_MAC then
+    if value == 'all_files' then
+      local ok, err = pcall(wezterm.background_child_process, {
+        '/usr/bin/open',
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles',
+      })
+      done(ok, ok and T(
+        'Opened Full Disk Access. Enable WezTerm (use "Reveal App" to drag it in if needed), then choose "Quit & Reopen"',
+        '已開啟「完整磁碟取用權」：開啟 WezTerm（若未列出可點「定位程式」拖入），接著點「結束並重新開啟」即生效',
+        '已打开「完全磁盘访问权限」：开启 WezTerm（若未列出可点「定位应用」拖入），随后点「退出并重新打开」即生效'
+      ) or tostring(err))
+    elseif value == 'files' then
+      local ok, err = pcall(wezterm.background_child_process, {
+        '/usr/bin/open',
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders',
+      })
+      done(ok, ok and T(
+        'Opened Files & Folders. Enable the folders WezTerm should access',
+        '已開啟「檔案與資料夾」：可在 WezTerm 下勾選允許取用的目錄',
+        '已打开「文件与文件夹」：可在 WezTerm 下勾选允许访问的目录'
+      ) or tostring(err))
+    elseif value == 'reveal_app' then
+      local dir = wezterm.executable_dir or ''
+      local app = dir:match('^(.*%.app)/') or dir:match('^(.*%.app)$')
+      if not app and file_exists('/Applications/WezTerm.app/Contents/Info.plist') then
+        app = '/Applications/WezTerm.app'
+      end
+      local target = app or (dir ~= '' and dir or '/Applications/WezTerm.app')
+      local ok, err = pcall(wezterm.background_child_process, { '/usr/bin/open', '-R', target })
+      done(ok, ok and T(
+        'Revealed WezTerm in Finder. Drag it into Full Disk Access if it is not listed',
+        '已在 Finder 中顯示 WezTerm，若列表裡沒有可直接拖進「完整磁碟取用權」',
+        '已在访达中显示 WezTerm，若列表里没有可直接拖进「完全磁盘访问权限」'
+      ) or tostring(err))
     end
   elseif op == 'restart' then
     if value == 'wait' then
@@ -3645,9 +3802,9 @@ end
 local STATUS_APPS = {
   -- Claude Code 輸入框上方那個轉圈，來回放。✳ 有彩色 emoji 的寫法：不加 U+FE0E（要文字樣式），
   -- WezTerm 會拿 emoji 字型把它畫成綠色，不管設的什麼顏色
-  ['claude-code'] = { glyph = '✳\u{FE0E}', color = '#d97757', sets_title = true,
+  ['claude-code'] = { glyph = '✳\u{FE0E}', color = IS_DARK and '#d97757' or '#c85a32', sets_title = true,
                       frames = { '·', '✢', '✳\u{FE0E}', '✶', '✻', '✽', '✻', '✶', '✳\u{FE0E}', '✢' } },
-  pi = { glyph = 'π', color = '#a497ff', sets_title = true,
+  pi = { glyph = 'π', color = IS_DARK and '#a497ff' or '#6b5ce7', sets_title = true,
          frames = { '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏' } },
   codex = { glyph = '❯', color = IS_DARK and '#e6e6ea' or '#3a3a3c', sets_title = true },
   -- agy（Google Antigravity CLI）的 logo 是一道拱，用 Λ、Google 藍；轉圈用它自己狀態列上的 8 點盲文

@@ -31,6 +31,7 @@ pub struct ParsedFont {
     coverage: Mutex<RangeSet<u32>>,
     pub synthesize_italic: bool,
     pub synthesize_bold: bool,
+    pub synthesize_bold_mild: bool,
     pub synthesize_dim: bool,
     pub assume_emoji_presentation: bool,
     pub pixel_sizes: Vec<u16>,
@@ -55,6 +56,7 @@ impl std::fmt::Debug for ParsedFont {
             .field("cap_height", &self.cap_height)
             .field("synthesize_italic", &self.synthesize_italic)
             .field("synthesize_bold", &self.synthesize_bold)
+            .field("synthesize_bold_mild", &self.synthesize_bold_mild)
             .field("synthesize_dim", &self.synthesize_dim)
             .field("assume_emoji_presentation", &self.assume_emoji_presentation)
             .field("pixel_sizes", &self.pixel_sizes)
@@ -76,6 +78,7 @@ impl Clone for ParsedFont {
             style: self.style,
             synthesize_italic: self.synthesize_italic,
             synthesize_bold: self.synthesize_bold,
+            synthesize_bold_mild: self.synthesize_bold_mild,
             synthesize_dim: self.synthesize_dim,
             assume_emoji_presentation: self.assume_emoji_presentation,
             handle: self.handle.clone(),
@@ -299,6 +302,8 @@ impl ParsedFont {
             }
             if p.synthesize_bold {
                 code.push_str("  -- Will synthesize bold\n");
+            } else if p.synthesize_bold_mild {
+                code.push_str("  -- Will lightly embolden\n");
             } else if p.synthesize_dim {
                 code.push_str("  -- Will synthesize dim\n");
             }
@@ -517,6 +522,7 @@ impl ParsedFont {
             style,
             synthesize_italic: false,
             synthesize_bold: false,
+            synthesize_bold_mild: false,
             synthesize_dim: false,
             is_built_in_fallback: false,
             assume_emoji_presentation,
@@ -786,6 +792,13 @@ impl ParsedFont {
         self.synthesize_bold = attr.weight >= FontWeight::DEMIBOLD
             && attr.weight > self.weight
             && self.weight <= FontWeight::REGULAR;
+        // Fonts that top out at Medium/DemiBold (e.g. PingFang SC on macOS)
+        // look barely bolder than Regular on light backgrounds when Bold/ExtraBold
+        // is requested; apply a gentle embolden pass so CJK bold matches Latin bold.
+        self.synthesize_bold_mild = !self.synthesize_bold
+            && attr.weight >= FontWeight::EXTRABOLD
+            && self.weight > FontWeight::REGULAR
+            && self.weight <= FontWeight::DEMIBOLD;
         self.synthesize_dim = attr.weight < FontWeight::REGULAR
             && attr.weight < self.weight
             && self.weight >= FontWeight::REGULAR;

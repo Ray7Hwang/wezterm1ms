@@ -12,6 +12,173 @@ use std::process::Command;
 const NESTED_DEPTH: usize = 3;
 /// Directories not looked into for nested repositories
 const SKIP: &[&str] = &[".git", "target", "node_modules", ".venv", "venv"];
+/// macOS bundle extensions that are opaque packages rather than project folders
+#[cfg(target_os = "macos")]
+const BUNDLE_EXTS: &[&str] = &[
+    "app",
+    "bundle",
+    "dmg",
+    "framework",
+    "kext",
+    "musiclibrary",
+    "photoslibrary",
+    "pkg",
+    "playground",
+    "plugin",
+    "tvlibrary",
+    "xcodeproj",
+    "xcworkspace",
+];
+/// Folders under $HOME protected by macOS TCC (accessing their contents pops up
+/// system permission prompts).
+#[cfg(target_os = "macos")]
+const MACOS_HOME_TCC_DIRS: &[&str] = &[
+    "Applications",
+    "Desktop",
+    "Documents",
+    "Downloads",
+    "Library",
+    "Movies",
+    "Music",
+    "Pictures",
+    "Public",
+    ".Trash",
+];
+/// Top-level macOS roots whose children can trigger Removable/Network Volumes
+/// or system privacy prompts.
+#[cfg(target_os = "macos")]
+const MACOS_ROOT_TCC_DIRS: &[&str] = &["/Volumes", "/Network", "/System", "/Library"];
+
+/// Lexically resolves `.` and `..` without touching the filesystem (so it
+/// never triggers macOS TCC prompts).
+fn normalize_lexical(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Broad or system-level roots where recursively scanning for nested git repos
+/// is both slow and triggers macOS TCC permission prompts for every protected
+/// folder under $HOME or /Volumes.
+fn is_broad_root_with_home(path: &Path, home: Option<&Path>) -> bool {
+    let norm = normalize_lexical(path);
+    let path = norm.as_path();
+    if path.parent().is_none() {
+        return true;
+    }
+    if let Some(home) = home {
+        if path == home {
+            return true;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // ~/Library contains many separate TCC sub-zones (Calendars,
+            // Contacts, Mail, Messages, Safari, Mobile Documents, Containers...)
+            let lib = home.join("Library");
+            if path == lib || path.starts_with(&lib) {
+                return true;
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        if matches!(
+            path.to_str(),
+            Some(
+                "/Users"
+                    | "/home"
+                    | "/Volumes"
+                    | "/Network"
+                    | "/System"
+                    | "/Library"
+                    | "/Applications"
+                    | "/private"
+                    | "/var"
+                    | "/etc"
+                    | "/opt"
+                    | "/usr"
+                    | "/tmp"
+                    | "/private/tmp"
+            )
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_broad_root(path: &Path) -> bool {
+    is_broad_root_with_home(path, Some(config::HOME_DIR.as_path()))
+}
+
+/// If `path` sits inside a macOS TCC-protected zone (e.g. ~/Desktop,
+/// ~/Documents, ~/Downloads, ~/Library, /Volumes), returns that zone's root.
+#[cfg(target_os = "macos")]
+fn macos_tcc_zone_with_home(path: &Path, home: Option<&Path>) -> Option<PathBuf> {
+    let norm = normalize_lexical(path);
+    let path = norm.as_path();
+    if let Some(home) = home {
+        if let Ok(rel) = path.strip_prefix(home) {
+            if let Some(std::path::Component::Normal(first)) = rel.components().next() {
+                if let Some(name) = first.to_str() {
+                    if MACOS_HOME_TCC_DIRS.contains(&name) {
+                        return Some(home.join(name));
+                    }
+                }
+            }
+        }
+    }
+    for root in MACOS_ROOT_TCC_DIRS {
+        let zone = Path::new(root);
+        if path == zone || path.starts_with(zone) {
+            return Some(zone.to_path_buf());
+        }
+    }
+    None
+}
+
+/// Whether probing `target` from `base` would cross into a macOS TCC-protected
+/// folder that `base` is not already inside.
+pub(super) fn crosses_into_tcc_zone(base: &Path, target: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        crosses_into_tcc_zone_with_home(base, target, Some(config::HOME_DIR.as_path()))
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (base, target);
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn crosses_into_tcc_zone_with_home(base: &Path, target: &Path, home: Option<&Path>) -> bool {
+    let base_norm = normalize_lexical(base);
+    match macos_tcc_zone_with_home(target, home) {
+        Some(zone) => !base_norm.starts_with(&zone),
+        None => false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_bundle_name(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|ext| BUNDLE_EXTS.iter().any(|b| b.eq_ignore_ascii_case(ext)))
+        .unwrap_or(false)
+}
 
 /// In the order of importance, for the folders: a folder shows the most
 /// important status of what is in it
@@ -156,8 +323,15 @@ fn branch(dir: &Path) -> Option<String> {
 
 /// Adds the status of the repository whose top is `top`
 fn status(top: &Path, root: &Path, map: &mut GitMap) {
+    // If someone has a dotfiles repo rooted directly at $HOME or /, avoid
+    // walking untracked folders like ~/Desktop, ~/Documents, ~/Library.
+    let untracked = if is_broad_root(top) {
+        "--untracked-files=no"
+    } else {
+        "--untracked-files=all"
+    };
     let out = match git(top)
-        .args(["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+        .args(["status", "--porcelain=v1", "-z", untracked])
         .output()
     {
         Ok(out) if out.status.success() => out.stdout,
@@ -182,7 +356,7 @@ fn status(top: &Path, root: &Path, map: &mut GitMap) {
     }
 }
 
-fn nested_repos(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+fn nested_repos(root: &Path, dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
     if depth > NESTED_DEPTH {
         return;
     }
@@ -196,14 +370,21 @@ fn nested_repos(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
         }
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if SKIP.contains(&name.as_ref()) {
+        if name.starts_with('.') || SKIP.contains(&name.as_ref()) {
+            continue;
+        }
+        #[cfg(target_os = "macos")]
+        if is_macos_bundle_name(&name) {
             continue;
         }
         let path = entry.path();
+        if crosses_into_tcc_zone(root, &path) {
+            continue;
+        }
         if path.join(".git").exists() {
             out.push(path.clone());
         }
-        nested_repos(&path, depth + 1, out);
+        nested_repos(root, &path, depth + 1, out);
     }
 }
 
@@ -216,7 +397,9 @@ pub fn read(root: &Path) -> GitMap {
         map.branch = branch(root);
         repos.push(as_under(&top, root));
     }
-    nested_repos(root, 1, &mut repos);
+    if !is_broad_root(root) {
+        nested_repos(root, root, 1, &mut repos);
+    }
     for top in repos {
         status(&top, root, &mut map);
     }
@@ -261,5 +444,70 @@ mod test {
         assert_eq!(map.dir(Path::new("/p/a/b")), Some(GitStatus::Untracked));
         assert_eq!(map.dir(Path::new("/p")), None);
         assert_eq!(map.file(Path::new("/p/a/old.txt")), Some(GitStatus::Modified));
+    }
+
+    #[test]
+    fn skips_broad_roots_and_macos_tcc_zones() {
+        let home = Path::new("/Users/alice");
+        assert!(is_broad_root_with_home(home, Some(home)));
+        assert!(is_broad_root_with_home(Path::new("/"), Some(home)));
+        assert!(!is_broad_root_with_home(
+            Path::new("/Users/alice/Documents/code"),
+            Some(home)
+        ));
+        #[cfg(target_os = "macos")]
+        {
+            assert!(is_broad_root_with_home(
+                Path::new("/Users/alice/Library"),
+                Some(home)
+            ));
+            assert!(is_broad_root_with_home(
+                Path::new("/Users/alice/Library/Application Support"),
+                Some(home)
+            ));
+            assert!(crosses_into_tcc_zone_with_home(
+                home,
+                Path::new("/Users/alice/Desktop"),
+                Some(home)
+            ));
+            assert!(crosses_into_tcc_zone_with_home(
+                home,
+                Path::new("/Users/alice/Documents"),
+                Some(home)
+            ));
+            assert!(crosses_into_tcc_zone_with_home(
+                home,
+                Path::new("/Users/alice/Downloads"),
+                Some(home)
+            ));
+            assert!(crosses_into_tcc_zone_with_home(
+                home,
+                Path::new("/Users/alice/Library/Mobile Documents/iCloud"),
+                Some(home)
+            ));
+            assert!(crosses_into_tcc_zone_with_home(
+                home,
+                Path::new("/Volumes/Backup"),
+                Some(home)
+            ));
+            // Already inside ~/Documents: scanning project subfolders is allowed
+            assert!(!crosses_into_tcc_zone_with_home(
+                Path::new("/Users/alice/Documents/code"),
+                Path::new("/Users/alice/Documents/code/wezterm1ms"),
+                Some(home)
+            ));
+            assert!(crosses_into_tcc_zone_with_home(
+                home,
+                Path::new("/Users/alice/work/../Documents/secret"),
+                Some(home)
+            ));
+            assert!(is_broad_root_with_home(
+                Path::new("/Users/alice/."),
+                Some(home)
+            ));
+            assert!(is_macos_bundle_name("Photos Library.photoslibrary"));
+            assert!(is_macos_bundle_name("WezTerm.app"));
+            assert!(!is_macos_bundle_name("wezterm1ms"));
+        }
     }
 }

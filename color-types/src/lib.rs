@@ -1054,6 +1054,36 @@ impl LinearRgba {
         Self(r, g, b, alpha)
     }
 
+    #[cfg(feature = "std")]
+    fn from_oklaba_in_gamut(l: f32, a: f32, b: f32, alpha: f32) -> Self {
+        let in_gamut = |c: Self| {
+            (0.0..=1.0).contains(&c.0) && (0.0..=1.0).contains(&c.1) && (0.0..=1.0).contains(&c.2)
+        };
+        let full = Self::from_oklaba(l, a, b, alpha);
+        if in_gamut(full) {
+            return full;
+        }
+        // Binary search the largest chroma scale that stays inside the sRGB
+        // gamut so hue is preserved without negative/clipped RGB channels.
+        let mut lo = 0.0f32;
+        let mut hi = 1.0f32;
+        for _ in 0..10 {
+            let mid = 0.5 * (lo + hi);
+            if in_gamut(Self::from_oklaba(l, a * mid, b * mid, alpha)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let c = Self::from_oklaba(l, a * lo, b * lo, alpha);
+        Self(
+            c.0.clamp(0.0, 1.0),
+            c.1.clamp(0.0, 1.0),
+            c.2.clamp(0.0, 1.0),
+            c.3,
+        )
+    }
+
     /// Assuming that `self` represents the foreground color
     /// and `other` represents the background color, if the
     /// contrast ratio is below min_ratio, returns Some color
@@ -1076,15 +1106,57 @@ impl LinearRgba {
             return None;
         }
 
-        let [_fg_l, fg_a, fg_b, fg_alpha] = self.to_oklaba();
+        let [fg_l, fg_a, fg_b, fg_alpha] = self.to_oklaba();
 
-        let reduced_lum = ((bg_lum + 0.05) / min_ratio - 0.05).clamp(0.05, 1.0);
-        let reduced_col = Self::from_oklaba(reduced_lum, fg_a, fg_b, fg_alpha);
-        let reduced_ratio = reduced_col.contrast_ratio(other);
+        // Find the closest darker Oklab lightness that meets min_ratio while
+        // preserving hue inside the sRGB gamut.
+        let (reduced_col, reduced_ratio) = {
+            let darkest = Self(0.0, 0.0, 0.0, fg_alpha);
+            let darkest_ratio = darkest.contrast_ratio(other);
+            if darkest_ratio < min_ratio {
+                (darkest, darkest_ratio)
+            } else {
+                let mut lo = 0.0f32;
+                let mut hi = fg_l.clamp(0.0, 1.0);
+                for _ in 0..14 {
+                    let mid = 0.5 * (lo + hi);
+                    let cand = Self::from_oklaba_in_gamut(mid, fg_a, fg_b, fg_alpha);
+                    if cand.contrast_ratio(other) >= min_ratio {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                let best = Self::from_oklaba_in_gamut(lo, fg_a, fg_b, fg_alpha);
+                let best_ratio = best.contrast_ratio(other);
+                (best, best_ratio)
+            }
+        };
 
-        let increased_lum = ((bg_lum + 0.05) * min_ratio - 0.05).clamp(0.05, 1.0);
-        let increased_col = Self::from_oklaba(increased_lum, fg_a, fg_b, fg_alpha);
-        let increased_ratio = reduced_col.contrast_ratio(other);
+        // Find the closest lighter Oklab lightness that meets min_ratio while
+        // preserving hue inside the sRGB gamut.
+        let (increased_col, increased_ratio) = {
+            let lightest = Self(1.0, 1.0, 1.0, fg_alpha);
+            let lightest_ratio = lightest.contrast_ratio(other);
+            if lightest_ratio < min_ratio {
+                (lightest, lightest_ratio)
+            } else {
+                let mut lo = fg_l.clamp(0.0, 1.0);
+                let mut hi = 1.0f32;
+                for _ in 0..14 {
+                    let mid = 0.5 * (lo + hi);
+                    let cand = Self::from_oklaba_in_gamut(mid, fg_a, fg_b, fg_alpha);
+                    if cand.contrast_ratio(other) >= min_ratio {
+                        hi = mid;
+                    } else {
+                        lo = mid;
+                    }
+                }
+                let best = Self::from_oklaba_in_gamut(hi, fg_a, fg_b, fg_alpha);
+                let best_ratio = best.contrast_ratio(other);
+                (best, best_ratio)
+            }
+        };
 
         // Prefer the reduced luminance version if the fg is dimmer than bg
         if fg_lum < bg_lum {
@@ -1100,9 +1172,9 @@ impl LinearRgba {
             return Some(reduced_col);
         }
 
-        // Didn't find one that satifies the min_ratio, but did we find
+        // Didn't find one that satisfies the min_ratio, but did we find
         // one that is better than the existing ratio?
-        if reduced_ratio > ratio {
+        if reduced_ratio >= increased_ratio && reduced_ratio > ratio {
             return Some(reduced_col);
         }
         if increased_ratio > ratio {
@@ -1219,5 +1291,52 @@ mod tests {
             "contrast({}) == 2.91",
             contrast_ratio
         );
+    }
+
+    #[test]
+    fn ensure_contrast_preserves_hue_on_light_bg() {
+        let bg = SrgbaTuple::from_str("#fbfbfe").unwrap().to_linear();
+        // Low-contrast bright colors on light bg should reach >= 4.5 without
+        // collapsing to near-black or escaping the sRGB gamut.
+        for hex in ["#ffff55", "#98fb98", "#88ffff", "#ff99cc", "#d0d0d0", "#ffffff"] {
+            let fg = SrgbaTuple::from_str(hex).unwrap().to_linear();
+            let adjusted = fg
+                .ensure_contrast_ratio(&bg, 4.5)
+                .expect("expected contrast adjustment");
+            assert!(
+                adjusted.contrast_ratio(&bg) >= 4.49,
+                "{hex} adjusted ratio too low: {}",
+                adjusted.contrast_ratio(&bg)
+            );
+            assert!((0.0..=1.0).contains(&adjusted.0));
+            assert!((0.0..=1.0).contains(&adjusted.1));
+            assert!((0.0..=1.0).contains(&adjusted.2));
+            // Should stay near the target ratio instead of crushing to black
+            assert!(
+                adjusted.contrast_ratio(&bg) < 5.5,
+                "{hex} was over-darkened: {}",
+                adjusted.contrast_ratio(&bg)
+            );
+        }
+
+        // Yellow must remain noticeably yellow (red & green >> blue)
+        let yellow = SrgbaTuple::from_str("#ffff55").unwrap().to_linear();
+        let y_adj = yellow.ensure_contrast_ratio(&bg, 4.5).unwrap();
+        assert!(y_adj.0 > y_adj.2 * 2.0 && y_adj.1 > y_adj.2 * 2.0);
+
+        // Already high-contrast foreground stays untouched
+        let dark_ink = SrgbaTuple::from_str("#262a3b").unwrap().to_linear();
+        assert!(dark_ink.ensure_contrast_ratio(&bg, 4.5).is_none());
+    }
+
+    #[test]
+    fn ensure_contrast_lightens_on_dark_bg() {
+        let bg = SrgbaTuple::from_str("#151722").unwrap().to_linear();
+        let dark_blue = SrgbaTuple::from_str("#1f2e66").unwrap().to_linear();
+        let adjusted = dark_blue
+            .ensure_contrast_ratio(&bg, 4.5)
+            .expect("expected lightening on dark bg");
+        assert!(adjusted.contrast_ratio(&bg) >= 4.49);
+        assert!(adjusted.relative_luminance() > dark_blue.relative_luminance());
     }
 }
