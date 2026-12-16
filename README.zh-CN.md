@@ -61,6 +61,7 @@ curl -fsSL https://raw.githubusercontent.com/Ray7Hwang/wezterm1ms/custom/install
 
 - 内置 CJK 等宽字体（Maple Mono NF），中英文等宽对齐，不用另外安装字体；macOS 可以在设置里换成系统里已安装的字体
 - 第一次打开自动生成 `~/.wezterm.lua`，默认字号 13，深浅色跟随系统自动切换
+- 窗口按上次的大小打开，上次最大化就最大化；第一次打开是半个屏幕宽、黄金比例（1.618 : 1）
 - Claude Code 的输入框和选择题有独立配色，看得更清楚
 
 ## Windows 专门优化

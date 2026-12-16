@@ -61,6 +61,7 @@ An official WezTerm that is already installed gets replaced; your `~/.wezterm.lu
 
 - Maple Mono NF CN is built in, with Chinese and Latin characters aligned; no font to install. On macOS the settings can switch to any installed font
 - The first start creates `~/.wezterm.lua`, with font size 13 and colors that follow the light or dark mode of the system
+- A window opens with the size of the last one, maximized if that was. The first time it is half as wide as the screen, in the golden ratio (1.618 : 1)
 - Claude Code's input box and multiple-choice questions have their own colors, so they are easier to read
 
 ## On Windows
