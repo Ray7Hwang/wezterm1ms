@@ -303,6 +303,10 @@ fn ssh_argv(config: &config::ConfigHandle, host: &Host) -> Vec<String> {
     }
     argv.push("-o".to_string());
     argv.push("StrictHostKeyChecking=accept-new".to_string());
+    argv.push("-o".to_string());
+    argv.push("SendEnv=COLORTERM".to_string());
+    argv.push("-o".to_string());
+    argv.push("SendEnv=TERM_PROGRAM".to_string());
     argv.push(if host.user.is_empty() {
         host.address.clone()
     } else {

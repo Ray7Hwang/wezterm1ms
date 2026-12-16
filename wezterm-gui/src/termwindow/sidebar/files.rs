@@ -39,6 +39,16 @@ pub enum FilesItem {
     Header(HeaderButton),
     Row(usize),
     RowAction(usize, RowAction),
+    /// Open macOS System Settings -> Full Disk Access
+    OpenFullDiskAccess,
+    /// Open macOS System Settings -> Files and Folders
+    OpenFilesAndFolders,
+    /// Reveal WezTerm.app in Finder
+    RevealApp,
+    /// Dismiss the one-time macOS permission tip card
+    DismissPermissionTip,
+    /// Clear cached permission denial and refresh
+    RetryRoot,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -69,6 +79,13 @@ struct Listing {
     read_at: Instant,
     entries: Vec<Entry>,
     error: Option<String>,
+    permission_denied: bool,
+}
+
+#[derive(Debug, Hash, PartialEq, Eq, Clone, Copy)]
+enum RowKind {
+    Entry,
+    PermissionNotice,
 }
 
 #[derive(Hash)]
@@ -81,6 +98,7 @@ struct Row {
     /// For a file, its own; for a folder, the most important of those
     /// of what is in it
     git: Option<GitStatus>,
+    kind: RowKind,
 }
 
 /// The left button went down on a row: a click when it comes up close
@@ -101,6 +119,15 @@ pub(super) struct FilesView {
     listings: HashMap<PathBuf, Listing>,
     rows: Vec<Row>,
     message: Option<String>,
+    root_permission_denied: bool,
+    /// Whether the one-time macOS disk access tip was dismissed (loaded lazily
+    /// from sidebar data dir).
+    #[cfg(target_os = "macos")]
+    permission_tip_dismissed: Option<bool>,
+    /// True after clicking "Open Settings" or a denied subfolder row, so the
+    /// card guides the user to tick/drag WezTerm.app and relaunch.
+    #[cfg(target_os = "macos")]
+    permission_guide_step2: bool,
     scroll: usize,
     /// How many rows fit in the panel, when it was last laid out
     page: usize,
@@ -123,6 +150,11 @@ impl FilesView {
             listings: HashMap::new(),
             rows: vec![],
             message: None,
+            root_permission_denied: false,
+            #[cfg(target_os = "macos")]
+            permission_tip_dismissed: None,
+            #[cfg(target_os = "macos")]
+            permission_guide_step2: false,
             scroll: 0,
             page: 0,
             selected: None,
@@ -145,6 +177,12 @@ impl FilesView {
         self.root.hash(hasher);
         self.rows.hash(hasher);
         self.message.hash(hasher);
+        self.root_permission_denied.hash(hasher);
+        #[cfg(target_os = "macos")]
+        {
+            self.permission_tip_dismissed.hash(hasher);
+            self.permission_guide_step2.hash(hasher);
+        }
         self.scroll.hash(hasher);
         self.selected.hash(hasher);
         self.hover_row.hash(hasher);
@@ -163,6 +201,7 @@ impl FilesView {
 
     fn listing(&mut self, dir: &Path) -> &Listing {
         let stale = match self.listings.get(dir) {
+            Some(listing) if listing.permission_denied => false,
             Some(listing) => listing.read_at.elapsed() > LISTING_TTL,
             None => true,
         };
@@ -177,6 +216,7 @@ impl FilesView {
     fn refresh_rows(&mut self) {
         self.rows.clear();
         self.message = None;
+        self.root_permission_denied = false;
         let root = match self.root.clone() {
             Some(root) => root,
             None => {
@@ -184,8 +224,15 @@ impl FilesView {
                 return;
             }
         };
-        if let Some(error) = &self.listing(&root).error {
-            self.message = Some(error.clone());
+        let (root_error, root_denied) = {
+            let listing = self.listing(&root);
+            (listing.error.clone(), listing.permission_denied)
+        };
+        if let Some(error) = root_error {
+            self.root_permission_denied = root_denied;
+            if !(cfg!(target_os = "macos") && root_denied) {
+                self.message = Some(error);
+            }
             return;
         }
         let expanded = self.expanded.get(&root).cloned().unwrap_or_default();
@@ -231,9 +278,31 @@ impl FilesView {
                 is_dir,
                 expanded: is_expanded,
                 git,
+                kind: RowKind::Entry,
             });
             if is_expanded {
-                self.add_rows(&path, depth + 1, expanded, rows);
+                if self.listing(&path).permission_denied {
+                    rows.push(Row {
+                        path: path.clone(),
+                        name: if cfg!(target_os = "macos") {
+                            t!(
+                                "No access · Enable Full Disk Access",
+                                "無取用權限 · 點此開啟完整磁碟取用權",
+                                "无访问权限 · 点此开启完全磁盘访问"
+                            )
+                            .to_string()
+                        } else {
+                            t!("Permission denied", "無取用權限", "无访问权限").to_string()
+                        },
+                        depth: depth + 1,
+                        is_dir: false,
+                        expanded: false,
+                        git: None,
+                        kind: RowKind::PermissionNotice,
+                    });
+                } else {
+                    self.add_rows(&path, depth + 1, expanded, rows);
+                }
             }
         }
     }
@@ -243,6 +312,15 @@ impl FilesView {
             let set = self.expanded.entry(root).or_default();
             if !set.remove(path) {
                 set.insert(path.to_path_buf());
+                // Allow retrying a folder the user previously denied if they
+                // explicitly click it again.
+                if self
+                    .listings
+                    .get(path)
+                    .map_or(false, |l| l.permission_denied)
+                {
+                    self.listings.remove(path);
+                }
             }
         }
     }
@@ -264,16 +342,37 @@ impl FilesView {
     }
 }
 
+fn symlink_is_dir_without_tcc(dir: &Path, path: &Path) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(target) = std::fs::read_link(path) {
+            let resolved = if target.is_absolute() {
+                target
+            } else {
+                dir.join(target)
+            };
+            if git::crosses_into_tcc_zone(dir, &resolved) {
+                // Don't stat() into a macOS TCC-protected folder just to draw
+                // a folder icon while passively listing `dir`.
+                return false;
+            }
+        }
+    }
+    let _ = dir;
+    path.is_dir()
+}
+
 fn read_listing(dir: &Path) -> Listing {
     let mut entries = vec![];
     let mut error = None;
+    let mut permission_denied = false;
     match std::fs::read_dir(dir) {
         Ok(iter) => {
             for entry in iter.flatten().take(MAX_ENTRIES) {
                 let name = entry.file_name().to_string_lossy().to_string();
                 let path = entry.path();
                 let is_dir = match entry.file_type().ok() {
-                    Some(t) if t.is_symlink() => path.is_dir(),
+                    Some(t) if t.is_symlink() => symlink_is_dir_without_tcc(dir, &path),
                     Some(t) => t.is_dir(),
                     None => false,
                 };
@@ -292,6 +391,7 @@ fn read_listing(dir: &Path) -> Listing {
             });
         }
         Err(err) => {
+            permission_denied = err.kind() == std::io::ErrorKind::PermissionDenied;
             error = Some(tf!("Cannot read {}: {}", "讀不了 {}：{}", "读不了 {}：{}", dir.display(), err));
         }
     }
@@ -299,6 +399,7 @@ fn read_listing(dir: &Path) -> Listing {
         read_at: Instant::now(),
         entries,
         error,
+        permission_denied,
     }
 }
 
@@ -393,6 +494,57 @@ fn is_local_host(host: Option<&str>) -> bool {
     }
 }
 
+#[cfg(target_os = "macos")]
+const PERMISSION_TIP_MARKER: &str = "macos-disk-access-hint-dismissed";
+
+/// Opens macOS System Settings directly to Privacy & Security ->
+/// Full Disk Access (or Files and Folders).
+#[cfg(target_os = "macos")]
+fn open_macos_privacy_settings(full_disk: bool) {
+    let url = if full_disk {
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+    } else {
+        "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders"
+    };
+    match std::process::Command::new("/usr/bin/open").arg(url).spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || child.wait());
+        }
+        Err(err) => log::error!("opening macOS privacy settings {url}: {err:#}"),
+    }
+}
+
+/// Walks ancestors of the running executable to locate the enclosing `.app`
+/// bundle (e.g. `.../WezTerm.app/Contents/MacOS/wezterm-gui` -> `.../WezTerm.app`).
+fn macos_app_bundle_for_exe(exe: &Path) -> Option<PathBuf> {
+    for ancestor in exe.ancestors() {
+        let is_app = ancestor
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.eq_ignore_ascii_case("app"))
+            .unwrap_or(false);
+        if is_app {
+            return Some(ancestor.to_path_buf());
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_macos_app_bundle() {
+    let target = std::env::current_exe()
+        .ok()
+        .and_then(|exe| macos_app_bundle_for_exe(&exe))
+        .or_else(|| {
+            let default_app = PathBuf::from("/Applications/WezTerm.app");
+            default_app.exists().then_some(default_app)
+        })
+        .or_else(|| std::env::current_exe().ok());
+    if let Some(path) = target {
+        reveal(path);
+    }
+}
+
 fn item(files_item: FilesItem) -> UIItemType {
     UIItemType::Sidebar(SidebarItem::Files(files_item))
 }
@@ -410,7 +562,13 @@ impl crate::TermWindow {
     /// Follows the active pane's directory, and reads what changed
     pub(super) fn files_view_refresh(&mut self) {
         let root = self.files_view_root();
+        #[cfg(target_os = "macos")]
+        let tip_marker = super::store::data_dir(&self.config).join(PERMISSION_TIP_MARKER);
         let files = &mut self.file_sidebar.files;
+        #[cfg(target_os = "macos")]
+        if files.permission_tip_dismissed.is_none() {
+            files.permission_tip_dismissed = Some(tip_marker.exists());
+        }
         files.set_root(root);
         files.refresh_rows();
         if files.git_due() {
@@ -449,6 +607,146 @@ impl crate::TermWindow {
             )));
         })
         .detach();
+    }
+
+    /// Draws a rounded permission guidance card inside the files panel and
+    /// returns the y coordinate below it (including spacing before rows).
+    #[cfg(target_os = "macos")]
+    #[allow(clippy::too_many_arguments)]
+    fn draw_files_permission_card(
+        &self,
+        kit: &Kit,
+        area: RectF,
+        top_y: f32,
+        title: &str,
+        body: &str,
+        buttons: &[(&str, bool, bool, FilesItem)],
+        out: &mut Vec<ComputedElement>,
+    ) -> anyhow::Result<f32> {
+        let colors = &kit.colors;
+        let small = kit.small();
+        let card_small = small.on_hover();
+        let inset = kit.px(10.);
+        let card_x = area.min_x() + inset;
+        let card_w = (area.width() - 2. * inset).max(0.);
+        let pad_x = kit.px(10.);
+        let pad_y = kit.px(9.);
+        let inner_w = (card_w - 2. * pad_x).max(0.);
+        if inner_w < kit.px(40.) {
+            return Ok(top_y);
+        }
+
+        let title_h = (kit.cell_height() + kit.px(2.)).round();
+        let small_line = (small.cell_height() + kit.px(3.)).round();
+        let btn_h = kit.px(25.).max(small.cell_height() + kit.px(8.)).round();
+        let btn_gap = kit.px(6.);
+
+        let wrapped = self
+            .window
+            .as_ref()
+            .map(|w| super::ai::wrap(&small.font, w, body, inner_w));
+        let body_lines: Vec<&str> = match &wrapped {
+            Some(w) if !w.lines.is_empty() => {
+                w.lines.iter().map(|l| &body[l.start..l.end]).collect()
+            }
+            _ => vec![body],
+        };
+
+        let mut laid_buttons: Vec<(f32, f32, f32, usize)> = Vec::with_capacity(buttons.len());
+        let mut bx = 0.0f32;
+        let mut by = 0.0f32;
+        for (i, &(label, _, _, _)) in buttons.iter().enumerate() {
+            let w = (self.sidebar_measure(&small, label) + small.px(24.) + 2.).min(inner_w);
+            if bx > 0. && bx + w > inner_w + 1. {
+                bx = 0.;
+                by += btn_h + btn_gap;
+            }
+            laid_buttons.push((bx, by, w, i));
+            bx += w + btn_gap;
+        }
+        let buttons_h = if laid_buttons.is_empty() {
+            0.
+        } else {
+            by + btn_h
+        };
+
+        let fixed_h = pad_y
+            + title_h
+            + kit.px(3.)
+            + if buttons_h > 0. {
+                kit.px(8.) + buttons_h
+            } else {
+                0.
+            }
+            + pad_y;
+        let avail_h = (area.max_y() - top_y - kit.px(6.)).max(0.);
+        if avail_h < fixed_h + small_line {
+            return Ok(top_y);
+        }
+        let max_lines = (((avail_h - fixed_h) / small_line).floor() as usize).max(1);
+        let shown_lines = body_lines.len().min(max_lines);
+        let card_h = fixed_h + shown_lines as f32 * small_line;
+
+        let card_rect = euclid::rect(card_x, top_y, card_w, card_h);
+        let radius = kit.px(super::RADIUS);
+        out.push(kit.layout(
+            self,
+            &super::field::rounded(kit, &card_rect, colors.edge, radius)
+                .item_type(item(FilesItem::Background)),
+            card_rect,
+        )?);
+        let inner_rect = card_rect.inflate(-1., -1.);
+        out.push(kit.layout(
+            self,
+            &super::field::rounded(kit, &inner_rect, colors.hover, (radius - 1.).max(0.))
+                .item_type(item(FilesItem::Background)),
+            inner_rect,
+        )?);
+
+        let mut y = top_y + pad_y;
+        out.push(kit.text(
+            self,
+            title,
+            colors.bright,
+            card_x + pad_x,
+            y,
+            inner_w,
+            title_h,
+        )?);
+        y += title_h + kit.px(3.);
+
+        for line in body_lines.iter().take(shown_lines) {
+            out.push(small.text(
+                self,
+                line,
+                colors.dim,
+                card_x + pad_x,
+                y,
+                inner_w + kit.px(2.),
+                small_line,
+            )?);
+            y += small_line;
+        }
+
+        if !laid_buttons.is_empty() {
+            y += kit.px(8.);
+            for (rel_x, rel_y, w, i) in laid_buttons {
+                let (label, primary, plain, files_item) = buttons[i];
+                let which = item(files_item);
+                let element = if plain {
+                    self.sidebar_text_button(&card_small, label, btn_h, which)
+                } else {
+                    self.sidebar_button(&card_small, label, primary, false, btn_h, w, which)
+                };
+                out.push(card_small.layout(
+                    self,
+                    &element,
+                    card_small.pill_rect(card_x + pad_x + rel_x, y + rel_y, w, btn_h),
+                )?);
+            }
+        }
+
+        Ok(top_y + card_h + kit.px(8.))
     }
 
     pub(super) fn build_files_view(
@@ -546,8 +844,144 @@ impl crate::TermWindow {
             x += button + gap;
         }
 
+        // ---- Optional macOS permission guide / permission-denied card
+        let mut rows_top = area.min_y() + header_height;
+        #[cfg(target_os = "macos")]
+        {
+            let files = &self.file_sidebar.files;
+            let root_denied = files.root_permission_denied;
+            let has_root = files.root.is_some();
+            let step2 = files.permission_guide_step2;
+            let dismissed = files.permission_tip_dismissed == Some(true);
+            if root_denied {
+                let title = tf!(
+                    "Cannot access \"{}\"",
+                    "無法取用「{}」",
+                    "无法访问「{}」",
+                    root_name
+                );
+                let body = if step2 {
+                    t!(
+                        "Full Disk Access opened: enable WezTerm (click \"Reveal App\" to drag WezTerm.app in, or click \"+\"), then choose \"Quit & Reopen\" when macOS prompts.",
+                        "已開啟「完整磁碟取用權」：開啟 WezTerm（若未列出可點「定位程式」拖入 WezTerm.app，或點「+」加入），接著點「結束並重新開啟」即生效。",
+                        "已打开「完全磁盘访问权限」：开启 WezTerm（若未列出可点「定位应用」拖入 WezTerm.app，或点「+」添加），随后点「退出并重新打开」即生效。"
+                    )
+                } else {
+                    t!(
+                        "macOS blocked access to this folder (or it was denied earlier), which also breaks Tab completion in the shell. Enable Full Disk Access once to allow all folders without per-folder prompts.",
+                        "macOS 未授予此目錄權限（或之前選擇了「不允許」），終端裡的 cd / Tab 補全也會受影響。開啟一次「完整磁碟取用權」即可存取所有目錄，無需逐個彈窗。",
+                        "macOS 未授予此目录权限（或之前选择了“不允许”），终端里的 cd / Tab 补全也会受影响。开启一次「完全磁盘访问权限」即可访问所有目录，无需逐个弹窗。"
+                    )
+                };
+                let buttons = [
+                    (
+                        t!("Full Disk Access", "完整磁碟取用權", "完全磁盘访问"),
+                        true,
+                        false,
+                        FilesItem::OpenFullDiskAccess,
+                    ),
+                    (
+                        t!("Files & Folders", "檔案與資料夾", "文件与文件夹"),
+                        false,
+                        false,
+                        FilesItem::OpenFilesAndFolders,
+                    ),
+                    (
+                        t!("Reveal App", "定位程式", "定位应用"),
+                        false,
+                        false,
+                        FilesItem::RevealApp,
+                    ),
+                    (
+                        t!("Retry", "重試", "重试"),
+                        false,
+                        true,
+                        FilesItem::RetryRoot,
+                    ),
+                ];
+                rows_top = self.draw_files_permission_card(
+                    kit,
+                    area,
+                    rows_top + kit.px(2.),
+                    &title,
+                    body,
+                    &buttons,
+                    &mut out,
+                )?;
+            } else if step2 {
+                let title = t!(
+                    "Enable WezTerm in System Settings",
+                    "請在系統設定中開啟 WezTerm",
+                    "请在系统设置中开启 WezTerm"
+                );
+                let body = t!(
+                    "Turn on WezTerm in Full Disk Access (click \"Reveal App\" to drag WezTerm.app in, or click \"+\"), then choose \"Quit & Reopen\" when macOS prompts.",
+                    "在「完整磁碟取用權」中開啟 WezTerm（若未列出可點「定位程式」拖入 WezTerm.app，或點「+」加入），接著點「結束並重新開啟」即生效。",
+                    "在「完全磁盘访问权限」中开启 WezTerm（若未列出可点「定位应用」拖入 WezTerm.app，或点「+」添加），随后点「退出并重新打开」即生效。"
+                );
+                let buttons = [
+                    (
+                        t!("Reveal App", "定位程式", "定位应用"),
+                        true,
+                        false,
+                        FilesItem::RevealApp,
+                    ),
+                    (
+                        t!("Open Again", "重新開啟", "重新打开"),
+                        false,
+                        false,
+                        FilesItem::OpenFullDiskAccess,
+                    ),
+                    (
+                        t!("Done", "完成", "完成"),
+                        false,
+                        true,
+                        FilesItem::DismissPermissionTip,
+                    ),
+                ];
+                rows_top = self.draw_files_permission_card(
+                    kit,
+                    area,
+                    rows_top + kit.px(2.),
+                    title,
+                    body,
+                    &buttons,
+                    &mut out,
+                )?;
+            } else if has_root && !dismissed {
+                let title = t!("Folder access", "目錄取用權限", "目录访问权限");
+                let body = t!(
+                    "Enable Full Disk Access once so cd, Tab completion, and the sidebar can open Documents, Desktop, and Downloads without per-folder prompts.",
+                    "開啟一次「完整磁碟取用權」，終端的 cd / Tab 補全與側邊欄即可順暢存取文件、桌面與下載，無需逐個彈窗。",
+                    "开启一次「完全磁盘访问权限」，终端的 cd / Tab 补全与侧边栏即可顺畅访问文稿、桌面和下载，无需逐个弹窗。"
+                );
+                let buttons = [
+                    (
+                        t!("Open Settings", "前往授權", "前往授权"),
+                        true,
+                        false,
+                        FilesItem::OpenFullDiskAccess,
+                    ),
+                    (
+                        t!("Dismiss", "不再提示", "不再提示"),
+                        false,
+                        true,
+                        FilesItem::DismissPermissionTip,
+                    ),
+                ];
+                rows_top = self.draw_files_permission_card(
+                    kit,
+                    area,
+                    rows_top + kit.px(2.),
+                    title,
+                    body,
+                    &buttons,
+                    &mut out,
+                )?;
+            }
+        }
+
         // ---- The rows
-        let rows_top = area.min_y() + header_height;
         let rows_height = (area.max_y() - rows_top - kit.px(4.)).max(0.);
         let page = (rows_height / row_height).floor() as usize;
         let files = &mut self.file_sidebar.files;
@@ -594,8 +1028,9 @@ impl crate::TermWindow {
                 area.width() - 2. * inset,
                 row_height,
             );
-            let selected = files.selected.as_ref() == Some(&row.path);
-            let hovered = files.hover_row == Some(idx);
+            let is_notice = row.kind == RowKind::PermissionNotice;
+            let selected = !is_notice && files.selected.as_ref() == Some(&row.path);
+            let hovered = !is_notice && files.hover_row == Some(idx);
             let indent = kit.px(4.) + row.depth as f32 * kit.px(INDENT);
 
             let chevron = kit
@@ -616,8 +1051,22 @@ impl crate::TermWindow {
                 });
             // All in one quiet color: what git says of the file is the only
             // color in the list
-            let poly = if row.is_dir { FILES_VIEW } else { FILE };
-            let color = colors.dim;
+            let poly = if is_notice {
+                if cfg!(target_os = "macos") {
+                    SETTINGS
+                } else {
+                    DISMISS
+                }
+            } else if row.is_dir {
+                FILES_VIEW
+            } else {
+                FILE
+            };
+            let color = if is_notice && cfg!(target_os = "macos") {
+                colors.accent
+            } else {
+                colors.dim
+            };
             let file_icon = kit.icon(poly, icon, color).padding(BoxDimension {
                 right: Dimension::Pixels(inner_gap),
                 ..BoxDimension::default()
@@ -638,15 +1087,22 @@ impl crate::TermWindow {
                 - inner_gap
                 - reserved_right)
                 .max(0.);
+            let text_color = if is_notice {
+                if cfg!(target_os = "macos") {
+                    colors.accent
+                } else {
+                    colors.dim
+                }
+            } else {
+                git_color.unwrap_or(if selected { colors.bright } else { colors.text })
+            };
             let mut name = Element::new(&kit.font, ElementContent::Text(row.name.clone()))
                 .max_width(Some(Dimension::Pixels(name_width)))
                 .vertical_align(VerticalAlign::Middle)
                 .colors(ElementColors {
                     border: BorderColor::default(),
                     bg: LinearRgba::TRANSPARENT.into(),
-                    text: git_color
-                        .unwrap_or(if selected { colors.bright } else { colors.text })
-                        .into(),
+                    text: text_color.into(),
                 });
             name.ellipsis = true;
 
@@ -759,7 +1215,14 @@ impl crate::TermWindow {
         match event.kind {
             WMEK::Move => {
                 let hover_row = match files_item {
-                    FilesItem::Row(idx) | FilesItem::RowAction(idx, _) => Some(idx),
+                    FilesItem::Row(idx) | FilesItem::RowAction(idx, _)
+                        if files
+                            .rows
+                            .get(idx)
+                            .map_or(false, |r| r.kind == RowKind::Entry) =>
+                    {
+                        Some(idx)
+                    }
                     _ => None,
                 };
                 if hover_row != files.hover_row {
@@ -782,14 +1245,22 @@ impl crate::TermWindow {
                 match files_item {
                     FilesItem::Row(idx) => {
                         if let Some(row) = files.rows.get(idx) {
-                            files.selected = Some(row.path.clone());
-                            files.press = Some(Press {
-                                path: row.path.clone(),
-                                is_dir: row.is_dir,
-                                x: event.coords.x,
-                                y: event.coords.y,
-                            });
-                            self.dragging = Some((ui_item, event.clone()));
+                            if row.kind == RowKind::PermissionNotice {
+                                #[cfg(target_os = "macos")]
+                                {
+                                    open_macos_privacy_settings(true);
+                                    files.permission_guide_step2 = true;
+                                }
+                            } else {
+                                files.selected = Some(row.path.clone());
+                                files.press = Some(Press {
+                                    path: row.path.clone(),
+                                    is_dir: row.is_dir,
+                                    x: event.coords.x,
+                                    y: event.coords.y,
+                                });
+                                self.dragging = Some((ui_item, event.clone()));
+                            }
                         }
                     }
                     FilesItem::Header(HeaderButton::Root) => {
@@ -806,17 +1277,54 @@ impl crate::TermWindow {
                         }
                         files.scroll = 0;
                     }
-                    FilesItem::Header(HeaderButton::Refresh) => {
+                    FilesItem::Header(HeaderButton::Refresh) | FilesItem::RetryRoot => {
                         files.listings.clear();
                         files.git_read = None;
                     }
                     FilesItem::RowAction(idx, action) => {
-                        if let Some(path) = files.rows.get(idx).map(|r| r.path.clone()) {
+                        if let Some(path) = files
+                            .rows
+                            .get(idx)
+                            .filter(|r| r.kind == RowKind::Entry)
+                            .map(|r| r.path.clone())
+                        {
                             files.selected = Some(path.clone());
                             match action {
                                 RowAction::Insert => self.paste_paths_into_active_pane(&[path]),
                                 RowAction::Reveal => reveal(path),
                             }
+                        }
+                    }
+                    FilesItem::OpenFullDiskAccess => {
+                        #[cfg(target_os = "macos")]
+                        {
+                            open_macos_privacy_settings(true);
+                            files.permission_guide_step2 = true;
+                        }
+                    }
+                    FilesItem::OpenFilesAndFolders => {
+                        #[cfg(target_os = "macos")]
+                        {
+                            open_macos_privacy_settings(false);
+                        }
+                    }
+                    FilesItem::RevealApp => {
+                        #[cfg(target_os = "macos")]
+                        {
+                            reveal_macos_app_bundle();
+                        }
+                    }
+                    FilesItem::DismissPermissionTip => {
+                        #[cfg(target_os = "macos")]
+                        {
+                            files.permission_tip_dismissed = Some(true);
+                            files.permission_guide_step2 = false;
+                            let marker = super::store::data_dir(&self.config)
+                                .join(PERMISSION_TIP_MARKER);
+                            if let Some(dir) = marker.parent() {
+                                let _ = std::fs::create_dir_all(dir);
+                            }
+                            let _ = std::fs::write(&marker, "1\n");
                         }
                     }
                     FilesItem::Background => {}
@@ -913,4 +1421,90 @@ mod test {
         assert!(!is_local_host(Some("some-server-far-away")));
     }
 
+    #[test]
+    fn resolves_macos_app_bundle_path() {
+        assert_eq!(
+            macos_app_bundle_for_exe(Path::new(
+                "/Applications/WezTerm.app/Contents/MacOS/wezterm-gui"
+            )),
+            Some(PathBuf::from("/Applications/WezTerm.app"))
+        );
+        assert_eq!(
+            macos_app_bundle_for_exe(Path::new(
+                "/Users/alice/wezterm/out/WezTerm.app/Contents/MacOS/wezterm-gui"
+            )),
+            Some(PathBuf::from("/Users/alice/wezterm/out/WezTerm.app"))
+        );
+        assert_eq!(
+            macos_app_bundle_for_exe(Path::new("/usr/local/bin/wezterm-gui")),
+            None
+        );
+    }
+
+    #[test]
+    fn permission_denied_rows_and_root_state() {
+        let root = PathBuf::from("/Users/alice");
+        let docs = root.join("Documents");
+
+        let mut view = FilesView::new();
+        view.set_root(Some(root.clone()));
+        view.listings.insert(
+            root.clone(),
+            Listing {
+                read_at: Instant::now(),
+                entries: vec![Entry {
+                    name: "Documents".to_string(),
+                    path: docs.clone(),
+                    is_dir: true,
+                    hidden: false,
+                }],
+                error: None,
+                permission_denied: false,
+            },
+        );
+        view.listings.insert(
+            docs.clone(),
+            Listing {
+                read_at: Instant::now(),
+                entries: vec![],
+                error: Some("Cannot read Documents: Operation not permitted".to_string()),
+                permission_denied: true,
+            },
+        );
+        view.expanded
+            .entry(root.clone())
+            .or_default()
+            .insert(docs.clone());
+
+        view.refresh_rows();
+        assert!(!view.root_permission_denied);
+        assert_eq!(view.rows.len(), 2);
+        assert_eq!(view.rows[0].kind, RowKind::Entry);
+        assert_eq!(view.rows[0].name, "Documents");
+        assert!(view.rows[0].expanded);
+        assert_eq!(view.rows[1].kind, RowKind::PermissionNotice);
+        assert_eq!(view.rows[1].depth, 1);
+        assert_eq!(view.rows[1].path, docs);
+
+        // Now verify denied root sets root_permission_denied cleanly.
+        let mut denied_view = FilesView::new();
+        denied_view.set_root(Some(docs.clone()));
+        denied_view.listings.insert(
+            docs.clone(),
+            Listing {
+                read_at: Instant::now(),
+                entries: vec![],
+                error: Some("Cannot read Documents: Operation not permitted".to_string()),
+                permission_denied: true,
+            },
+        );
+        denied_view.refresh_rows();
+        assert!(denied_view.root_permission_denied);
+        assert!(denied_view.rows.is_empty());
+        if cfg!(target_os = "macos") {
+            assert!(denied_view.message.is_none());
+        } else {
+            assert!(denied_view.message.is_some());
+        }
+    }
 }

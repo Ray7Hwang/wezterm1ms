@@ -914,6 +914,7 @@ impl Face {
         load_flags: FT_Int32,
         render_mode: FT_Render_Mode,
         synthesize_bold: bool,
+        synthesize_bold_mild: bool,
     ) -> anyhow::Result<&FT_GlyphSlotRec_> {
         unsafe {
             ft_result(
@@ -934,6 +935,15 @@ impl Face {
 
             if synthesize_bold {
                 FT_GlyphSlot_Embolden(slot as *mut _);
+            } else if synthesize_bold_mild
+                && slot.format == FT_Glyph_Format_::FT_GLYPH_FORMAT_OUTLINE
+            {
+                let size = &*(*self.face).size;
+                // ~78% of FT_GlyphSlot_Embolden (0x0AAA) so DemiBold CJK faces
+                // (e.g. PingFang SC) match native Bold Latin weight on macOS.
+                let xstr = FT_Pos::from_font_units(((size.metrics.x_ppem as i64) * 0x0855 / 1024) as _);
+                let ystr = FT_Pos::from_font_units(((size.metrics.y_ppem as i64) * 0x0855 / 1024) as _);
+                FT_Outline_EmboldenXY(&mut slot.outline, xstr, ystr);
             }
 
             // Current versions of freetype overload the operation of FT_LOAD_COLOR
@@ -976,7 +986,7 @@ impl Face {
             anyhow::bail!("no I from which to compute cap height");
         }
         let (load_flags, render_mode) = compute_load_flags_from_config(None, None, None, None);
-        let ft_glyph = self.load_and_render_glyph(glyph_pos, load_flags, render_mode, false)?;
+        let ft_glyph = self.load_and_render_glyph(glyph_pos, load_flags, render_mode, false, false)?;
 
         let mode: FT_Pixel_Mode =
             unsafe { std::mem::transmute(u32::from(ft_glyph.bitmap.pixel_mode)) };

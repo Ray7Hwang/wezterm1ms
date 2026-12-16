@@ -120,5 +120,20 @@ fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
 
   color = apply_hsv(color, hsv);
 
+  if in.has_color == IS_GLYPH {
+    // WebGPU blends onto an sRGB framebuffer in linear space, which makes dark
+    // antialiased glyph edges on light backgrounds ~40% thinner/fainter than
+    // macOS CoreText / sRGB blending (alpha=0.5 -> #bababa instead of #808080).
+    // Apply sRGB-equivalent coverage correction smoothly for dark ink while
+    // leaving light-on-dark text completely untouched.
+    let fg_lum = dot(color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let dark_ink = 1.0 - smoothstep(0.15, 0.45, fg_lum);
+    let a = clamp(color.a, 0.0, 1.0);
+    if dark_ink > 0.0 && a > 0.0 && a < 1.0 {
+      let corrected_a = 1.0 - pow(1.0 - a, 2.35);
+      color.a = mix(a, corrected_a, dark_ink);
+    }
+  }
+
   return color;
 }
