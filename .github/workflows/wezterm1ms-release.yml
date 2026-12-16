@@ -147,8 +147,11 @@ jobs:
           cd out
           sha256sum -- * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+          # English is shown; the two Chinese versions fold away (<details>).
+          # "What's new" goes in by hand afterwards: above "## Install", and
+          # as "### 這一版的變化" / "### 这一版的变化" at the top of each <details>.
           cat > ../notes.md <<NOTES
-          ## English
+          ## Install
 
           - **Windows (x64)**: run \`WezTerm-windows-x64-setup.exe\`, or get the portable \`wezterm-gui.exe\` and double-click it (keep the file name). If "Windows protected your PC" shows up, click "More info", then "Run anyway".
           - **macOS (Apple silicon)**: run this in the Terminal app. Do not download the .tar.gz with a browser: macOS blocks the app then.
@@ -161,7 +164,10 @@ jobs:
 
           The interface is in English, 繁體中文 or 简体中文: gear at the bottom of the sidebar → Appearance → Language.
 
-          ## 繁體中文
+          <details>
+          <summary><b>繁體中文</b></summary>
+
+          ### 安裝
 
           - **Windows (x64)**: 執行 \`WezTerm-windows-x64-setup.exe\` 安裝；不想安裝就下載 \`wezterm-gui.exe\`，點兩下即可使用（檔名請勿更改）。若出現「Windows 已保護您的電腦」，點「其他資訊」→「仍要執行」。
           - **macOS (Apple silicon)**: 在「終端機」執行下面這行。不要用瀏覽器下載 .tar.gz，會被 macOS 擋下。
@@ -174,7 +180,12 @@ jobs:
 
           界面預設是英文，從舊版升級後也會變成英文。要換成繁體中文：側邊欄最下面的齒輪（設定）→ Appearance → Language。
 
-          ## 简体中文
+          </details>
+
+          <details>
+          <summary><b>简体中文</b></summary>
+
+          ### 安装
 
           - **Windows (x64)**: 运行 \`WezTerm-windows-x64-setup.exe\` 安装；不想安装就下载 \`wezterm-gui.exe\`，双击即可使用（请不要改文件名）。如果出现“Windows 已保护你的电脑”，点“更多信息”→“仍要运行”。
           - **macOS (Apple silicon)**: 在“终端”里运行下面这行。不要用浏览器下载 .tar.gz，会被 macOS 拦下。
@@ -186,6 +197,8 @@ jobs:
           升级：先退出 WezTerm，再用同样的方法装一次，\`~/.wezterm.lua\` 不会改动。
 
           界面默认是英文，从旧版升级后也会变成英文。要换成简体中文：侧边栏最下面的齿轮（设置）→ Appearance → Language。
+
+          </details>
 
           ---
 
