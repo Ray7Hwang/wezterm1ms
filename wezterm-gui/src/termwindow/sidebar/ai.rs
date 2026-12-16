@@ -67,6 +67,21 @@ fn auto_follow_up() -> &'static str {
         "执行完了，看看结果，下一步怎么做？",
     )
 }
+/// Questions to try the AI with, shown while the conversation is empty:
+/// short, harmless, with an answer to run at once on each system
+fn examples() -> [&'static str; 4] {
+    [
+        if cfg!(windows) {
+            t!("Free space on drive C?", "C 槽還剩多少空間？", "C 盘还剩多少空间？")
+        } else {
+            t!("How much disk space is left?", "磁碟還剩多少空間？", "磁盘还剩多少空间？")
+        },
+        t!("What uses the most memory?", "哪些程式最吃記憶體？", "哪些程序最占内存？"),
+        t!("What is my IP address?", "我的 IP 位址是多少？", "我的 IP 地址是多少？"),
+        t!("The 5 biggest files here", "這個資料夾裡最大的 5 個檔案", "这个文件夹里最大的 5 个文件"),
+    ]
+}
+
 fn timed_out() -> &'static str {
     t!(
         "The command is still running after 2 minutes. Look at the output so far",
@@ -110,6 +125,9 @@ pub enum AiItem {
     Copy(usize, usize),
     /// Opens the settings view: the AI has no API key yet (261204)
     OpenSettings,
+    /// One of the questions shown in an empty conversation, to try the AI
+    /// with a click (261217)
+    Example(usize),
 }
 
 #[derive(Debug, Clone, Hash, serde::Serialize, serde::Deserialize)]
@@ -1053,6 +1071,25 @@ impl crate::TermWindow {
                 area.max_x() - margin - title_left,
                 line,
             )?);
+            // Questions to try it with a click; as many as there is room for
+            let chip_height = line + kit.px(4.);
+            let mut y = list_top + kit.px(4.) + line + kit.px(8.);
+            for (i, question) in examples().iter().enumerate() {
+                if y + chip_height > list_top + list_height {
+                    break;
+                }
+                let chip = self.ai_text_button(
+                    kit,
+                    SEND,
+                    question,
+                    colors.text,
+                    chip_height,
+                    AiItem::Example(i),
+                );
+                let rect = euclid::rect(area.min_x() + margin, y, box_width, chip_height);
+                out.push(kit.layout(self, &chip, rect)?);
+                y += chip_height + kit.px(4.);
+            }
         }
 
         let left = area.min_x() + margin;
@@ -1562,6 +1599,13 @@ impl crate::TermWindow {
                         self.file_sidebar.ai.focused = focused;
                     }
                     AiItem::FollowUp => self.ai_ask(follow_up().to_string(), None),
+                    AiItem::Example(i) => {
+                        if !self.file_sidebar.ai.is_pending() {
+                            if let Some(question) = examples().get(i) {
+                                self.ai_ask(question.to_string(), None);
+                            }
+                        }
+                    }
                     AiItem::OpenSettings => {
                         self.file_sidebar.ai.needs_setup = false;
                         self.show_file_sidebar_view(super::SidebarView::Settings, false);

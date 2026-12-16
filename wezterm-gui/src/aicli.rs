@@ -1743,10 +1743,52 @@ fn lang_hint_for(query: &str, field: &str) -> String {
     let han = query.chars().any(|c| ('\u{3400}'..='\u{9fff}').contains(&c));
     let kana = query.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c));
     if han && !kana {
-        format!("\n\n（{field} 請跟隨提問語言，繁體提問用繁體中文、簡體提問用簡體中文。）")
+        // Which Chinese is decided here: left to the model, a question in
+        // simplified Chinese got answers in traditional now and then (261217)
+        if traditional_chinese(query) {
+            format!("\n\n（{field} 一律用繁體中文寫。）")
+        } else {
+            format!("\n\n（{field} 一律用简体中文写。）")
+        }
     } else {
         format!("\n\n(Write {field} and every <placeholder> in the language of the question.)")
     }
+}
+
+/// Common characters that are written differently in the two scripts, in
+/// pairs: simplified, traditional
+const HAN_PAIRS: &[(char, char)] = &[
+    ('这', '這'), ('个', '個'), ('们', '們'), ('来', '來'), ('说', '說'), ('时', '時'),
+    ('会', '會'), ('过', '過'), ('还', '還'), ('发', '發'), ('问', '問'), ('题', '題'),
+    ('对', '對'), ('进', '進'), ('么', '麼'), ('国', '國'), ('门', '門'), ('开', '開'),
+    ('关', '關'), ('里', '裡'), ('没', '沒'), ('现', '現'), ('网', '網'), ('络', '絡'),
+    ('设', '設'), ('请', '請'), ('为', '為'), ('样', '樣'), ('让', '讓'), ('给', '給'),
+    ('应', '應'), ('该', '該'), ('内', '內'), ('盘', '盤'), ('间', '間'), ('录', '錄'),
+    ('载', '載'), ('删', '刪'), ('脚', '腳'), ('码', '碼'), ('数', '數'), ('据', '據'),
+    ('终', '終'), ('输', '輸'), ('错', '錯'), ('误', '誤'), ('运', '運'),
+    ('权', '權'), ('换', '換'), ('压', '壓'), ('缩', '縮'),
+    ('启', '啟'), ('动', '動'), ('装', '裝'), ('统', '統'), ('机', '機'), ('电', '電'),
+    ('脑', '腦'), ('软', '軟'), ('夹', '夾'), ('档', '檔'), ('试', '試'),
+    ('杀', '殺'), ('库', '庫'),
+];
+
+/// Whether a question in Chinese is in traditional characters: by the
+/// characters that differ, else by the language of the menus
+fn traditional_chinese(query: &str) -> bool {
+    let (mut simplified, mut traditional) = (0, 0);
+    for c in query.chars() {
+        for &(s, t) in HAN_PAIRS {
+            if c == s {
+                simplified += 1;
+            } else if c == t {
+                traditional += 1;
+            }
+        }
+    }
+    if simplified != traditional {
+        return traditional > simplified;
+    }
+    t("", "tw", "cn") == "tw"
 }
 
 /// Reads a JSON file that WezTerm wrote for us, and removes it
@@ -2694,6 +2736,15 @@ mod test {
         assert_eq!(h[1]["content"], r#"{"reply": "ok", "commands": []}"#);
         let a = answer_json(&json!({"commands": [{"danger": true, "desc": "d", "cmd": "c"}], "reply": "r"}));
         assert_eq!(a, r#"{"reply": "r", "commands": [{"cmd": "c", "desc": "d", "danger": true}]}"#);
+    }
+
+    #[test]
+    fn chinese_script() {
+        assert!(!traditional_chinese("C 盘还剩多少空间？"));
+        assert!(!traditional_chinese("哪些程序最占内存？"));
+        assert!(traditional_chinese("C 槽還剩多少空間？"));
+        assert!(traditional_chinese("這個資料夾裡最大的 5 個檔案"));
+        assert!(lang_hint_for("这个文件夹里最大的 5 个文件", "desc").contains("简体"));
     }
 
     #[test]
