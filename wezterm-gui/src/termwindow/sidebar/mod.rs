@@ -719,6 +719,7 @@ impl crate::TermWindow {
         s.files.hash_state(&mut hasher);
         s.ai.hash_state(&mut hasher);
         s.focus.hash(&mut hasher);
+        crate::update::available().hash(&mut hasher);
         match s.view {
             SidebarView::Snippets => {
                 s.context.hash(&mut hasher);
@@ -804,6 +805,20 @@ impl crate::TermWindow {
             ),
             euclid::rect(strip.min_x() + inset, settings_y, size, size),
         )?);
+        // A newer version is out (update.rs): a dot on the gear
+        if crate::update::available() {
+            let dot = kit.px(7.);
+            out.push(kit.layout(
+                self,
+                &kit.icon(DOT, dot, kit.colors.accent),
+                euclid::rect(
+                    strip.min_x() + inset + size - dot - kit.px(3.),
+                    settings_y + kit.px(3.),
+                    dot,
+                    dot,
+                ),
+            )?);
+        }
 
         // ---- The panel
         let panel = match geometry.panel {

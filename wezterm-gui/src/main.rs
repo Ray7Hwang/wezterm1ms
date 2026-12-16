@@ -728,7 +728,7 @@ fn setup_mux(
             .unwrap_or(mux::DEFAULT_WORKSPACE),
     );
     mux.set_active_workspace(&default_workspace_name);
-    crate::update::load_last_release_info_and_set_banner();
+    crate::update::load_last_state();
     update_mux_domains(config)?;
 
     let default_name =
@@ -867,6 +867,17 @@ fn main() {
     #[cfg(feature = "dhat-heap")]
     let _profiler = dhat::Profiler::new_heap();
 
+    // Before anything asks for it: --version, parsed before env_bootstrap,
+    // printed "someone forgot to call assign_version_info" on macOS
+    config::assign_version_info(
+        wezterm_version::wezterm_version(),
+        wezterm_version::wezterm_target_triple(),
+    );
+
+    // Updates (261217): a JSON command for the settings
+    if let Some(args) = update::requested() {
+        std::process::exit(update::run(args));
+    }
     // The AI (261216): a JSON command for the sidebar or the Lua config, or
     // analyze in a tab of its own, which prints for a person to read
     if let Some(args) = aicli::requested() {
