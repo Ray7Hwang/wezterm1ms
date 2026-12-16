@@ -26,6 +26,8 @@ impl HarfbuzzRasterizer {
         }
         if parsed.synthesize_bold {
             font.set_synthetic_bold(0.02, 0.02, false);
+        } else if parsed.synthesize_bold_mild {
+            font.set_synthetic_bold(0.012, 0.012, false);
         }
 
         Ok(Self { font })
