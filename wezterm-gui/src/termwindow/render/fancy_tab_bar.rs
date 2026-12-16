@@ -17,7 +17,7 @@ use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
 // The buttons' icons are Fluent UI System Icons, as in the sidebar
 use crate::termwindow::sidebar::icons::{
     TAB_CLOSE as X_BUTTON, TAB_NEW as PLUS_BUTTON, TAB_SETTINGS as GEAR_BUTTON, TAB_SIDEBAR,
-    TAB_SIDEBAR_OPEN,
+    TAB_SIDEBAR_OPEN, TAB_SIDEBAR_UPDATE,
 };
 
 impl crate::TermWindow {
@@ -166,6 +166,9 @@ impl crate::TermWindow {
                         poly: SizedPoly {
                             poly: match item.item {
                                 TabBarItem::SidebarButton if sidebar_open => TAB_SIDEBAR_OPEN,
+                                TabBarItem::SidebarButton if crate::update::available() => {
+                                    TAB_SIDEBAR_UPDATE
+                                }
                                 TabBarItem::SidebarButton => TAB_SIDEBAR,
                                 _ => GEAR_BUTTON,
                             },

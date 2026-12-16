@@ -65,7 +65,7 @@ fn read_language() -> String {
         .unwrap_or_default()
 }
 
-fn t(en: &str, tw: &str, cn: &str) -> String {
+pub(crate) fn t(en: &str, tw: &str, cn: &str) -> String {
     let lang = LANG.lock().unwrap();
     match lang.as_str() {
         "zh-TW" => tw,
@@ -629,16 +629,23 @@ fn system_proxy(_scheme: &str, _host: &str) -> Option<String> {
 /// TLS is rustls with the root certificates of Mozilla built into the
 /// program (webpki-roots): nothing of the system is needed
 fn agent(url: &str, timeout: Duration) -> R<ureq::Agent> {
-    let mut builder = ureq::AgentBuilder::new()
+    Ok(http_builder(url)
         .timeout_connect(Duration::from_secs(15).min(timeout))
-        .timeout(timeout);
+        .timeout(timeout)
+        .build())
+}
+
+/// HTTP for a URL, through the proxy for it if any; also for the updates
+/// (update.rs)
+pub(crate) fn http_builder(url: &str) -> ureq::AgentBuilder {
+    let mut builder = ureq::AgentBuilder::new();
     if let Some(proxy) = proxy_for(url) {
         match ureq::Proxy::new(&proxy) {
             Ok(proxy) => builder = builder.proxy(proxy),
             Err(err) => log::warn!("proxy {proxy}: {err}"),
         }
     }
-    Ok(builder.build())
+    builder
 }
 
 /// GET (body None) or POST JSON to base_url + path; the JSON of the answer
@@ -2590,8 +2597,14 @@ fn usage() -> String {
 }
 
 /// Runs `__ai ...` (args without the program and __ai); the exit code
-pub fn run(args: Vec<String>) -> i32 {
+/// The language of `t`: the one of the menus (a command started by WezTerm
+/// has no config loaded)
+pub(crate) fn set_language() {
     *LANG.lock().unwrap() = read_language();
+}
+
+pub fn run(args: Vec<String>) -> i32 {
+    set_language();
     let mode = args.first().cloned().unwrap_or_default();
     let rest = &args[args.len().min(1)..];
 

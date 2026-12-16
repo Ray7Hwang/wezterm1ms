@@ -376,6 +376,20 @@ end
                 Ok(vec![exe.to_string_lossy().to_string(), "__ai".to_string()])
             })?,
         )?;
+        // The updates (261217): { this program, '__update' }, to be followed
+        // by check or install, and the file where the last check is kept
+        wezterm_mod.set(
+            "update_command",
+            lua.create_function(|_, ()| {
+                let exe = std::env::current_exe()
+                    .map_err(|e| mlua::Error::external(format!("{e:#}")))?;
+                Ok(vec![exe.to_string_lossy().to_string(), "__update".to_string()])
+            })?,
+        )?;
+        wezterm_mod.set(
+            "update_state_file",
+            crate::DATA_DIR.join("update.json").to_string_lossy().to_string(),
+        )?;
         // The build number of Windows, nil elsewhere
         wezterm_mod.set(
             "windows_build",
