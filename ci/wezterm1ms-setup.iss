@@ -36,6 +36,11 @@ WizardStyle=modern
 ; Build 1809 is required for pty support
 MinVersion=10.0.17763
 ChangesEnvironment=true
+; wezterm1ms: a running WezTerm is left alone. Its exe is renamed out of the
+; way (PrepareToInstall below), like ../wezterm1ms_local's install.sh did, so
+; that installing from a WezTerm window does not close that window. The new
+; version runs once WezTerm is restarted.
+CloseApplications=no
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -56,6 +61,7 @@ Type: filesandordirs; Name: "{app}\mesa"
 
 [UninstallDelete]
 Type: files; Name: "{app}\wezterm.exe"
+Type: files; Name: "{app}\*.old-*"
 
 [Files]
 Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion
@@ -69,12 +75,18 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 
 [Registry]
 Root: HKA; Subkey: "Software\Classes\Drive\shell\Open WezTerm here"; Flags: uninsdeletekey
+; The text of the menu entry, Z its access key (right click, then Z)
+Root: HKA; Subkey: "Software\Classes\Drive\shell\Open WezTerm here"; ValueName: "MUIVerb"; ValueType: string; ValueData: "Open WezTerm here(&Z)"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Drive\shell\Open WezTerm here"; ValueName: "icon"; ValueType: string; ValueData: "{app}\{#MyAppExeName}"; Flags: uninsdeletekey;
 Root: HKA; Subkey: "Software\Classes\Drive\shell\Open WezTerm here\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" start --no-auto-connect --cwd ""%V\"""; Flags: uninsdeletekey;
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\Open WezTerm here"; Flags: uninsdeletekey
+; The text of the menu entry, Z its access key (right click, then Z)
+Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\Open WezTerm here"; ValueName: "MUIVerb"; ValueType: string; ValueData: "Open WezTerm here(&Z)"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\Open WezTerm here"; ValueName: "icon"; ValueType: string; ValueData: "{app}\{#MyAppExeName}"; Flags: uninsdeletekey;
 Root: HKA; Subkey: "Software\Classes\Directory\Background\shell\Open WezTerm here\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" start --no-auto-connect --cwd ""%V"; Flags: uninsdeletekey;
 Root: HKA; Subkey: "Software\Classes\Directory\shell\Open WezTerm here"; Flags: uninsdeletekey
+; The text of the menu entry, Z its access key (right click, then Z)
+Root: HKA; Subkey: "Software\Classes\Directory\shell\Open WezTerm here"; ValueName: "MUIVerb"; ValueType: string; ValueData: "Open WezTerm here(&Z)"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Directory\shell\Open WezTerm here"; ValueName: "icon"; ValueType: string; ValueData: "{app}\{#MyAppExeName}"; Flags: uninsdeletekey;
 Root: HKA; Subkey: "Software\Classes\Directory\shell\Open WezTerm here\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" start --no-auto-connect --cwd ""%V\\"""; Flags: uninsdeletekey;
 
@@ -205,6 +217,39 @@ begin
   Cli := ExpandConstant('{app}\wezterm.exe');
   if not CreateHardLink(Cli, Gui, 0) then
     CopyFile(Gui, Cli, False);
+end;
+
+{ Before the files are copied: an exe that runs can't be replaced or deleted,
+  but it can be renamed. So the old wezterm-gui.exe and wezterm.exe (one file
+  under two names) go to <name>.old-<time>, and those left by an earlier
+  install whose WezTerm has quit since are deleted. }
+procedure MoveAside(Path, Stamp: string);
+begin
+  if FileExists(Path) and not DeleteFile(Path) then
+    if RenameFile(Path, Path + '.old-' + Stamp) then
+      Log(Format('In use, renamed: %s', [Path]))
+    else
+      Log(Format('In use, could not rename: %s', [Path]));
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  App, Stamp: string;
+  Found: TFindRec;
+begin
+  Result := '';
+  App := ExpandConstant('{app}');
+  Stamp := GetDateTimeString('yyyymmddhhnnss', #0, #0);
+  if FindFirst(App + '\*.old-*', Found) then
+  try
+    repeat
+      DeleteFile(App + '\' + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+  MoveAside(App + '\wezterm-gui.exe', Stamp);
+  MoveAside(App + '\wezterm.exe', Stamp);
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
