@@ -3844,24 +3844,27 @@ end)
 -- =================================================
 -- 10. 視窗尺寸 & 預設 Workspace
 -- =================================================
--- 新視窗占主屏寬的 62%、高的 60% 左右（作者在 3840×2400 的屏上用的就是這個比例），按字號換算成行列數。
+-- 新視窗的預設大小（261216）：寬是主屏寬的一半，寬:高 = 1.618（黃金比例），按字號換算成行列數。
+-- 帶魚屏這類超寬屏按 16:9 的寬度算；不足 80 列時放大到 80 列，高仍按黃金比例；高不超過螢幕的 85%。
+-- 以後開視窗照上一個視窗的大小（下面的 last-window.json），沒記過、在現在的螢幕上放不下才用這個預設值。
 -- 螢幕大小不能在配置載入時問（macOS 上會卡死，見第 3 節 system_is_dark 前的說明），
--- 所以開第一個視窗時（gui-startup）問一次，記在 GLOBAL 裡；這之前、沒記下時是 120×32。
+-- 所以開第一個視窗時（gui-startup）問一次，記在 GLOBAL 裡；這之前、沒記下時是 100×30。
 -- 字的大小按寬 0.6 個字號、高 1.25 個字號估算（以前按 JetBrains Mono 定的；261211 換成 Maple Mono NF CN，
 -- 兩者一格一樣寬、行高一樣，這個估算不用改）；字號的點數按螢幕的 dpi 換成畫素
 local function window_cells()
   local scr = wezterm.GLOBAL.main_screen
   if not scr then
-    return 120, 32
+    return 100, 30
   end
   local px = config.font_size * scr.dpi / 72
-  local cols = math.floor(scr.width * 0.62 / (px * 0.6))
-  local rows = math.floor((scr.height * 0.60 - px * 2.2) / (px * 1.25))
-  return math.max(90, math.min(cols, 200)), math.max(26, math.min(rows, 60))
+  local cw, ch = px * 0.6, px * 1.25
+  local cols = math.floor(math.min(scr.width, scr.height * 16 / 9) * 0.5 / cw)
+  cols = math.max(80, math.min(cols, 200))
+  local height = math.min(cols * cw / 1.618, scr.height * 0.85)
+  return cols, math.max(20, math.floor((height - px * 2.2) / ch))
 end
-config.initial_cols, config.initial_rows = window_cells()
 
--- 記下主屏的大小；和記過的不一樣返回 true
+-- 記下主屏的大小，和所有螢幕裡最寬、最高的是多少（判斷上次的視窗放不放得下）；和記過的不一樣返回 true
 local function remember_screen()
   local ok, screens = pcall(function() return wezterm.gui.screens() end)
   local main = ok and screens and screens.main
@@ -3869,6 +3872,11 @@ local function remember_screen()
     return false
   end
   local s = { width = main.width, height = main.height, dpi = main.effective_dpi or 96 }
+  s.max_width, s.max_height = s.width, s.height
+  for _, sc in pairs(screens.by_name or {}) do
+    s.max_width = math.max(s.max_width, sc.width or 0)
+    s.max_height = math.max(s.max_height, sc.height or 0)
+  end
   local old = wezterm.GLOBAL.main_screen
   wezterm.GLOBAL.main_screen = s
   return not old or old.width ~= s.width or old.height ~= s.height or old.dpi ~= s.dpi
@@ -3883,22 +3891,151 @@ pcall(function() config.new_window_at_mouse_cursor = true end)
 -- 預設工作區直接命名為 'main'：首個視窗會建立在這裡
 config.default_workspace = 'main'
 
-wezterm.on('gui-startup', function(cmd)
-  -- 設定裡點了“重啟”：照重啟前的樣子恢復所有視窗（第 5.7 節），這時不再開預設視窗
-  local changed = remember_screen()
-  if changed then
-    -- 之後新開的視窗也照這個大小：配置重新算一次行列數
-    wezterm.time.call_after(0.5, function() wezterm.reload_configuration() end)
+-- 照上一個視窗的大小開（261216）。視窗大小變了（拖邊框、最大化、還原）時，把它的畫素大小、行列數、
+-- 是不是最大化記進 ~/.wezterm-session/last-window.json（一秒內最多寫一次）。最大化時只改 maximized，
+-- 大小留著最大化之前的，取消最大化還是原來的大小。全螢幕、最小化時不記。切換焦點不記：新開的視窗
+-- 按行列數開，標籤欄估得不準，實際會少一行（macOS 實測 28 行開出來 27 行），記下來下次又少一行。
+-- 開第一個視窗時先按記下的行列數開，視窗出來後再用 set_inner_size 改成記下的畫素大小（和重啟恢復一樣），
+-- 所以不會一次比一次小；dpi 和記下時不一樣（換了螢幕、改了縮放）時只按行列數，字號改過就按字號比例換算。
+-- 記下的大小比現在最大的螢幕還大（比如從外接 4K 屏換回筆電）就不用它，改用上面的預設大小。
+-- 放在一個立即呼叫的函式裡：這個檔案頂層的 local 已經快到 Lua 每個函式 200 個的上限（do 塊裡的也算）
+;(function()
+  local LAST_WINDOW_FILE = SESSION_DIR .. '/last-window.json'
+
+  local function flush()
+    wezterm.GLOBAL.last_window_timer = false
+    local rec = wezterm.GLOBAL.last_window
+    if rec and ensure_session_dir() then
+      write_text(LAST_WINDOW_FILE, wezterm.json_encode(rec))
+    end
   end
-  if session.restore_pending() then
-    return
+
+  wezterm.on('window-resized', function(window, pane)
+    local okd, d = pcall(function() return window:get_dimensions() end)
+    if not (okd and d) or d.is_full_screen then
+      return
+    end
+    local old = wezterm.GLOBAL.last_window or read_json(LAST_WINDOW_FILE) or {}
+    local rec
+    if d.is_maximized then
+      if old.maximized then
+        return
+      end
+      rec = { cols = old.cols, rows = old.rows, pixel_width = old.pixel_width, pixel_height = old.pixel_height,
+              font_size = old.font_size, dpi = old.dpi, maximized = true }
+    else
+      local okt, size = pcall(function() return window:active_tab():get_size() end)
+      if not (okt and size) or (size.cols or 0) < 20 or (size.rows or 0) < 5 or (d.pixel_width or 0) <= 0 then
+        return   -- 最小化
+      end
+      -- 最大化、還原的那一下，標籤已經是新的大小、視窗還報舊的（Windows 實測記成 235×56 配 1778×1189），不記
+      if (size.pixel_width or 0) > d.pixel_width or (size.pixel_height or 0) > d.pixel_height then
+        return
+      end
+      rec = { cols = size.cols, rows = size.rows, pixel_width = d.pixel_width, pixel_height = d.pixel_height,
+              font_size = config.font_size, dpi = d.dpi, maximized = false }
+      if old.pixel_width == rec.pixel_width and old.pixel_height == rec.pixel_height and old.maximized == false
+        and old.dpi == rec.dpi and old.cols == rec.cols and old.rows == rec.rows then
+        return
+      end
+    end
+    wezterm.GLOBAL.last_window = rec
+    if not wezterm.GLOBAL.last_window_timer then
+      wezterm.GLOBAL.last_window_timer = true
+      wezterm.time.call_after(1, flush)
+    end
+  end)
+
+  -- 上一個視窗：{ cols, rows, maximized, pixel_width, pixel_height }，畫素大小只在 dpi 和主屏一樣時給；
+  -- 沒記過、放不下返回 nil
+  local function last_window()
+    local rec = wezterm.GLOBAL.last_window or read_json(LAST_WINDOW_FILE)
+    if not (rec and tonumber(rec.cols) and tonumber(rec.rows)) then
+      return nil
+    end
+    local k = (tonumber(rec.font_size) or config.font_size) / config.font_size
+    local w = { cols = math.floor(rec.cols * k + 0.5), rows = math.floor(rec.rows * k + 0.5), maximized = rec.maximized == true }
+    if w.cols < 40 or w.rows < 10 or w.cols > 500 or w.rows > 200 then
+      return nil
+    end
+    local scr = wezterm.GLOBAL.main_screen
+    local pw, ph = tonumber(rec.pixel_width), tonumber(rec.pixel_height)
+    if scr and pw and ph then
+      local r = scr.dpi / (tonumber(rec.dpi) or scr.dpi)
+      if pw * r > (scr.max_width or scr.width) or ph * r > (scr.max_height or scr.height) then
+        return nil
+      end
+      if r == 1 and k == 1 then
+        w.pixel_width, w.pixel_height = pw, ph
+      end
+    end
+    return w
   end
-  local cols, rows = window_cells()
-  local args = cmd or {}
-  args.width = args.width or cols
-  args.height = args.height or rows
-  wezterm.mux.spawn_window(args)
-end)
+
+  local function startup_cells()
+    local w = last_window()
+    if w then
+      return w.cols, w.rows
+    end
+    return window_cells()
+  end
+
+  config.initial_cols, config.initial_rows = startup_cells()
+
+  wezterm.on('gui-startup', function(cmd)
+    -- 設定裡點了“重啟”：照重啟前的樣子恢復所有視窗（第 5.7 節），這時不再開預設視窗
+    local changed = remember_screen()
+    if changed then
+      -- 之後新開的視窗也照這個大小：配置重新算一次行列數
+      wezterm.time.call_after(0.5, function() wezterm.reload_configuration() end)
+    end
+    if session.restore_pending() then
+      return
+    end
+    local last = last_window()
+    local args = cmd or {}
+    local sized = args.width or args.height
+    local cols, rows = window_cells()
+    if last then
+      cols, rows = last.cols, last.rows
+    end
+    args.width = args.width or cols
+    args.height = args.height or rows
+    local _, _, mw = wezterm.mux.spawn_window(args)
+    if not (mw and last and not sized and (last.pixel_width or last.maximized)) then
+      return
+    end
+    -- 改大小、最大化交給這個視窗的 update-status 去做（見下面）：這時多半還拿不到 GUI 視窗；
+    -- 用 call_after 等的話，第一次啟動 0.5 秒後重新載入配置，排著的回撥就丟了（macOS 實測最大化沒做）
+    wezterm.GLOBAL.startup_window = {
+      id = mw:window_id(), at = os.time(),
+      pixel_width = last.pixel_width, pixel_height = last.pixel_height, maximized = last.maximized,
+    }
+  end)
+
+  -- 第一個視窗的 update-status：第一次改成記下的畫素大小，下一次（至少一秒後，視窗早畫過了）再最大化。
+  -- 視窗畫出來之前就最大化會一直空白（見 pending_maximize）
+  wezterm.on('update-status', function(window, pane)
+    local p = wezterm.GLOBAL.startup_window
+    if not p or p.id ~= window:window_id() then
+      return
+    end
+    if os.time() - (p.at or 0) > 30 then
+      wezterm.GLOBAL.startup_window = nil
+      return
+    end
+    if p.pixel_width then
+      pcall(function() window:set_inner_size(p.pixel_width, p.pixel_height) end)
+      if p.maximized then
+        wezterm.GLOBAL.startup_window = { id = p.id, at = p.at, maximized = true }
+        return
+      end
+    elseif p.maximized then
+      pcall(function() window:maximize() end)
+    end
+    wezterm.GLOBAL.startup_window = nil
+  end)
+end)()
 
 -- =================================================
 -- 11. 超連結規則 (Hyperlink Rules)

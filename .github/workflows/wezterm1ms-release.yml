@@ -5,6 +5,11 @@
 #   push to a ci-* branch     build only; the files are artifacts of the run
 #   "Run workflow" button     the same, once this file is on the default branch
 #
+# GitHub is sometimes short of Apple silicon Macs (2026-12-15: "The job was not
+# acquired by Runner" twice, after 15 minutes each). Then macos-intel builds
+# the same Apple silicon app on an Intel Mac, and the release takes that one.
+# "Run workflow" with macos_intel ticked tries that way on purpose.
+#
 # Tags must start with "v": the workflows of upstream react to "20*".
 name: wezterm1ms_release
 
@@ -15,6 +20,11 @@ on:
     branches:
       - "ci-*"
   workflow_dispatch:
+    inputs:
+      macos_intel:
+        description: "Build the macOS app on an Intel Mac (to try the fallback)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,6 +62,7 @@ jobs:
           if-no-files-found: error
 
   macos:
+    if: ${{ !inputs.macos_intel }}
     runs-on: macos-latest # Apple silicon
     timeout-minutes: 240
     env:
@@ -79,9 +90,46 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  # Only when the job above got no Mac or failed: the same app, built for
+  # aarch64-apple-darwin on an Intel Mac
+  macos-intel:
+    needs: macos
+    if: ${{ always() && needs.macos.result != 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 240
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          submodules: recursive
+      - name: Install Rust
+        run: >
+          rustup toolchain install stable --profile minimal
+          --target aarch64-apple-darwin && rustup default stable
+      - name: Build
+        run: >
+          cargo build --locked --profile dist --target aarch64-apple-darwin
+          -p wezterm -p wezterm-gui -p wezterm-mux-server -p strip-ansi-escapes
+      - name: Check the architecture
+        run: lipo -archs target/aarch64-apple-darwin/dist/wezterm-gui | grep -qx arm64
+      - name: Package
+        env:
+          SELFSIGN_P12: ${{ secrets.MACOS_SELFSIGN_P12 }}
+          SELFSIGN_PW: ${{ secrets.MACOS_SELFSIGN_PW }}
+        run: bash ci/pack-macos.sh target/aarch64-apple-darwin/dist out
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-aarch64
+          path: out/*
+          if-no-files-found: error
+
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows, macos]
+    needs: [windows, macos, macos-intel]
+    if: >-
+      ${{ always() && startsWith(github.ref, 'refs/tags/v')
+      && needs.windows.result == 'success'
+      && (needs.macos.result == 'success' || needs.macos-intel.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
