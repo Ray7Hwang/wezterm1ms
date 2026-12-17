@@ -4,6 +4,7 @@ use anyhow::Result as Fallible;
 use config::keyassignment::KeyAssignment;
 use config::DimensionContext;
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Mutex;
 
@@ -19,10 +20,22 @@ pub fn shutdown() {
     CONN.with(|m| drop(m.borrow_mut().take()));
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenFolderTarget {
+    NewWindow,
+    NewTab,
+}
+
 #[derive(Debug)]
 pub enum ApplicationEvent {
     /// The system wants to open a command in the terminal
     OpenCommandScript(String),
+    /// The system wants to open one or more folders in the terminal
+    /// (e.g., via macOS Finder Services or "Open With").
+    OpenFolders {
+        paths: Vec<PathBuf>,
+        target: OpenFolderTarget,
+    },
     PerformKeyAssignment(KeyAssignment),
 }
 
@@ -72,6 +85,19 @@ pub trait ConnectionOps {
     /// This actions hides all of the windows of the application and switches
     /// focus away from it.
     fn hide_application(&self) {}
+
+    /// Bring the application to the foreground.
+    fn activate_application(&self) {}
+
+    /// Wait until the OS finishes delivering any cold-launch open/service
+    /// events before opening a default startup window.
+    /// Returns `true` if a default window should be opened, or `false` if
+    /// an external open/service event already handled the launch.
+    fn wait_for_default_window_launch(&self) -> promise::Future<bool> {
+        let mut promise = promise::Promise::new();
+        promise.ok(true);
+        promise.get_future().unwrap()
+    }
 
     /// Perform the system beep/notification sound
     fn beep(&self) {}

@@ -1322,6 +1322,7 @@ impl WindowInner {
         unsafe {
             let current_app = NSRunningApplication::currentApplication(nil);
             current_app.activateWithOptions_(NSApplicationActivateIgnoringOtherApps);
+            let () = msg_send![cocoa::appkit::NSApp(), activateIgnoringOtherApps: YES];
 
             // Stupid hack: adjust the window style mask and set it back
             // to what it was.
@@ -1350,6 +1351,10 @@ impl WindowInner {
 
     fn focus(&mut self) {
         unsafe {
+            let is_miniaturized: BOOL = msg_send![*self.window, isMiniaturized];
+            if is_miniaturized == YES {
+                self.window.deminiaturize_(nil);
+            }
             self.window.makeKeyAndOrderFront_(nil);
         }
     }

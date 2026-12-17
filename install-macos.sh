@@ -79,6 +79,11 @@ main() {
     fail "無法寫入 $dest" "cannot write to $dest"
   fi
 
+  # Register the bundle and refresh macOS Services so Finder picks up the
+  # right-click menu entries immediately after install or upgrade.
+  /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" >/dev/null 2>&1 || true
+  /System/Library/CoreServices/pbs -update >/dev/null 2>&1 || true
+
   local version
   version=$("$app/Contents/MacOS/wezterm" --version)
   say "已安裝：${app}（${version}）" "Installed: $app ($version)"
