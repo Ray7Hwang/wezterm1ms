@@ -4499,6 +4499,26 @@ do
       if ok and entries ~= nil then
         return true
       end
+      -- Windows 上 io.open 按系統代碼頁解讀路徑，中文等檔名打不開；
+      -- 改列出上層目錄（read_dir 支援 Unicode），看檔名在不在裡面
+      local parent, name = path:match('^(.*)[\\/]([^\\/]+)$')
+      if parent and name then
+        if parent == '' then
+          parent = '/'
+        elseif parent:match('^%a:$') then
+          parent = parent .. '\\'
+        end
+        local ok_p, list = pcall(wezterm.read_dir, parent)
+        if ok_p and list then
+          local want = IS_WIN and name:lower() or name
+          for _, entry in ipairs(list) do
+            local base = entry:match('([^\\/]+)$')
+            if base and (IS_WIN and base:lower() or base) == want then
+              return true
+            end
+          end
+        end
+      end
     end
     return false
   end
@@ -4557,7 +4577,7 @@ do
       p = join_path(cwd, p)
     end
     if IS_WIN then
-      p = p:gsub('^/(%a:)', '%1')
+      p = p:gsub('^/(%a:)', '%1'):gsub('/', '\\')
     end
     return p
   end
