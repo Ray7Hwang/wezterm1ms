@@ -639,7 +639,11 @@ impl TermWindow {
         }
 
         if self.render_state.is_none() {
-            panic!("No OpenGL");
+            // Return an error rather than panic: this also runs when a window
+            // is recreated after a GPU reset, and the device may be reset
+            // again meanwhile; the caller retries instead of the whole gui
+            // (and every session in it) going away.
+            anyhow::bail!("No OpenGL: failed to create RenderState");
         }
 
         Ok(())
@@ -910,74 +914,79 @@ impl TermWindow {
             },
         )
         .await?;
-        tw.borrow_mut().window.replace(window.clone());
-        if tabdrag::is_torn_off_window(mux_window_id) {
-            window.keep_on_its_monitor();
-        }
 
-        Self::apply_icon(&window)?;
-
-        let config_subscription = config::subscribe_to_config_reload({
-            let window = window.clone();
-            move || {
-                window.notify(TermWindowNotif::Apply(Box::new(|tw| {
-                    tw.config_was_reloaded()
-                })));
-                true
+        // From here on the window exists (still hidden); if anything below
+        // fails, close it so that a caller that retries (eg: after a lost
+        // GPU context) doesn't leave hidden windows, and their GPU
+        // contexts, behind.
+        let setup: anyhow::Result<()> = async {
+            tw.borrow_mut().window.replace(window.clone());
+            if tabdrag::is_torn_off_window(mux_window_id) {
+                window.keep_on_its_monitor();
             }
-        });
 
-        let gl = match config.front_end {
-            FrontEndSelection::WebGpu => None,
-            _ => match window.enable_opengl().await {
-                Ok(gl) => Some(gl),
-                Err(err) => {
-                    // Don't leave a hidden, half-made window behind: the
-                    // caller may retry (eg: after a lost GPU context)
-                    window.close();
-                    return Err(err);
+            Self::apply_icon(&window)?;
+
+            let config_subscription = config::subscribe_to_config_reload({
+                let window = window.clone();
+                move || {
+                    window.notify(TermWindowNotif::Apply(Box::new(|tw| {
+                        tw.config_was_reloaded()
+                    })));
+                    true
                 }
-            },
-        };
+            });
 
-        {
-            let mut myself = tw.borrow_mut();
-            let webgpu = match config.front_end {
-                FrontEndSelection::WebGpu => Some(Rc::new(
-                    WebGpuState::new(&window, dimensions, &config).await?,
-                )),
-                _ => None,
+            let gl = match config.front_end {
+                FrontEndSelection::WebGpu => None,
+                _ => Some(window.enable_opengl().await?),
             };
-            myself.config_subscription.replace(config_subscription);
-            if config.use_resize_increments {
-                window.set_resize_increments(
-                    ResizeIncrementCalculator {
-                        x: myself.render_metrics.cell_size.width as u16,
-                        y: myself.render_metrics.cell_size.height as u16,
-                        padding_left: padding_left,
-                        padding_top: padding_top,
-                        padding_right: padding_right,
-                        padding_bottom: padding_bottom,
-                        border: border,
-                        tab_bar_height: tab_bar_height,
-                    }
-                    .into(),
-                );
-            }
 
-            if let Some(gl) = gl {
-                myself.gl.replace(Rc::clone(&gl));
-                myself.created(RenderContext::Glium(Rc::clone(&gl)))?;
+            {
+                let mut myself = tw.borrow_mut();
+                let webgpu = match config.front_end {
+                    FrontEndSelection::WebGpu => Some(Rc::new(
+                        WebGpuState::new(&window, dimensions, &config).await?,
+                    )),
+                    _ => None,
+                };
+                myself.config_subscription.replace(config_subscription);
+                if config.use_resize_increments {
+                    window.set_resize_increments(
+                        ResizeIncrementCalculator {
+                            x: myself.render_metrics.cell_size.width as u16,
+                            y: myself.render_metrics.cell_size.height as u16,
+                            padding_left: padding_left,
+                            padding_top: padding_top,
+                            padding_right: padding_right,
+                            padding_bottom: padding_bottom,
+                            border: border,
+                            tab_bar_height: tab_bar_height,
+                        }
+                        .into(),
+                    );
+                }
+
+                if let Some(gl) = gl {
+                    myself.gl.replace(Rc::clone(&gl));
+                    myself.created(RenderContext::Glium(Rc::clone(&gl)))?;
+                }
+                if let Some(webgpu) = webgpu {
+                    myself.webgpu.replace(Rc::clone(&webgpu));
+                    myself.created(RenderContext::WebGpu(Rc::clone(&webgpu)))?;
+                }
+                myself.load_os_parameters();
+                window.show();
+                myself.subscribe_to_pane_updates();
+                myself.emit_window_event("window-config-reloaded", None);
+                myself.emit_status_event();
             }
-            if let Some(webgpu) = webgpu {
-                myself.webgpu.replace(Rc::clone(&webgpu));
-                myself.created(RenderContext::WebGpu(Rc::clone(&webgpu)))?;
-            }
-            myself.load_os_parameters();
-            window.show();
-            myself.subscribe_to_pane_updates();
-            myself.emit_window_event("window-config-reloaded", None);
-            myself.emit_status_event();
+            Ok(())
+        }
+        .await;
+        if let Err(err) = setup {
+            window.close();
+            return Err(err);
         }
 
         crate::update::start_update_checker();
