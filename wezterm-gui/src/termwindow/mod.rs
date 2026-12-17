@@ -2947,9 +2947,30 @@ impl TermWindow {
             SendKey(key) => {
                 use keyevent::Key;
                 let mods = key.mods;
-                if let Key::Code(key) = self.win_key_code_to_termwiz_key_code(
-                    &key.key.resolve(self.config.key_map_preference),
-                ) {
+                let resolved = key.key.resolve(self.config.key_map_preference);
+                let kitty_key = match &resolved {
+                    ::window::KeyCode::Physical(phys) => phys.to_key_code(),
+                    other => other.clone(),
+                };
+                let key_event = ::window::KeyEvent {
+                    key: kitty_key,
+                    modifiers: mods,
+                    leds: ::window::KeyboardLedStatus::empty(),
+                    repeat_count: 1,
+                    key_is_down: true,
+                    raw: None,
+                    #[cfg(windows)]
+                    win32_uni_char: None,
+                };
+                if let Some(encoded) = self
+                    .encode_kitty_input(&pane, &key_event)
+                    .filter(|s| !s.is_empty())
+                {
+                    if self.config.debug_key_events {
+                        log::info!("SendKey kitty: Encoded input as {:?}", encoded);
+                    }
+                    pane.writer().write_all(encoded.as_bytes())?;
+                } else if let Key::Code(key) = self.win_key_code_to_termwiz_key_code(&resolved) {
                     pane.key_down(key, mods)?;
                 }
             }

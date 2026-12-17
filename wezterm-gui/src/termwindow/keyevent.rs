@@ -197,7 +197,7 @@ impl super::TermWindow {
         key.encode_win32_input_mode()
     }
 
-    fn encode_kitty_input(&self, pane: &Arc<dyn Pane>, key: &KeyEvent) -> Option<String> {
+    pub(super) fn encode_kitty_input(&self, pane: &Arc<dyn Pane>, key: &KeyEvent) -> Option<String> {
         if !self.config.enable_kitty_keyboard {
             return None;
         }
