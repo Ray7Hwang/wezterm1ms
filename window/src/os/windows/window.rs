@@ -357,6 +357,24 @@ impl WindowInner {
         let conn = Connection::get().unwrap();
         let mut egl_state = None;
 
+        // After a GPU reset, wait until the windows of the lost device have
+        // let go of it, so that its eglTerminate happens before we start a
+        // new EGL connection. Don't wait forever in case something holds on.
+        let lost_device_pending = {
+            let lost = conn.lost_gl_connection.borrow();
+            match lost.as_ref() {
+                Some((weak, since)) => {
+                    weak.strong_count() > 0
+                        && since.elapsed() < std::time::Duration::from_secs(15)
+                }
+                None => false,
+            }
+        };
+        if lost_device_pending {
+            anyhow::bail!("waiting for the windows of the lost GPU device to close");
+        }
+        conn.lost_gl_connection.borrow_mut().take();
+
         let gl_state = if self.config.prefer_egl {
             match conn.gl_connection.borrow().as_ref() {
                 None => crate::egl::GlState::create(None, self.hwnd.0),
@@ -369,6 +387,7 @@ impl WindowInner {
         }
         .and_then(|egl| unsafe {
             log::trace!("Initialized EGL!");
+            conn.egl_worked.set(true);
             conn.gl_connection
                 .borrow_mut()
                 .replace(Rc::clone(egl.get_connection()));
@@ -381,6 +400,11 @@ impl WindowInner {
             )?)
         })
         .or_else(|err| {
+            if self.config.prefer_egl && conn.egl_worked.get() {
+                // EGL worked before, so this is most likely a GPU device
+                // that is being reset; let the caller retry later.
+                return Err(err.context("EGL is not available right now"));
+            }
             log::trace!("EGL init failed {:?}, fall back to WGL", err);
             super::wgl::GlState::create(self.hwnd.0).and_then(|state| unsafe {
                 Ok(glium::backend::Context::new(
@@ -919,6 +943,22 @@ unsafe fn bring_new_window_to_front(hwnd: HWND) {
 
 impl WindowInner {
     fn close(&mut self) {
+        // When the context of this window was lost, its EGL connection (the
+        // ANGLE display and its D3D11 device) can't be used any more: new
+        // windows must get a fresh one once the old one is released.
+        if let (Some(gl), Some(egl)) = (self.gl_state.as_ref(), self.egl.as_ref()) {
+            if gl.is_context_lost() {
+                let conn = Connection::get().unwrap();
+                let lost = Rc::clone(egl.get_connection());
+                let mut current = conn.gl_connection.borrow_mut();
+                if current.as_ref().map_or(false, |c| Rc::ptr_eq(c, &lost)) {
+                    current.take();
+                    conn.lost_gl_connection
+                        .borrow_mut()
+                        .replace((Rc::downgrade(&lost), std::time::Instant::now()));
+                }
+            }
+        }
         let hwnd = self.hwnd;
         promise::spawn::spawn(async move {
             unsafe {
