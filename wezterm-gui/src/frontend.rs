@@ -249,7 +249,9 @@ impl GuiFrontEnd {
                         return;
                     }
                 };
+                let activity = mux::activity::Activity::new();
                 promise::spawn::spawn(async move {
+                    let _activity = activity;
                     use config::keyassignment::SpawnTabDomain;
                     use wezterm_term::TerminalSize;
 
@@ -283,11 +285,88 @@ impl GuiFrontEnd {
                             log::trace!("Spawned {file_name} as pane_id {}", pane.pane_id());
                             let mut writer = pane.writer();
                             write!(writer, "{quoted_file_name} ; exit\n").ok();
+                            if let Some(conn) = Connection::get() {
+                                conn.activate_application();
+                            }
                         }
                         Err(err) => {
                             log::error!("Failed to spawn {file_name}: {err:#?}");
                         }
                     };
+                })
+                .detach();
+            }
+            ApplicationEvent::OpenFolders { paths, target } => {
+                if paths.is_empty() {
+                    return;
+                }
+                let activity = mux::activity::Activity::new();
+                promise::spawn::spawn(async move {
+                    let _activity = activity;
+                    use config::keyassignment::SpawnTabDomain;
+
+                    let mux = Mux::get();
+                    let config = config::configuration();
+                    let dpi = config.dpi.unwrap_or_else(|| ::window::default_dpi());
+                    let initial_size =
+                        config.initial_size(dpi as u32, crate::cell_pixel_dims(&config, dpi).ok());
+                    let workspace = mux.active_workspace();
+
+                    let mut target_window_id = match target {
+                        OpenFolderTarget::NewWindow => None,
+                        OpenFolderTarget::NewTab => {
+                            front_end().preferred_window_for_new_tab(&workspace)
+                        }
+                    };
+
+                    let mut focus_window_id = None;
+                    for path in paths {
+                        let cwd = match path.to_str() {
+                            Some(s) => Some(s.to_string()),
+                            None => {
+                                log::error!("OpenFolders: non-UTF8 path {path:?}");
+                                continue;
+                            }
+                        };
+                        let spawn_window_id = match target {
+                            OpenFolderTarget::NewWindow => None,
+                            OpenFolderTarget::NewTab => target_window_id,
+                        };
+                        match mux
+                            .spawn_tab_or_window(
+                                spawn_window_id,
+                                SpawnTabDomain::DomainName("local".to_string()),
+                                None,
+                                cwd,
+                                initial_size,
+                                None,
+                                workspace.clone(),
+                                None,
+                            )
+                            .await
+                        {
+                            Ok((_tab, _pane, window_id)) => {
+                                if target == OpenFolderTarget::NewTab
+                                    && target_window_id.is_none()
+                                {
+                                    target_window_id = Some(window_id);
+                                }
+                                focus_window_id = Some(window_id);
+                            }
+                            Err(err) => {
+                                log::error!("OpenFolders: failed to open {path:?}: {err:#}");
+                            }
+                        }
+                    }
+
+                    if let Some(window_id) = focus_window_id {
+                        if let Some(gui_win) = front_end().gui_window_for_mux_window(window_id) {
+                            gui_win.window.focus();
+                        }
+                        if let Some(conn) = Connection::get() {
+                            conn.activate_application();
+                        }
+                    }
                 })
                 .detach();
             }
@@ -611,6 +690,41 @@ impl GuiFrontEnd {
             }
         }
         None
+    }
+
+    fn preferred_window_for_new_tab(&self, workspace: &str) -> Option<MuxWindowId> {
+        let mux = Mux::get();
+        let workspace_windows = mux.iter_windows_in_workspace(workspace);
+        if workspace_windows.is_empty() {
+            return None;
+        }
+
+        let has_active_pane = |window_id: MuxWindowId| -> bool {
+            mux.get_window(window_id)
+                .and_then(|win| win.get_active_tab().cloned())
+                .and_then(|tab| tab.get_active_pane())
+                .is_some()
+        };
+
+        if let Some((_domain, window_id, _tab, _pane)) = mux.resolve_focused_pane(&self.client_id) {
+            if workspace_windows.contains(&window_id) && has_active_pane(window_id) {
+                return Some(window_id);
+            }
+        }
+
+        let known = self.known_windows.borrow();
+        if let Some(&window_id) = workspace_windows
+            .iter()
+            .rev()
+            .find(|id| known.values().any(|k| k == *id) && has_active_pane(**id))
+        {
+            return Some(window_id);
+        }
+
+        workspace_windows
+            .into_iter()
+            .rev()
+            .find(|&id| has_active_pane(id))
     }
 }
 

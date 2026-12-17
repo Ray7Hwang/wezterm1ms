@@ -3281,4 +3281,23 @@ mod test {
             "\x1b[27;1:3u".to_string()
         );
     }
+
+    #[test]
+    fn encode_kitty_synthetic_alt_m() {
+        let event = KeyEvent {
+            key: KeyCode::Char('m'),
+            modifiers: Modifiers::ALT,
+            leds: KeyboardLedStatus::empty(),
+            repeat_count: 1,
+            key_is_down: true,
+            raw: None,
+            #[cfg(windows)]
+            win32_uni_char: None,
+        };
+        assert_eq!(
+            event.encode_kitty(KittyKeyboardFlags::DISAMBIGUATE_ESCAPE_CODES),
+            "\x1b[109;3u"
+        );
+        assert_eq!(event.encode_kitty(KittyKeyboardFlags::NONE), "\x1bm");
+    }
 }

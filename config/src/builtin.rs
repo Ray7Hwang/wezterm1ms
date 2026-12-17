@@ -507,8 +507,7 @@ mod test {
     /// Evaluate the built-in configuration in Lua with the given theme prefs JSON
     #[cfg(target_os = "macos")]
     fn eval_default_config<T>(prefs: &str, inspect: impl FnOnce(&mlua::Table) -> T) -> T {
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         let theme = std::env::temp_dir().join(format!("wezterm_prefs_{}.json", std::process::id()));
         std::fs::write(&theme, prefs).unwrap();
@@ -698,5 +697,627 @@ wezterm.json_encode = wezterm.json_encode or function() return '{}' end
             let min_contrast: Option<f32> = config.get("text_min_contrast_ratio").unwrap();
             assert!(min_contrast.is_none());
         });
+    }
+
+    static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn alt_m_passes_through_to_agy_and_opens_launcher_otherwise() {
+        use crate::keyassignment::{KeyAssignment, LauncherFlags};
+        use crate::keys::KeyNoAction;
+        use crate::lua::make_lua_context;
+        use luahelper::from_lua_value_dynamic;
+        use wezterm_dynamic::FromDynamic;
+        use wezterm_input_types::{KeyCode, Modifiers};
+
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let theme = std::env::temp_dir().join(format!(
+            "wezterm_alt_m_prefs_{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&theme, "{}").unwrap();
+        let before = std::env::var_os("WEZTERM_THEME_FILE");
+        std::env::set_var("WEZTERM_THEME_FILE", &theme);
+
+        let lua = make_lua_context(std::path::Path::new("/tmp/wezterm_alt_m_test.lua")).unwrap();
+        lua.load(
+            r#"
+local wezterm = require 'wezterm'
+wezterm.target_triple = 'aarch64-apple-darwin'
+wezterm.GLOBAL = wezterm.GLOBAL or {}
+wezterm.procinfo = {
+  pid = function() return 1 end,
+  get_info_for_pid = function(pid)
+    return _G.__MOCK_PROCS and _G.__MOCK_PROCS[pid] or nil
+  end,
+}
+wezterm.nerdfonts = wezterm.nerdfonts or setmetatable({}, { __index = function(_, k) return k end })
+wezterm.json_parse = function() return {} end
+wezterm.json_encode = function() return '{}' end
+            "#,
+        )
+        .exec()
+        .unwrap();
+
+        let config: mlua::Table = lua
+            .load(DEFAULT_CONFIG)
+            .set_name("=builtin:wezterm_default.lua")
+            .eval()
+            .unwrap();
+
+        match before {
+            Some(v) => std::env::set_var("WEZTERM_THEME_FILE", v),
+            None => std::env::remove_var("WEZTERM_THEME_FILE"),
+        }
+        std::fs::remove_file(&theme).ok();
+
+        let keys: mlua::Table = config.get("keys").unwrap();
+        let mut alt_m_event: Option<String> = None;
+        for entry in keys.sequence_values::<mlua::Table>() {
+            let entry = entry.unwrap();
+            let key: String = entry.get("key").unwrap();
+            let mods: Option<String> = entry.get("mods").unwrap();
+            if key == "phys:M" && mods.as_deref() == Some("ALT") {
+                let action_val: mlua::Value = entry.get("action").unwrap();
+                let dyn_val = from_lua_value_dynamic(action_val).unwrap();
+                let action = KeyAssignment::from_dynamic(&dyn_val, Default::default()).unwrap();
+                if let KeyAssignment::EmitEvent(name) = action {
+                    alt_m_event = Some(name);
+                } else {
+                    panic!("expected EmitEvent for Alt+M, got {:?}", action);
+                }
+                break;
+            }
+        }
+
+        let event_name = alt_m_event.expect("phys:M ALT binding not found in config.keys");
+        let reg_key = format!("wezterm-event-{event_name}");
+        let handlers: mlua::Table = lua.named_registry_value(&reg_key).unwrap();
+        let callback: mlua::Function = handlers.get(1).unwrap();
+        lua.globals().set("__ALT_M_CB", callback).unwrap();
+
+        let run_case = |setup_lua: &str| -> KeyAssignment {
+            let val: mlua::Value = lua
+                .load(&format!(
+                    r#"
+local performed = nil
+local win = {{
+  perform_action = function(_, action, _)
+    performed = action
+  end,
+}}
+_G.__MOCK_PROCS = {{}}
+{setup_lua}
+__ALT_M_CB(win, pane)
+return performed
+                    "#
+                ))
+                .eval()
+                .unwrap();
+            let dyn_val = from_lua_value_dynamic(val).unwrap();
+            KeyAssignment::from_dynamic(&dyn_val, Default::default()).unwrap()
+        };
+
+        let expect_send_alt_m = |action: KeyAssignment, case: &str| match action {
+            KeyAssignment::SendKey(KeyNoAction { key, mods }) => {
+                assert_eq!(
+                    key.resolve(Default::default()),
+                    KeyCode::Char('m'),
+                    "{}: expected 'm'",
+                    case
+                );
+                assert_eq!(mods, Modifiers::ALT, "{}: expected ALT", case);
+            }
+            other => panic!("{}: expected SendKey Alt+m, got {:?}", case, other),
+        };
+
+        let expect_launcher = |action: KeyAssignment, case: &str| match action {
+            KeyAssignment::ShowLauncherArgs(args) => {
+                assert!(
+                    args.flags
+                        .contains(LauncherFlags::FUZZY | LauncherFlags::DOMAINS),
+                    "{}: unexpected launcher flags {:?}",
+                    case,
+                    args.flags
+                );
+            }
+            other => panic!("{}: expected ShowLauncherArgs, got {:?}", case, other),
+        };
+
+        // 1. Local shell -> launcher
+        expect_launcher(
+            run_case(
+                r#"
+local pane = {
+  get_domain_name = function() return 'local' end,
+  get_foreground_process_info = function()
+    return { pid = 10, ppid = 1, name = 'zsh', executable = '/bin/zsh', argv = { '-zsh' } }
+  end,
+  get_foreground_process_name = function() return '/bin/zsh' end,
+  get_user_vars = function() return {} end,
+}
+                "#,
+            ),
+            "local zsh",
+        );
+
+        // 2. Local shell right after agy exited (stale user_vars before 1s cleanup) -> launcher
+        expect_launcher(
+            run_case(
+                r#"
+local pane = {
+  get_domain_name = function() return 'local' end,
+  get_foreground_process_info = function()
+    return { pid = 10, ppid = 1, name = 'zsh', executable = '/bin/zsh', argv = { '-zsh' } }
+  end,
+  get_foreground_process_name = function() return '/bin/zsh' end,
+  get_user_vars = function()
+    return { program_app = 'antigravity', program_status = 'idle' }
+  end,
+}
+                "#,
+            ),
+            "local zsh with stale agy user_vars",
+        );
+
+        // 3. Local agy running directly -> pass through Alt+M
+        expect_send_alt_m(
+            run_case(
+                r#"
+local pane = {
+  get_domain_name = function() return 'local' end,
+  get_foreground_process_info = function()
+    return {
+      pid = 20,
+      ppid = 10,
+      name = 'agy',
+      executable = '/Users/tester/.local/bin/agy',
+      argv = { 'agy', '--dangerously-skip-permissions' },
+    }
+  end,
+  get_foreground_process_name = function() return '/Users/tester/.local/bin/agy' end,
+  get_user_vars = function() return {} end,
+}
+                "#,
+            ),
+            "local agy foreground",
+        );
+
+        // 4. Local child process under agy (e.g. cargo/zsh spawned by agy) -> pass through Alt+M
+        expect_send_alt_m(
+            run_case(
+                r#"
+_G.__MOCK_PROCS[20] = { pid = 20, ppid = 10, name = 'agy', executable = '/Users/tester/.local/bin/agy', argv = { 'agy' } }
+_G.__MOCK_PROCS[10] = { pid = 10, ppid = 1, name = 'zsh', executable = '/bin/zsh', argv = { '-zsh' } }
+local pane = {
+  get_domain_name = function() return 'local' end,
+  get_foreground_process_info = function()
+    return { pid = 30, ppid = 20, name = 'cargo', executable = '/usr/bin/cargo', argv = { 'cargo', 'test' } }
+  end,
+  get_foreground_process_name = function() return '/usr/bin/cargo' end,
+  get_user_vars = function() return {} end,
+}
+                "#,
+            ),
+            "local child under agy",
+        );
+
+        // 5. Local ssh running remote agy (OSC 7501 program_app) -> pass through Alt+M
+        expect_send_alt_m(
+            run_case(
+                r#"
+_G.__MOCK_PROCS[10] = { pid = 10, ppid = 1, name = 'zsh', executable = '/bin/zsh', argv = { '-zsh' } }
+local pane = {
+  get_domain_name = function() return 'local' end,
+  get_foreground_process_info = function()
+    return { pid = 25, ppid = 10, name = 'ssh', executable = '/usr/bin/ssh', argv = { 'ssh', 'lm' } }
+  end,
+  get_foreground_process_name = function() return '/usr/bin/ssh' end,
+  get_user_vars = function()
+    return { program_app = 'antigravity', program_status = 'working' }
+  end,
+}
+                "#,
+            ),
+            "ssh with remote agy",
+        );
+
+        // 6. Local ssh without agy -> launcher
+        expect_launcher(
+            run_case(
+                r#"
+local pane = {
+  get_domain_name = function() return 'local' end,
+  get_foreground_process_info = function()
+    return { pid = 25, ppid = 10, name = 'ssh', executable = '/usr/bin/ssh', argv = { 'ssh', 'lm' } }
+  end,
+  get_foreground_process_name = function() return '/usr/bin/ssh' end,
+  get_user_vars = function() return {} end,
+}
+                "#,
+            ),
+            "ssh without agy",
+        );
+
+        // 7. Remote mux domain with agy -> pass through Alt+M
+        expect_send_alt_m(
+            run_case(
+                r#"
+local pane = {
+  get_domain_name = function() return 'SSH:prod' end,
+  get_user_vars = function()
+    return { program_app = 'antigravity', program_status = 'idle' }
+  end,
+}
+                "#,
+            ),
+            "remote domain with agy",
+        );
+
+        // 8. Remote mux domain after agy exited -> launcher
+        expect_launcher(
+            run_case(
+                r#"
+local pane = {
+  get_domain_name = function() return 'SSH:prod' end,
+  get_user_vars = function()
+    return { program_app = 'antigravity', program_status = 'done', program_exited = '1' }
+  end,
+}
+                "#,
+            ),
+            "remote domain after agy exited",
+        );
+    }
+
+    #[test]
+    fn cmd_or_ctrl_click_opens_hyperlink_with_and_without_mouse_reporting() {
+        use crate::keyassignment::{KeyAssignment, MouseEventTrigger};
+        use crate::keys::Mouse;
+        use crate::lua::make_lua_context;
+        use luahelper::from_lua_value_dynamic;
+        use wezterm_dynamic::FromDynamic;
+        use wezterm_input_types::Modifiers;
+        use wezterm_term::input::MouseButton;
+
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        for (triple, expected_mod) in [
+            ("aarch64-apple-darwin", Modifiers::SUPER),
+            ("x86_64-pc-windows-msvc", Modifiers::CTRL),
+        ] {
+            let theme = std::env::temp_dir().join(format!(
+                "wezterm_mouse_prefs_{}_{}.json",
+                triple,
+                std::process::id()
+            ));
+            std::fs::write(&theme, "{}").unwrap();
+            let before = std::env::var_os("WEZTERM_THEME_FILE");
+            std::env::set_var("WEZTERM_THEME_FILE", &theme);
+
+            let lua = make_lua_context(std::path::Path::new("/tmp/wezterm_mouse_test.lua"))
+                .unwrap();
+            lua.load(&format!(
+                r#"
+local wezterm = require 'wezterm'
+wezterm.target_triple = '{triple}'
+wezterm.GLOBAL = wezterm.GLOBAL or {{}}
+wezterm.procinfo = {{ pid = function() return 1 end }}
+wezterm.nerdfonts = setmetatable({{}}, {{ __index = function(_, k) return k end }})
+wezterm.json_parse = function() return {{}} end
+wezterm.json_encode = function() return '{{}}' end
+                "#
+            ))
+            .exec()
+            .unwrap();
+
+            let config: mlua::Table = lua
+                .load(DEFAULT_CONFIG)
+                .set_name("=builtin:wezterm_default.lua")
+                .eval()
+                .unwrap();
+
+            match before {
+                Some(v) => std::env::set_var("WEZTERM_THEME_FILE", v),
+                None => std::env::remove_var("WEZTERM_THEME_FILE"),
+            }
+            std::fs::remove_file(&theme).ok();
+
+            let bindings_tbl: mlua::Table = config.get("mouse_bindings").unwrap();
+            let bindings: Vec<Mouse> = bindings_tbl
+                .sequence_values::<mlua::Value>()
+                .map(|v| {
+                    let dyn_val = from_lua_value_dynamic(v.unwrap()).unwrap();
+                    Mouse::from_dynamic(&dyn_val, Default::default()).unwrap()
+                })
+                .collect();
+
+            for reporting in [false, true] {
+                let has_up = bindings.iter().any(|b| {
+                    b.mods.mods == expected_mod
+                        && b.mods.mouse_reporting == reporting
+                        && b.event
+                            == MouseEventTrigger::Up {
+                                streak: 1,
+                                button: MouseButton::Left,
+                            }
+                        && b.action == KeyAssignment::OpenLinkAtMouseCursor
+                });
+                assert!(
+                    has_up,
+                    "{}: missing Up Left OpenLinkAtMouseCursor for mods={:?} mouse_reporting={}",
+                    triple, expected_mod, reporting
+                );
+
+                let has_down = bindings.iter().any(|b| {
+                    b.mods.mods == expected_mod
+                        && b.mods.mouse_reporting == reporting
+                        && b.event
+                            == MouseEventTrigger::Down {
+                                streak: 1,
+                                button: MouseButton::Left,
+                            }
+                        && b.action == KeyAssignment::Nop
+                });
+                assert!(
+                    has_down,
+                    "{}: missing Down Left Nop for mods={:?} mouse_reporting={}",
+                    triple, expected_mod, reporting
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn document_hyperlink_rules_and_open_uri_resolve_local_files() {
+        use crate::lua::make_lua_context;
+        use luahelper::from_lua_value_dynamic;
+        use termwiz::hyperlink::Rule;
+        use wezterm_dynamic::FromDynamic;
+
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let base = std::env::temp_dir().join(format!(
+            "wezterm_doc_link_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        let project = base.join("project");
+        let docs = project.join("docs");
+        let home = base.join("home");
+        let home_docs = home.join("Documents");
+        std::fs::create_dir_all(&docs).unwrap();
+        std::fs::create_dir_all(&home_docs).unwrap();
+
+        let readme = project.join("README.md");
+        let guide = docs.join("guide.md");
+        let chinese_doc = home_docs.join("lighter积分.xlsx");
+        let spaced_pdf = base.join("My Notes 文档.pdf");
+        let hash_note = base.join("note#1.md");
+        let rust_file = project.join("main.rs");
+        for f in [
+            &readme,
+            &guide,
+            &chinese_doc,
+            &spaced_pdf,
+            &hash_note,
+            &rust_file,
+        ] {
+            std::fs::write(f, b"ok").unwrap();
+        }
+
+        let theme = base.join("prefs.json");
+        std::fs::write(&theme, "{}").unwrap();
+        let before = std::env::var_os("WEZTERM_THEME_FILE");
+        std::env::set_var("WEZTERM_THEME_FILE", &theme);
+
+        let lua =
+            make_lua_context(std::path::Path::new("/tmp/wezterm_doc_link_test.lua")).unwrap();
+        let home_str = home.to_string_lossy().replace('\\', "\\\\").replace('\'', "\\'");
+        lua.load(&format!(
+            r#"
+local wezterm = require 'wezterm'
+wezterm.target_triple = 'aarch64-apple-darwin'
+wezterm.home_dir = '{home_str}'
+wezterm.hostname = function() return 'macbook.local' end
+wezterm.open_with = function(target) _G.__OPENED = target end
+wezterm.GLOBAL = wezterm.GLOBAL or {{}}
+wezterm.procinfo = {{ pid = function() return 1 end }}
+wezterm.nerdfonts = setmetatable({{}}, {{ __index = function(_, k) return k end }})
+wezterm.json_parse = function() return {{}} end
+wezterm.json_encode = function() return '{{}}' end
+            "#
+        ))
+        .exec()
+        .unwrap();
+
+        let config: mlua::Table = lua
+            .load(DEFAULT_CONFIG)
+            .set_name("=builtin:wezterm_default.lua")
+            .eval()
+            .unwrap();
+
+        match before {
+            Some(v) => std::env::set_var("WEZTERM_THEME_FILE", v),
+            None => std::env::remove_var("WEZTERM_THEME_FILE"),
+        }
+
+        // 1. Verify hyperlink rules compile cleanly and match URLs & document paths accurately
+        let rules_tbl: mlua::Table = config.get("hyperlink_rules").unwrap();
+        let rules: Vec<Rule> = rules_tbl
+            .sequence_values::<mlua::Value>()
+            .map(|v| {
+                let dyn_val = from_lua_value_dynamic(v.unwrap()).unwrap();
+                Rule::from_dynamic(&dyn_val, Default::default()).unwrap()
+            })
+            .collect();
+
+        let first_uri = |line: &str| -> Option<String> {
+            Rule::match_hyperlinks(line, &rules)
+                .into_iter()
+                .next()
+                .map(|m| m.link.uri().to_string())
+        };
+
+        assert_eq!(
+            first_uri("See https://example.com/docs/guide.md now").as_deref(),
+            Some("https://example.com/docs/guide.md")
+        );
+        assert_eq!(
+            first_uri("Open /Users/tester/docs/notes.md#L10-L20 please").as_deref(),
+            Some("wezterm-file:/Users/tester/docs/notes.md#L10-L20")
+        );
+        assert_eq!(
+            first_uri("File ~/Documents/lighter积分.xlsx here").as_deref(),
+            Some("wezterm-file:~/Documents/lighter积分.xlsx")
+        );
+        assert_eq!(
+            first_uri("Relative ./docs/guide.md and more").as_deref(),
+            Some("wezterm-file:./docs/guide.md")
+        );
+        assert_eq!(
+            first_uri("Check ../README.md:42 done").as_deref(),
+            Some("wezterm-file:../README.md:42")
+        );
+        assert_eq!(
+            first_uri("At config/src/builtin.rs:100:5 error").as_deref(),
+            Some("wezterm-file:config/src/builtin.rs:100:5")
+        );
+        assert_eq!(
+            first_uri("打開「README.md」檢視").as_deref(),
+            Some("wezterm-file:README.md")
+        );
+        assert_eq!(
+            first_uri("Report REPORT.PDF ready").as_deref(),
+            Some("wezterm-file:REPORT.PDF")
+        );
+        assert_eq!(
+            first_uri("Error at main.rs:42").as_deref(),
+            Some("wezterm-file:main.rs:42")
+        );
+        assert_eq!(
+            first_uri(r"Win C:\Users\me\spec.docx ok").as_deref(),
+            Some(r"wezterm-file:C:\Users\me\spec.docx")
+        );
+
+        // Non-document tokens must not falsely match
+        for non_match in [
+            "visit docs.rs for crates",
+            "check config.keys and window.focus",
+            "tag v20261217.2 version 1.2.3",
+            "github.com without scheme",
+        ] {
+            assert_eq!(
+                first_uri(non_match),
+                None,
+                "unexpected hyperlink match for {:?}",
+                non_match
+            );
+        }
+
+        // 2. Verify open-uri event resolves and opens local files while leaving web URLs untouched
+        let handlers: mlua::Table = lua.named_registry_value("wezterm-event-open-uri").unwrap();
+        let cb: mlua::Function = handlers.get(1).unwrap();
+        lua.globals().set("__OPEN_URI_CB", cb).unwrap();
+
+        let emit = |uri: &str, cwd: &std::path::Path, domain: &str| -> (Option<bool>, Option<String>) {
+            lua.globals().set("__URI", uri).unwrap();
+            lua.globals()
+                .set("__CWD", cwd.to_string_lossy().to_string())
+                .unwrap();
+            lua.globals().set("__DOM", domain).unwrap();
+            let (ret, opened): (Option<bool>, Option<String>) = lua
+                .load(
+                    r#"
+_G.__OPENED = nil
+local pane = {
+  get_domain_name = function() return __DOM end,
+  get_current_working_dir = function() return { file_path = __CWD } end,
+}
+local ret = __OPEN_URI_CB({}, pane, __URI)
+return ret, _G.__OPENED
+                    "#,
+                )
+                .eval()
+                .unwrap();
+            (ret, opened)
+        };
+
+        // Web URL -> returns nil (passes through to system default browser)
+        assert_eq!(
+            emit("https://github.com/Ray7Hwang/wezterm1ms", &project, "local"),
+            (None, None)
+        );
+
+        // file:// URI with #L line range (e.g. agy links)
+        let file_uri_with_lines = format!("file://{}#L10-L20", readme.display());
+        assert_eq!(
+            emit(&file_uri_with_lines, &project, "local"),
+            (Some(false), Some(readme.to_string_lossy().to_string()))
+        );
+
+        // file:// URI with percent-encoded spaces & UTF-8 CJK
+        let encoded_pdf_uri = format!(
+            "file://{}/My%20Notes%20%E6%96%87%E6%A1%A3.pdf#page=2",
+            base.display()
+        );
+        assert_eq!(
+            emit(&encoded_pdf_uri, &project, "local"),
+            (Some(false), Some(spaced_pdf.to_string_lossy().to_string()))
+        );
+
+        // file:// URI whose filename literally contains '#' (%23) plus #L10 fragment
+        let encoded_hash_uri = format!("file://{}/note%231.md#L10", base.display());
+        assert_eq!(
+            emit(&encoded_hash_uri, &project, "local"),
+            (Some(false), Some(hash_note.to_string_lossy().to_string()))
+        );
+
+        // Remote host file:// URI must not open locally
+        assert_eq!(
+            emit("file://remote-box/etc/hosts", &project, "local"),
+            (Some(false), None)
+        );
+
+        // Relative ./ and ../ paths resolved against pane CWD
+        assert_eq!(
+            emit("wezterm-file:./docs/guide.md#L5", &project, "local"),
+            (Some(false), Some(guide.to_string_lossy().to_string()))
+        );
+        assert_eq!(
+            emit("wezterm-file:../README.md:12", &docs, "local"),
+            (Some(false), Some(readme.to_string_lossy().to_string()))
+        );
+
+        // Bare document and code:line in CWD
+        assert_eq!(
+            emit("wezterm-file:README.md", &project, "local"),
+            (Some(false), Some(readme.to_string_lossy().to_string()))
+        );
+        assert_eq!(
+            emit("wezterm-file:main.rs:42:3", &project, "local"),
+            (Some(false), Some(rust_file.to_string_lossy().to_string()))
+        );
+
+        // Home (~/) path with CJK filename
+        assert_eq!(
+            emit("wezterm-file:~/Documents/lighter积分.xlsx", &project, "local"),
+            (Some(false), Some(chinese_doc.to_string_lossy().to_string()))
+        );
+
+        // Non-existent relative path does not invoke open_with
+        assert_eq!(
+            emit("wezterm-file:./does_not_exist.md", &project, "local"),
+            (Some(false), None)
+        );
+
+        // Remote mux domain relative path must not open local files
+        assert_eq!(
+            emit("wezterm-file:README.md", &project, "SSH:prod"),
+            (Some(false), None)
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
