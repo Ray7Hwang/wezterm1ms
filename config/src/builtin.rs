@@ -1115,10 +1115,30 @@ wezterm.json_encode = function() return '{{}}' end
         let lua =
             make_lua_context(std::path::Path::new("/tmp/wezterm_doc_link_test.lua")).unwrap();
         let home_str = home.to_string_lossy().replace('\\', "\\\\").replace('\'', "\\'");
+        // The handler strips the leading / of file:///C:/... only on Windows,
+        // so the test has to claim the platform it really runs on
+        let triple = if cfg!(windows) {
+            "x86_64-pc-windows-msvc"
+        } else {
+            "aarch64-apple-darwin"
+        };
+        // wezterm.read_dir is registered by wezterm-gui, not by this crate; the
+        // handler needs it to find non-ASCII file names that io.open misses on Windows
+        let read_dir = lua
+            .create_function(|_, dir: String| {
+                let entries = std::fs::read_dir(&dir).map_err(mlua::Error::external)?;
+                Ok(entries
+                    .filter_map(|e| e.ok())
+                    .map(|e| e.path().to_string_lossy().to_string())
+                    .collect::<Vec<_>>())
+            })
+            .unwrap();
+        lua.globals().set("__TEST_READ_DIR", read_dir).unwrap();
         lua.load(&format!(
             r#"
 local wezterm = require 'wezterm'
-wezterm.target_triple = 'aarch64-apple-darwin'
+wezterm.read_dir = __TEST_READ_DIR
+wezterm.target_triple = '{triple}'
 wezterm.home_dir = '{home_str}'
 wezterm.hostname = function() return 'macbook.local' end
 wezterm.open_with = function(target) _G.__OPENED = target end
@@ -1244,6 +1264,24 @@ return ret, _G.__OPENED
             (ret, opened)
         };
 
+        // file:// URIs are built the way real programs emit them: file:///C:/dir on
+        // Windows (the drive is not the host), file:///dir elsewhere
+        let file_uri = |p: &std::path::Path| -> String {
+            let s = p.to_string_lossy().replace('\\', "/");
+            if s.starts_with('/') {
+                format!("file://{}", s)
+            } else {
+                format!("file:///{}", s)
+            }
+        };
+        // A file:// URI yields a forward-slash path on Windows, which opens fine
+        let slashes = |r: (Option<bool>, Option<String>)| {
+            (r.0, r.1.map(|s| s.replace('\\', "/")))
+        };
+        let opened = |p: &std::path::Path| {
+            (Some(false), Some(p.to_string_lossy().replace('\\', "/")))
+        };
+
         // Web URL -> returns nil (passes through to system default browser)
         assert_eq!(
             emit("https://github.com/Ray7Hwang/wezterm1ms", &project, "local"),
@@ -1251,27 +1289,27 @@ return ret, _G.__OPENED
         );
 
         // file:// URI with #L line range (e.g. agy links)
-        let file_uri_with_lines = format!("file://{}#L10-L20", readme.display());
+        let file_uri_with_lines = format!("{}#L10-L20", file_uri(&readme));
         assert_eq!(
-            emit(&file_uri_with_lines, &project, "local"),
-            (Some(false), Some(readme.to_string_lossy().to_string()))
+            slashes(emit(&file_uri_with_lines, &project, "local")),
+            opened(&readme)
         );
 
         // file:// URI with percent-encoded spaces & UTF-8 CJK
         let encoded_pdf_uri = format!(
-            "file://{}/My%20Notes%20%E6%96%87%E6%A1%A3.pdf#page=2",
-            base.display()
+            "{}/My%20Notes%20%E6%96%87%E6%A1%A3.pdf#page=2",
+            file_uri(&base)
         );
         assert_eq!(
-            emit(&encoded_pdf_uri, &project, "local"),
-            (Some(false), Some(spaced_pdf.to_string_lossy().to_string()))
+            slashes(emit(&encoded_pdf_uri, &project, "local")),
+            opened(&spaced_pdf)
         );
 
         // file:// URI whose filename literally contains '#' (%23) plus #L10 fragment
-        let encoded_hash_uri = format!("file://{}/note%231.md#L10", base.display());
+        let encoded_hash_uri = format!("{}/note%231.md#L10", file_uri(&base));
         assert_eq!(
-            emit(&encoded_hash_uri, &project, "local"),
-            (Some(false), Some(hash_note.to_string_lossy().to_string()))
+            slashes(emit(&encoded_hash_uri, &project, "local")),
+            opened(&hash_note)
         );
 
         // Remote host file:// URI must not open locally
