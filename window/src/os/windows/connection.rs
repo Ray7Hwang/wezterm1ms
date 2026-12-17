@@ -6,7 +6,7 @@ use crate::spawn::*;
 use crate::{Appearance, ScreenRect};
 use anyhow::Context;
 use config::ConfigHandle;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
@@ -35,6 +35,16 @@ pub struct Connection {
     event_handle: HANDLE,
     pub(crate) windows: RefCell<HashMap<HWindow, Rc<RefCell<WindowInner>>>>,
     pub(crate) gl_connection: RefCell<Option<Rc<crate::egl::GlConnection>>>,
+    /// Set once EGL (ANGLE) has worked in this process. After that, a failure
+    /// to create a context is treated as temporary (eg: the GPU device was
+    /// just reset) rather than a reason to fall back to WGL: the native
+    /// OpenGL drivers can hang the whole gui when the device is reset again.
+    pub(crate) egl_worked: Cell<bool>,
+    /// The EGL connection whose GPU device was lost, and when that was
+    /// noticed. New contexts are not made until every window using it has
+    /// released it (its eglTerminate would otherwise break the new one).
+    pub(crate) lost_gl_connection:
+        RefCell<Option<(std::rc::Weak<crate::egl::GlConnection>, std::time::Instant)>>,
 }
 
 pub(crate) fn get_appearance() -> Appearance {
@@ -125,6 +135,8 @@ impl Connection {
             event_handle,
             windows: RefCell::new(HashMap::new()),
             gl_connection: RefCell::new(None),
+            egl_worked: Cell::new(false),
+            lost_gl_connection: RefCell::new(None),
         })
     }
 
