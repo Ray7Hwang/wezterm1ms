@@ -1134,8 +1134,9 @@ local function process_chain(pane)
     return {}
   end
   local chain, pid = { fg }, fg.ppid
+  local get_info = wezterm.procinfo and wezterm.procinfo.get_info_for_pid
   for _ = 1, 20 do
-    local info = pid and pid > 0 and wezterm.procinfo.get_info_for_pid(pid)
+    local info = get_info and pid and pid > 0 and get_info(pid)
     if not info or STOP_PROCS[proc_base(info.name)] then
       break
     end
@@ -3570,13 +3571,103 @@ config.keys = {
   -- -----------------------------------------------
   -- 【啟動器】
   -- -----------------------------------------------
-  -- Alt + M: 全功能啟動器（模糊搜尋 + SSH Domains + WSL）
+  -- Alt + M / Option + M: 全功能啟動器（模糊搜尋 + SSH Domains + WSL）；
+  -- 當前窗格在跑 agy（Google Antigravity CLI）時透傳 Alt+M（發送排隊對話），不攔截。
+  -- 包在獨立閉包裡，不佔頂層 local 名額（Lua 主函式上限 200）
   {
     key = 'phys:M',
     mods = 'ALT',
-    action = act.ShowLauncherArgs {
-      flags = 'FUZZY|LAUNCH_MENU_ITEMS|DOMAINS',
-    },
+    action = (function()
+      local OPAQUE_HOST_PROCS = {
+        ssh = true, mosh = true, ['mosh-client'] = true,
+        tmux = true, zellij = true, screen = true,
+        wsl = true, wslhost = true,
+      }
+
+      local function is_agy_proc_name(path)
+        local base = proc_base(path)
+        return base == 'agy' or base == 'antigravity' or base == 'antigravity-cli'
+      end
+
+      local function is_agy_proc_info(info)
+        if not info then
+          return false
+        end
+        return is_agy_proc_name(info.name)
+          or is_agy_proc_name(info.executable)
+          or is_agy_proc_name((info.argv or {})[1])
+      end
+
+      local function is_agy_user_vars(pane)
+        local ok, vars = pcall(function() return pane:get_user_vars() end)
+        if not ok or type(vars) ~= 'table' then
+          return false
+        end
+        local app = (vars.program_app or ''):lower()
+        if app ~= 'antigravity' and app ~= 'agy' then
+          return false
+        end
+        local status = vars.program_status or ''
+        return status ~= '' and vars.program_exited ~= '1'
+      end
+
+      local function is_agy_pane(pane)
+        if not pane then
+          return false
+        end
+        local ok_dom, domain = pcall(function() return pane:get_domain_name() end)
+        if not ok_dom then
+          return false
+        end
+        if domain ~= 'local' then
+          return is_agy_user_vars(pane)
+        end
+
+        local chain = process_chain(pane)
+        if #chain > 0 then
+          local opaque = false
+          for _, info in ipairs(chain) do
+            if is_agy_proc_info(info) then
+              return true
+            end
+            if OPAQUE_HOST_PROCS[proc_base(info.name)]
+                or OPAQUE_HOST_PROCS[proc_base(info.executable)] then
+              opaque = true
+            end
+          end
+          if opaque then
+            return is_agy_user_vars(pane)
+          end
+          return false
+        end
+
+        local ok_fg, fg_name = pcall(function() return pane:get_foreground_process_name() end)
+        if ok_fg and fg_name and fg_name ~= '' then
+          if is_agy_proc_name(fg_name) then
+            return true
+          end
+          if OPAQUE_HOST_PROCS[proc_base(fg_name)] then
+            return is_agy_user_vars(pane)
+          end
+          return false
+        end
+
+        return is_agy_user_vars(pane)
+      end
+
+      return wezterm.action_callback(function(window, pane)
+        if is_agy_pane(pane) then
+          window:perform_action(act.SendKey { key = 'm', mods = 'ALT' }, pane)
+        else
+          window:perform_action(
+            act.ShowLauncherArgs {
+              flags = 'FUZZY|LAUNCH_MENU_ITEMS|DOMAINS',
+            },
+            pane
+          )
+        end
+      end)
+    end)(),
   },
 
   -- Alt + S: 命令面板統一入口（搜命令庫 / 問 AI / 瀏覽分組），詳見 5.5 節
@@ -3736,6 +3827,31 @@ config.mouse_bindings = {
     event = { Up = { streak = 1, button = 'Left' } },
     mods = 'NONE',
     action = act.CompleteSelection 'Clipboard',
+  },
+  -- Cmd+點選（macOS）/ Ctrl+點選（Windows、Linux）開啟游標處的超連結；
+  -- 同時覆蓋 mouse_reporting=true，確保在 agy / tmux / vim 等啟用滑鼠上報的 TUI 裡也能直接跳轉；
+  -- Down 設為 Nop，避免按下事件洩漏給 TUI 而抬起事件被攔截造成狀態錯亂（不影響 Cmd+拖曳移動視窗）。
+  {
+    event = { Down = { streak = 1, button = 'Left' } },
+    mods = IS_MAC and 'SUPER' or 'CTRL',
+    action = act.Nop,
+  },
+  {
+    event = { Up = { streak = 1, button = 'Left' } },
+    mods = IS_MAC and 'SUPER' or 'CTRL',
+    action = act.OpenLinkAtMouseCursor,
+  },
+  {
+    event = { Down = { streak = 1, button = 'Left' } },
+    mods = IS_MAC and 'SUPER' or 'CTRL',
+    mouse_reporting = true,
+    action = act.Nop,
+  },
+  {
+    event = { Up = { streak = 1, button = 'Left' } },
+    mods = IS_MAC and 'SUPER' or 'CTRL',
+    mouse_reporting = true,
+    action = act.OpenLinkAtMouseCursor,
   },
 }
 
@@ -4317,22 +4433,201 @@ config.default_workspace = 'main'
 end)()
 
 -- =================================================
--- 11. 超連結規則 (Hyperlink Rules)
+-- 11. 超連結規則與本機文件開啟 (Hyperlink Rules & open-uri)
 -- =================================================
--- 🚀 效能最佳化：合併多語言檔案路徑為單條正則
--- 原來 5 條分開匹配 → 現在 1 條統一匹配，每行輸出的正則掃描次數減少 ~60%
+-- URL / mailto / file:// 由預設規則處理；下方補充本機文件與程式碼路徑（絕對路徑、~、相對路徑、常見文件檔名），
+-- 點選時由 open-uri 事件依當前窗格目錄解析並確認本機檔案存在後，交給系統預設應用程式開啟。
 config.hyperlink_rules = wezterm.default_hyperlink_rules()
 
--- 合併：Rust / Python / Lua / TS / JS / JSX / TSX 檔案路徑 → VS Code
+-- 1) 帶明確路徑前綴的檔案/文件（/abs、~/home、./rel、../rel、C:\abs、C:/abs），可附帶 :行[:列] 或 #L行[-L行]
 table.insert(config.hyperlink_rules, {
-  regex = [==[[\w.\-/\\]+\.(rs|py|lua|ts|tsx|js|jsx):(\d+)]==],
-  format = 'vscode://file/$0',
+  regex = [==[(?<![\w:/\\@.\-~])((?:~[\\/]|(?:\.\.?[\\/])+|[A-Za-z]:[\\/]|[\\/])[\w.\-/\\@+]+\.[A-Za-z0-9]{1,10}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)(?![\w/\\])]==],
+  format = 'wezterm-file:$1',
+  highlight = 1,
 })
 
--- 相對路徑格式（./src/foo.rs）→ 直接作為路徑（相對路徑跳轉受限，僅供參考）
+-- 2) 帶目錄分隔符的相對檔案路徑（如 docs/guide.md、config/src/builtin.rs:42）
 table.insert(config.hyperlink_rules, {
-  regex = [[\b(\.{1,2}/[\w.\-/\\]+\.\w+)\b]],
-  format = '$1',
+  regex = [==[(?<![\w:/\\@.\-~])([\w.\-@+]+(?:[\\/][\w.\-@+]+)+\.(?i:md|markdown|mdx|txt|pdf|docx?|xlsx?|pptx?|csv|tsv|rtf|odt|ods|odp|pages|numbers|key|epub|html?|xml|svg|png|jpe?g|gif|webp|bmp|ico|jsonc?|jsonl|ya?ml|toml|ini|conf|cfg|log|sql|rst|tex|rs|py|lua|tsx?|jsx?|mjs|cjs|go|java|kt|swift|cc?|cpp|hpp|h|mm?|cs|rb|php|sh|zsh|bash|fish|ps1|bat|css|scss|less|vue|svelte|astro|proto|graphql|plist|strings|iss)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?)(?![\w/\\])]==],
+  format = 'wezterm-file:$1',
+  highlight = 1,
 })
+
+-- 3) 當前目錄下的常見文件檔名（如 README.md、report.pdf、lighter積分.xlsx）或帶 :行號/#L行號 的程式碼檔名（如 main.rs:42）
+table.insert(config.hyperlink_rules, {
+  regex = [==[(?<![\w:/\\@.\-~])([\w.\-@+]+\.(?:(?i:md|markdown|mdx|txt|pdf|docx?|xlsx?|pptx?|csv|tsv|rtf|pages|numbers|key|epub|html?|xml|svg|png|jpe?g|gif|webp|jsonc?|jsonl|ya?ml|toml|log)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?|(?i:rs|py|lua|tsx?|jsx?|go|java|kt|swift|cc?|cpp|hpp|h|sh|zsh|bash|css|scss|vue|svelte|plist|strings)(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)))(?![\w/\\])]==],
+  format = 'wezterm-file:$1',
+  highlight = 1,
+})
+
+-- 本機文件與 file:// 連結開啟：包在獨立閉包裡，不佔頂層 local 名額（Lua 主函式上限 200）
+do
+  (function()
+  local function pct_decode(s)
+    return (s:gsub('%%(%x%x)', function(hex)
+      return string.char(tonumber(hex, 16))
+    end))
+  end
+
+  local function is_local_file_host(host)
+    if not host or host == '' then
+      return true
+    end
+    local h = host:lower()
+    if h == 'localhost' or h == '127.0.0.1' then
+      return true
+    end
+    local ok, my_host = pcall(function() return wezterm.hostname() end)
+    if ok and my_host and my_host ~= '' then
+      local mine = my_host:lower()
+      if h == mine or h == mine:gsub('%..*$', '') or mine == h:gsub('%..*$', '') then
+        return true
+      end
+    end
+    return false
+  end
+
+  local function path_exists(path)
+    if not path or path == '' then
+      return false
+    end
+    if file_exists(path) then
+      return true
+    end
+    if wezterm.read_dir then
+      local ok, entries = pcall(wezterm.read_dir, path)
+      if ok and entries ~= nil then
+        return true
+      end
+    end
+    return false
+  end
+
+  local function is_abs_path(path)
+    if path:sub(1, 1) == '/' then
+      return true
+    end
+    if path:match('^%a:[\\/]') or path:sub(1, 2) == '\\\\' then
+      return true
+    end
+    return false
+  end
+
+  local function join_path(base, rel)
+    local sep = (IS_WIN and base:find('\\', 1, true)) and '\\' or '/'
+    local b = base:gsub('[\\/]+$', '')
+    local r = rel
+    while true do
+      if r:sub(1, 2) == './' or r:sub(1, 2) == '.\\' then
+        r = r:sub(3)
+      elseif r:sub(1, 3) == '../' or r:sub(1, 3) == '..\\' then
+        local parent = b:match('^(.*)[\\/][^\\/]+$')
+        if parent and parent ~= '' then
+          b = parent
+        elseif b:sub(1, 1) == '/' then
+          b = '/'
+        end
+        r = r:sub(4)
+      else
+        break
+      end
+    end
+    if b == '/' then
+      return '/' .. r
+    end
+    return b .. sep .. r
+  end
+
+  local function expand_and_join(raw, pane)
+    local p = raw
+    if p == '~' then
+      p = wezterm.home_dir
+    elseif p:sub(1, 2) == '~/' or p:sub(1, 2) == '~\\' then
+      p = wezterm.home_dir .. p:sub(2)
+    end
+    if not is_abs_path(p) then
+      local ok_dom, dom = pcall(function() return pane and pane:get_domain_name() end)
+      if not ok_dom or dom ~= 'local' then
+        return nil
+      end
+      local cwd = local_cwd(pane)
+      if not cwd or cwd == '' then
+        return nil
+      end
+      p = join_path(cwd, p)
+    end
+    if IS_WIN then
+      p = p:gsub('^/(%a:)', '%1')
+    end
+    return p
+  end
+
+  local function resolve_local_path(raw, pane)
+    if not raw or raw == '' then
+      return nil
+    end
+    local full = expand_and_join(raw, pane)
+    if not full then
+      return nil
+    end
+    if path_exists(full) then
+      return full
+    end
+    local clean = full:gsub('[#?].*$', '')
+    if clean ~= full and path_exists(clean) then
+      return clean
+    end
+    local no_line = clean:gsub(':%d+:%d+$', ''):gsub(':%d+$', '')
+    if no_line ~= clean and path_exists(no_line) then
+      return no_line
+    end
+    return nil
+  end
+
+  local function parse_file_uri(uri)
+    local rest = uri:match('^[Ff][Ii][Ll][Ee]://(.*)$')
+    if not rest then
+      return nil
+    end
+    local clean = rest:gsub('[#?].*$', '')
+    local host, raw_path = clean:match('^([^/]*)(/.*)$')
+    if not raw_path or not is_local_file_host(host) then
+      return nil
+    end
+    local decoded = pct_decode(raw_path)
+    if IS_WIN then
+      decoded = decoded:gsub('^/(%a:)', '%1')
+    end
+    return decoded
+  end
+
+  wezterm.on('open-uri', function(_window, pane, uri)
+    if type(uri) ~= 'string' or uri == '' then
+      return
+    end
+    -- 1. file:// URI（如 agy / OSC 8 輸出的 file:///path/to/doc.md#L10-L20）
+    if uri:match('^[Ff][Ii][Ll][Ee]://') then
+      local raw_path = parse_file_uri(uri)
+      local resolved = raw_path and resolve_local_path(raw_path, pane)
+      if resolved then
+        wezterm.open_with(resolved)
+      end
+      return false
+    end
+
+    -- 2. 本機文件與程式碼路徑（絕對路徑、~、相對路徑，可帶 :行號 或 #L行號）
+    local local_raw = uri:match('^wezterm%-file:(.*)$')
+    if local_raw then
+      local resolved = resolve_local_path(local_raw, pane)
+      if resolved then
+        wezterm.open_with(resolved)
+      end
+      return false
+    end
+
+    -- 其他協議（http://、https://、mailto:、vscode:// 等）維持 WezTerm 預設開啟
+  end)
+  end)()
+end
 
 return config
