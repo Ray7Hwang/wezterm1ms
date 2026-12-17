@@ -22,6 +22,8 @@ pub struct GuiFrontEnd {
     switching_workspaces: RefCell<bool>,
     spawned_mux_window: RefCell<HashSet<MuxWindowId>>,
     known_windows: RefCell<BTreeMap<Window, MuxWindowId>>,
+    /// Set once a gui window was successfully created in this process
+    had_gui_window: RefCell<bool>,
     client_id: Arc<ClientId>,
     config_subscription: RefCell<Option<ConfigSubscription>>,
 }
@@ -45,6 +47,7 @@ impl GuiFrontEnd {
             switching_workspaces: RefCell::new(false),
             spawned_mux_window: RefCell::new(HashSet::new()),
             known_windows: RefCell::new(BTreeMap::new()),
+            had_gui_window: RefCell::new(false),
             client_id: client_id.clone(),
             config_subscription: RefCell::new(None),
         });
@@ -438,6 +441,16 @@ impl GuiFrontEnd {
                 log::trace!("Creating TermWindow for mux_window_id={}", mux_window_id);
                 if let Err(err) = TermWindow::new_window(mux_window_id).await {
                     log::error!("Failed to create window: {:#}", err);
+                    if *front_end().had_gui_window.borrow() {
+                        // Windows were made fine before, so the GPU is most
+                        // likely being reset right now (and nobody painted
+                        // yet to notice). Don't kill the mux window and its
+                        // panes for that: have the windows check their
+                        // contexts, and keep trying in the background.
+                        front_end().check_gpu_contexts();
+                        front_end().spawn_window_recreation(mux_window_id, false);
+                        continue;
+                    }
                     let mux = Mux::get();
                     mux.kill_window(mux_window_id);
                     front_end()
@@ -470,6 +483,7 @@ impl GuiFrontEnd {
     }
 
     pub fn record_known_window(&self, window: Window, mux_window_id: MuxWindowId) {
+        *self.had_gui_window.borrow_mut() = true;
         self.known_windows
             .borrow_mut()
             .insert(window, mux_window_id);
@@ -506,12 +520,24 @@ impl GuiFrontEnd {
         // All our OpenGL contexts share the same GPU device, so the other
         // windows have lost theirs too; make them notice it even if they
         // are minimized and not painting.
+        self.check_gpu_contexts();
+
+        self.spawn_window_recreation(mux_window_id, maximized);
+    }
+
+    /// Ask every gui window to check whether its GPU context was lost
+    fn check_gpu_contexts(&self) {
         for other in self.known_windows.borrow().keys() {
             other.notify(TermWindowNotif::Apply(Box::new(|tw| {
                 tw.check_gpu_context();
             })));
         }
+    }
 
+    /// Keep trying, with backoff, to build a gui window for mux_window_id,
+    /// which must already be in spawned_mux_window. Never kills the mux
+    /// window; stops when it is closed or moved to another workspace.
+    fn spawn_window_recreation(&self, mux_window_id: MuxWindowId, maximized: bool) {
         promise::spawn::spawn(async move {
             let mut delay = std::time::Duration::from_millis(500);
             let mut attempt = 0;
@@ -520,7 +546,9 @@ impl GuiFrontEnd {
                 smol::Timer::after(delay).await;
                 attempt += 1;
 
-                let fe = front_end();
+                let Some(fe) = try_front_end() else {
+                    return;
+                };
                 let mux = Mux::get();
                 let gone = match mux.get_window(mux_window_id) {
                     Some(w) => w.get_workspace() != mux.active_workspace_for_client(&fe.client_id),
