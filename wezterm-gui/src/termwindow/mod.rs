@@ -416,6 +416,9 @@ pub struct TermWindow {
     pub window_state: WindowState,
     pub resizes_pending: usize,
     is_repaint_pending: bool,
+    /// Set once the GPU context of this window was found lost and a
+    /// replacement window has been requested; see recover_from_lost_context
+    gpu_context_lost: bool,
     pending_scale_changes: LinkedList<resize::ScaleChange>,
     /// Terminal dimensions
     terminal_size: TerminalSize,
@@ -770,6 +773,7 @@ impl TermWindow {
             window_state: WindowState::default(),
             resizes_pending: 0,
             is_repaint_pending: false,
+            gpu_context_lost: false,
             pending_scale_changes: LinkedList::new(),
             terminal_size,
             render_state,
@@ -925,7 +929,15 @@ impl TermWindow {
 
         let gl = match config.front_end {
             FrontEndSelection::WebGpu => None,
-            _ => Some(window.enable_opengl().await?),
+            _ => match window.enable_opengl().await {
+                Ok(gl) => Some(gl),
+                Err(err) => {
+                    // Don't leave a hidden, half-made window behind: the
+                    // caller may retry (eg: after a lost GPU context)
+                    window.close();
+                    return Err(err);
+                }
+            },
         };
 
         {
@@ -1148,10 +1160,12 @@ impl TermWindow {
             None => return false,
         };
 
+        if self.gpu_context_lost {
+            return false;
+        }
+
         if gl.is_context_lost() {
-            log::error!("opengl context was lost; should reinit");
-            window.close();
-            front_end().forget_known_window(window);
+            self.recover_from_lost_context(window);
             return false;
         }
 
@@ -1164,6 +1178,45 @@ impl TermWindow {
         );
         self.paint_impl(&mut RenderFrame::Glium(&mut frame));
         window.finish_frame(frame).is_ok()
+    }
+
+    /// The GPU device behind our OpenGL context went away: on Windows this
+    /// happens when a Remote Desktop session is disconnected or reconnected
+    /// (the session's display adapter is torn down and rebuilt), and also on
+    /// driver updates/TDR. The context can't be used again, so close this
+    /// gui window and ask the frontend to build a replacement for the same
+    /// mux window. The mux window, its tabs and panes are left untouched.
+    fn recover_from_lost_context(&mut self, window: &Window) {
+        if self.gpu_context_lost {
+            return;
+        }
+        self.gpu_context_lost = true;
+        log::error!(
+            "GPU context of mux window {} was lost (GPU reset or remote \
+             desktop reconnect); recreating its gui window",
+            self.mux_window_id
+        );
+        let maximized = self
+            .window_state
+            .intersects(WindowState::MAXIMIZED | WindowState::FULL_SCREEN);
+        window.close();
+        front_end().recreate_window_after_context_loss(window, self.mux_window_id, maximized);
+    }
+
+    /// Check the GPU context without painting. Windows that are minimized or
+    /// covered don't paint, so they would otherwise keep their lost context
+    /// (which on ANGLE also stops the device from being restored for the
+    /// replacement windows).
+    pub fn check_gpu_context(&mut self) {
+        if self.gpu_context_lost {
+            return;
+        }
+        let lost = self.gl.as_ref().map_or(false, |gl| gl.is_context_lost());
+        if lost {
+            if let Some(window) = self.window.clone() {
+                self.recover_from_lost_context(&window);
+            }
+        }
     }
 
     fn do_paint_webgpu(&mut self) -> anyhow::Result<bool> {

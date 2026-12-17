@@ -485,6 +485,89 @@ impl GuiFrontEnd {
         }
     }
 
+    /// Called when the GPU context of `window` was lost and the window has
+    /// been closed. Builds a new gui window for the same mux window, so the
+    /// tabs and panes show up again.
+    ///
+    /// The mux window id stays in spawned_mux_window while we work on it,
+    /// so reconcile_workspace leaves it alone; unlike reconcile_workspace we
+    /// never kill the mux window when creating the gui window fails (while a
+    /// remote desktop session is disconnected there may be no usable GPU for
+    /// a while), we just try again later.
+    pub fn recreate_window_after_context_loss(
+        &self,
+        window: &Window,
+        mux_window_id: MuxWindowId,
+        maximized: bool,
+    ) {
+        self.spawned_mux_window.borrow_mut().insert(mux_window_id);
+        self.known_windows.borrow_mut().remove(window);
+
+        // All our OpenGL contexts share the same GPU device, so the other
+        // windows have lost theirs too; make them notice it even if they
+        // are minimized and not painting.
+        for other in self.known_windows.borrow().keys() {
+            other.notify(TermWindowNotif::Apply(Box::new(|tw| {
+                tw.check_gpu_context();
+            })));
+        }
+
+        promise::spawn::spawn(async move {
+            let mut delay = std::time::Duration::from_millis(500);
+            let mut attempt = 0;
+            loop {
+                // Give the closed windows time to release their contexts
+                smol::Timer::after(delay).await;
+                attempt += 1;
+
+                let fe = front_end();
+                let mux = Mux::get();
+                let gone = match mux.get_window(mux_window_id) {
+                    Some(w) => w.get_workspace() != mux.active_workspace_for_client(&fe.client_id),
+                    None => true,
+                };
+                if gone {
+                    // Closed or moved to another workspace meanwhile;
+                    // let reconcile_workspace deal with it from here
+                    fe.spawned_mux_window.borrow_mut().remove(&mux_window_id);
+                    return;
+                }
+                if fe.has_mux_window(mux_window_id) {
+                    return;
+                }
+
+                match TermWindow::new_window(mux_window_id).await {
+                    Ok(()) => {
+                        log::warn!(
+                            "recreated gui window for mux window {} \
+                             after lost GPU context (attempt {})",
+                            mux_window_id,
+                            attempt
+                        );
+                        if maximized {
+                            if let Some(gui) = front_end().gui_window_for_mux_window(mux_window_id)
+                            {
+                                gui.window.maximize();
+                            }
+                        }
+                        return;
+                    }
+                    Err(err) => {
+                        log::error!(
+                            "recreating gui window for mux window {} failed \
+                             (attempt {}), will retry: {:#}",
+                            mux_window_id,
+                            attempt,
+                            err
+                        );
+                        delay = (delay * 2).min(std::time::Duration::from_secs(10));
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
     pub fn is_switching_workspace(&self) -> bool {
         *self.switching_workspaces.borrow()
     }
