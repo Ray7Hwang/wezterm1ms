@@ -12,7 +12,8 @@ use crate::Appearance;
 use cocoa::appkit::{NSApp, NSApplication, NSApplicationActivationPolicyRegular, NSScreen};
 use cocoa::base::{id, nil};
 use cocoa::foundation::{NSArray, NSInteger, NSPoint};
-use objc::runtime::Object;
+use objc::rc::StrongPtr;
+use objc::runtime::{Object, YES};
 use objc::*;
 use serde::Deserialize;
 use std::cell::RefCell;
@@ -22,9 +23,19 @@ use std::sync::atomic::AtomicUsize;
 
 pub struct Connection {
     ns_app: id,
+    _delegate: StrongPtr,
     pub(crate) windows: RefCell<HashMap<usize, Rc<RefCell<WindowInner>>>>,
     pub(crate) next_window_id: AtomicUsize,
     pub(crate) gl_connection: RefCell<Option<Rc<crate::egl::GlConnection>>>,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        unsafe {
+            let () = msg_send![self.ns_app, setServicesProvider: nil];
+            let () = msg_send![self.ns_app, setDelegate: nil];
+        }
+    }
 }
 
 impl Connection {
@@ -38,10 +49,12 @@ impl Connection {
             ns_app.setActivationPolicy_(NSApplicationActivationPolicyRegular);
 
             let delegate = create_app_delegate();
-            let () = msg_send![ns_app, setDelegate: delegate];
+            let () = msg_send![ns_app, setDelegate: *delegate];
+            let () = msg_send![ns_app, setServicesProvider: *delegate];
 
             let conn = Self {
                 ns_app,
+                _delegate: delegate,
                 windows: RefCell::new(HashMap::new()),
                 next_window_id: AtomicUsize::new(1),
                 gl_connection: RefCell::new(None),
@@ -165,6 +178,16 @@ impl ConnectionOps for Connection {
         unsafe {
             let () = msg_send![self.ns_app, hide: self.ns_app];
         }
+    }
+
+    fn activate_application(&self) {
+        unsafe {
+            let () = msg_send![self.ns_app, activateIgnoringOtherApps: YES];
+        }
+    }
+
+    fn wait_for_default_window_launch(&self) -> promise::Future<bool> {
+        crate::os::macos::app::wait_for_default_window_launch()
     }
 
     fn beep(&self) {
