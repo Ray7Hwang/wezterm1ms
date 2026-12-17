@@ -455,6 +455,15 @@ async fn async_run_terminal_gui(
         None
     };
 
+    if cmd.is_none() && domain.is_none() && !opts.attach {
+        config::configuration().update_ulimit()?;
+        if let Some(conn) = Connection::get() {
+            if !conn.wait_for_default_window_launch().await.unwrap_or(true) {
+                return Ok(());
+            }
+        }
+    }
+
     if !opts.attach {
         trigger_and_log_gui_startup(spawn_command).await;
     }

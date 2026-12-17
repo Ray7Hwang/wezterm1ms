@@ -94,6 +94,10 @@
 			<array>
 				<string>fold</string>
 			</array>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+			</array>
 		</dict>
 		<dict>
 			<key>CFBundleTypeRole</key>
@@ -101,6 +105,59 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.unix-executable</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSServices</key>
+	<array>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>New WezTerm Window at Folder</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>newWezTermWindowAtFolder</string>
+			<key>NSPortName</key>
+			<string>WezTerm</string>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSTextContent</key>
+				<string>FilePath</string>
+			</dict>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.directory</string>
+				<string>com.apple.resolvable</string>
+			</array>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.plain-text</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSMenuItem</key>
+			<dict>
+				<key>default</key>
+				<string>New WezTerm Tab at Folder</string>
+			</dict>
+			<key>NSMessage</key>
+			<string>newWezTermTabAtFolder</string>
+			<key>NSPortName</key>
+			<string>WezTerm</string>
+			<key>NSRequiredContext</key>
+			<dict>
+				<key>NSTextContent</key>
+				<string>FilePath</string>
+			</dict>
+			<key>NSSendFileTypes</key>
+			<array>
+				<string>public.directory</string>
+				<string>com.apple.resolvable</string>
+			</array>
+			<key>NSSendTypes</key>
+			<array>
+				<string>public.plain-text</string>
 			</array>
 		</dict>
 	</array>
