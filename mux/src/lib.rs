@@ -36,6 +36,8 @@ use windows_sys::Win32::Networking::WinSock::{SOL_SOCKET, SO_RCVBUF, SO_SNDBUF};
 pub mod activity;
 pub mod client;
 pub mod connui;
+#[cfg(windows)]
+pub mod console_input;
 pub mod domain;
 pub mod localpane;
 pub mod pane;
