@@ -65,11 +65,13 @@ end
 --   font_zh    終端的中文字型，font_en 沒有中文字形時才用得上：auto（蘋方）、bundled 或家族名
 --   auto_update 有新版本時自己下載安裝，等窗格都空閒了重啟換上（Windows 會彈一次管理員確認）；出廠關（261217）
 --   tab_keys   標籤對應鍵盤 F1–F12：標籤名前加 F1、F2……，Alt+F1… 跳過去，狀態寫給鍵盤讀；出廠關（261218，見第 9 節）
+--   tab_line_inset 目前標籤頂上那條強調色的線兩端停在圓角處；出廠關，線佔滿標籤寬度（261218）
 -- 檔案不存在或寫錯時用下面的預設值。WEZTERM_THEME_FILE 給測試換檔案，不動真的偏好。
 -- 261213 以前字號也存在這裡（font_size），261214 起改寫在配置檔案裡（見下面），這裡的舊值不再讀
 local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
 local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', opacity = true,
-  font_en = 'bundled', font_zh = 'auto', auto_update = false, tab_keys = false }
+  font_en = 'bundled', font_zh = 'auto', auto_update = false, tab_keys = false,
+  tab_line_inset = false }
 
 local function read_prefs()
   local prefs = {}
@@ -854,6 +856,8 @@ pcall(function() config.tab_close_button_second_click_ms = 1000 end)
 pcall(function() config.tab_min_width = 12 end)
 -- 標籤前面的圖示占固定寬度，轉圈、換圖示時標籤不跟著變寬變窄
 pcall(function() config.tab_icon_width = 1.5 end)
+-- 目前標籤頂上那條強調色的線：出廠佔滿標籤寬度，設定頁打開“頂線避開圓角”後兩端停在圓角處
+pcall(function() config.active_tab_line_inset = PREFS.tab_line_inset end)
 -- 終端和側邊欄的面板是兩張圓角卡片，浮在深一級的底上，標籤和圖示留在底上（261215）。
 -- 間距、圓角按 96 dpi 的畫素寫，螢幕縮放時跟著放大；間距設成 0 就回到以前鋪滿的樣子
 pcall(function()
@@ -3290,6 +3294,9 @@ local function settings_state(window)
   table.insert(looks, { kind = 'switch', label = T('Tabs on F1–F12', '標籤對應 F 鍵', '标签对应 F 键'), op = 'tab_keys',
     value = prefs.tab_keys and 'on' or 'off',
     options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
+  table.insert(looks, { kind = 'switch', label = T('Tab line clears corners', '頂線避開圓角', '顶线避开圆角'), op = 'tab_line_inset',
+    value = prefs.tab_line_inset and 'on' or 'off',
+    options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
   table.insert(sections, { title = T('Appearance', '外觀', '外观'), rows = looks })
 
   local ai = ai_settings_section(window)
@@ -3444,6 +3451,14 @@ wezterm.on('sidebar-settings', function(window, pane, request)
       local ok, e = save_pref('tab_keys', on)
       done(ok, ok and (on and T('Tabs are numbered F1–F12; Alt+F1… jumps to them', '標籤已對應 F1–F12，Alt+F1… 跳過去', '标签已对应 F1–F12，Alt+F1… 跳过去')
         or T('Tabs are no longer numbered F1–F12', '標籤不再對應 F 鍵', '标签不再对应 F 键'))
+        or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
+    end
+  elseif op == 'tab_line_inset' then
+    local on = value == 'on'
+    if on ~= prefs.tab_line_inset then
+      local ok, e = save_pref('tab_line_inset', on)
+      done(ok, ok and (on and T('The line on the active tab stops at its rounded corners', '目前標籤的頂線停在圓角處', '当前标签的顶线停在圆角处')
+        or T('The line on the active tab runs its full width', '目前標籤的頂線佔滿標籤寬度', '当前标签的顶线占满标签宽度'))
         or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'make_config' then

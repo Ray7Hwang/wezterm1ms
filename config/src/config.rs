@@ -657,6 +657,12 @@ pub struct Config {
     #[dynamic(default = "default_fancy_tab_height")]
     pub fancy_tab_height: f32,
 
+    /// The line in the accent color on top of the active tab runs the
+    /// full width of the tab by default. If true, it stops where the
+    /// rounded top corners of the tab begin.
+    #[dynamic(default)]
+    pub active_tab_line_inset: bool,
+
     /// If true, a double click on the close button of a tab closes the
     /// tab without asking to confirm. A single click asks as before.
     #[dynamic(default)]
