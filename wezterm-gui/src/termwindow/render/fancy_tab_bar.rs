@@ -729,8 +729,60 @@ impl crate::TermWindow {
             show_close_buttons(tab_bar.to_mut(), self.hover_position());
         }
         self.render_element(&tab_bar, gl_state, None)?;
+        self.paint_active_tab_line(&tab_bar)?;
 
         Ok(ui_items)
+    }
+
+    /// A line a pixel thick along the top edge of the active tab, as wide
+    /// as the tab, in the accent color, so that the active tab stands out
+    /// from the others at a glance. It follows the tab while it is dragged.
+    fn paint_active_tab_line(&self, tab_bar: &ComputedElement) -> anyhow::Result<()> {
+        let Some(tab) = find_active_tab(tab_bar) else {
+            return Ok(());
+        };
+        let gl_state = self.render_state.as_ref().unwrap();
+        let layer = gl_state.layer_for_zindex(tab.zindex)?;
+        let mut layers = layer.quad_allocator();
+        let rect = tab.border_rect;
+        let (left, right) = (rect.min_x().round(), rect.max_x().round());
+        self.filled_rectangle(
+            &mut layers,
+            2,
+            euclid::rect(left, rect.min_y().round(), right - left, 1.),
+            self.tab_accent_color(),
+        )?;
+        Ok(())
+    }
+
+    /// The accent color of the theme, as the sidebar picks it: without one,
+    /// the bright blue of the color scheme, which the tab bar was laid out
+    /// with, or else the active tab's text
+    fn tab_accent_color(&self) -> LinearRgba {
+        if let Some(accent) = self
+            .config
+            .ui_colors
+            .as_ref()
+            .and_then(|ui| ui.accent)
+            .or(self.config.file_sidebar_accent_color)
+        {
+            return accent.to_linear();
+        }
+        match &self.palette {
+            Some(palette) => palette
+                .resolve_fg(ColorAttribute::PaletteIndex(12))
+                .to_linear(),
+            None => self
+                .config
+                .colors
+                .as_ref()
+                .and_then(|c| c.tab_bar.as_ref())
+                .cloned()
+                .unwrap_or_else(TabBarColors::default)
+                .active_tab()
+                .fg_color
+                .to_linear(),
+        }
     }
 
     /// The tab under the mouse, unless it is the active one, by where the
@@ -777,6 +829,19 @@ fn float_active_tab(computed: &mut ComputedElement, target_x: f32) -> bool {
         return kids.iter_mut().any(|kid| float_active_tab(kid, target_x));
     }
     false
+}
+
+fn find_active_tab(computed: &ComputedElement) -> Option<&ComputedElement> {
+    if matches!(
+        computed.item_type,
+        Some(UIItemType::TabBar(TabBarItem::Tab { active: true, .. }))
+    ) {
+        return Some(computed);
+    }
+    match &computed.content {
+        ComputedElementContent::Children(kids) => kids.iter().find_map(find_active_tab),
+        _ => None,
+    }
 }
 
 /// The zindex of an element applies to that element alone, so its content has
