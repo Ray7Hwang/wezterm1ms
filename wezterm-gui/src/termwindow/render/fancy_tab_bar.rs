@@ -734,9 +734,11 @@ impl crate::TermWindow {
         Ok(ui_items)
     }
 
-    /// A line a pixel thick along the top edge of the active tab, as wide
-    /// as the tab, in the accent color, so that the active tab stands out
-    /// from the others at a glance. It follows the tab while it is dragged.
+    /// A line a pixel thick along the top edge of the active tab, in the
+    /// accent color, so that the active tab stands out from the others at a
+    /// glance. It stops where the rounded top corners begin, so that its ends
+    /// do not stick out past the curve. It follows the tab while it is
+    /// dragged.
     fn paint_active_tab_line(&self, tab_bar: &ComputedElement) -> anyhow::Result<()> {
         let Some(tab) = find_active_tab(tab_bar) else {
             return Ok(());
@@ -745,7 +747,15 @@ impl crate::TermWindow {
         let layer = gl_state.layer_for_zindex(tab.zindex)?;
         let mut layers = layer.quad_allocator();
         let rect = tab.border_rect;
-        let (left, right) = (rect.min_x().round(), rect.max_x().round());
+        let (inset_left, inset_right) = tab
+            .border_corners
+            .as_ref()
+            .map_or((0., 0.), |c| (c.top_left.width, c.top_right.width));
+        let left = (rect.min_x() + inset_left).round();
+        let right = (rect.max_x() - inset_right).round();
+        if right <= left {
+            return Ok(());
+        }
         self.filled_rectangle(
             &mut layers,
             2,
