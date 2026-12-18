@@ -854,8 +854,10 @@ pcall(function() config.tab_close_button_double_click_closes = true end)
 pcall(function() config.tab_close_button_second_click_ms = 1000 end)
 -- 標籤平時一樣寬，標籤多了再一起變窄（界面字型的字寬有大有小，這裡按平均寬度算）
 pcall(function() config.tab_min_width = 12 end)
--- 標籤前面的圖示占固定寬度，轉圈、換圖示時標籤不跟著變寬變窄
-pcall(function() config.tab_icon_width = 1.5 end)
+-- 標籤前面的圖示占固定寬度（2 個字寬），轉圈、換圖示時標籤不跟著變寬變窄。
+-- 打開“標籤對應 F 鍵”時 F1、F2 畫成圖示前面的小鍵帽（自編譯版的標籤欄自己畫，261218），圖示照樣定寬；
+-- ! ? ✕ 不在槽裡，照舊跟在圖示後面
+pcall(function() config.tab_icon_width = 2 end)
 -- 目前標籤頂上那條強調色的線：出廠佔滿標籤寬度，設定頁打開“頂線避開圓角”後兩端停在圓角處
 pcall(function() config.active_tab_line_inset = PREFS.tab_line_inset end)
 -- 終端和側邊欄的面板是兩張圓角卡片，浮在深一級的底上，標籤和圖示留在底上（261215）。
