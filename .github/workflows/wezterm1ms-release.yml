@@ -64,10 +64,12 @@ jobs:
           path: out/*
           if-no-files-found: error
 
-  # Only when macos-intel got no Mac, failed, or was skipped (macos_arm ticked)
+  # Only when macos-intel got no Mac, failed, or was skipped (macos_arm ticked).
+  # !cancelled() rather than always(): a run cancelled by hand (as when the
+  # release was built on our own machines) does not start this one.
   macos:
     needs: macos-intel
-    if: ${{ always() && needs.macos-intel.result != 'success' }}
+    if: ${{ !cancelled() && needs.macos-intel.result != 'success' }}
     runs-on: macos-latest # Apple silicon
     timeout-minutes: 240
     env:
