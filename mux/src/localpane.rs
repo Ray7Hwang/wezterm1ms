@@ -132,6 +132,8 @@ pub struct LocalPane {
     proc_list: Mutex<Option<CachedProcInfo>>,
     #[cfg(unix)]
     leader: Arc<Mutex<Option<CachedLeaderInfo>>>,
+    #[cfg(windows)]
+    console_input: crate::console_input::Watch,
     command_description: String,
 }
 
@@ -407,6 +409,7 @@ impl Pane for LocalPane {
 
     fn key_down(&self, key: KeyCode, mods: KeyModifiers) -> Result<(), Error> {
         Mux::get().record_input_for_current_identity();
+        self.restore_console_input();
         if self.tmux_domain.lock().is_some() {
             log::trace!("key: {:?}", key);
             if key == KeyCode::Char('q') {
@@ -436,6 +439,7 @@ impl Pane for LocalPane {
 
     fn writer(&self) -> MappedMutexGuard<'_, dyn std::io::Write> {
         Mux::get().record_input_for_current_identity();
+        self.restore_console_input();
         MutexGuard::map(self.writer.lock(), |writer| {
             let w: &mut dyn std::io::Write = writer;
             w
@@ -448,6 +452,7 @@ impl Pane for LocalPane {
 
     fn send_paste(&self, text: &str) -> Result<(), Error> {
         Mux::get().record_input_for_current_identity();
+        self.restore_console_input();
         if self.tmux_domain.lock().is_some() {
             Ok(())
         } else {
@@ -1045,6 +1050,8 @@ impl LocalPane {
             proc_list: Mutex::new(None),
             #[cfg(unix)]
             leader: Arc::new(Mutex::new(None)),
+            #[cfg(windows)]
+            console_input: Default::default(),
             command_description,
         }
     }
@@ -1160,6 +1167,23 @@ impl LocalPane {
         }
     }
 
+    /// Windows: before input goes to the console, start watching a program
+    /// running there, so that the console's input is put back the way a
+    /// shell expects it when it quits (see console_input.rs). While one is
+    /// watched this costs nothing; otherwise a cached process snapshot.
+    fn restore_console_input(&self) {
+        #[cfg(windows)]
+        self.console_input.before_input(|| {
+            let info = self.divine_process_list(CachePolicy::AllowStale)?;
+            // Only when the pane started a shell: not when it runs a program
+            // directly, or ssh or wsl
+            if !is_shell_name(&info.root.name) {
+                return None;
+            }
+            Some((info.root.pid, crate::console_input::youngest_program(&info.root)))
+        });
+    }
+
     /// Whether the shell this pane started is back at its prompt, with no
     /// program of its own running: whatever reported OSC 7501 before `since`
     /// is gone. `false` when the pane didn't start a shell (it ran a program
@@ -1221,7 +1245,7 @@ impl LocalPane {
 }
 
 /// Shells, by executable name: what a pane runs when it is at a prompt
-fn is_shell_name(name: &str) -> bool {
+pub(crate) fn is_shell_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     // login shells show up as -bash on unix
@@ -1247,7 +1271,7 @@ fn is_shell_name(name: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn is_console_host(name: &str) -> bool {
+pub(crate) fn is_console_host(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name == "conhost.exe" || name == "openconsole.exe"
 }
