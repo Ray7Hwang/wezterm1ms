@@ -37,6 +37,8 @@ use wezterm_toast_notification::*;
 mod aicli;
 mod colorease;
 mod commands;
+#[cfg(windows)]
+mod consolereset;
 mod customglyph;
 mod download;
 mod frontend;
@@ -883,6 +885,13 @@ fn main() {
         wezterm_version::wezterm_target_triple(),
     );
 
+    // A console that a program left in a mode no shell wants (261218): the
+    // helper that puts it back, started by the GUI below
+    #[cfg(windows)]
+    if let Some(pid) = consolereset::requested() {
+        std::process::exit(consolereset::run(pid));
+    }
+
     // Updates (261217): a JSON command for the settings
     if let Some(args) = update::requested() {
         std::process::exit(update::run(args));
@@ -912,6 +921,8 @@ fn main() {
 
     config::designate_this_as_the_main_thread();
     config::assign_error_callback(mux::connui::show_configuration_error_message);
+    #[cfg(windows)]
+    mux::console_input::set_reset_hook(consolereset::reset);
     notify_on_panic();
     if let Err(e) = run() {
         terminate_with_error(e);
