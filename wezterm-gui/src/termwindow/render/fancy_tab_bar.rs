@@ -37,6 +37,7 @@ impl crate::TermWindow {
     ) -> anyhow::Result<ComputedElement> {
         let tab_bar_height = self.tab_bar_pixel_height()?;
         let font = self.fonts.title_font()?;
+        let key_font = self.fonts.title_small_font()?;
         let metrics = RenderMetrics::with_font_metrics(&font.metrics());
         let items = self.tab_bar.items();
         let colors = self
@@ -518,9 +519,10 @@ impl crate::TermWindow {
         }
 
         let icon_width = self.config.tab_icon_width * metrics.cell_size.width as f32;
-        if icon_width > 0. {
-            for &slot in &tab_slots {
-                self.fix_icon_width(&context, &mut left_eles[slot], icon_width)?;
+        for &slot in &tab_slots {
+            let icon_at = self.make_key_cap(&context, &mut left_eles[slot], &key_font, &metrics)?;
+            if icon_width > 0. {
+                self.fix_icon_width(&context, &mut left_eles[slot], icon_at, icon_width)?;
             }
         }
 
@@ -644,22 +646,116 @@ impl crate::TermWindow {
         Ok(computed)
     }
 
-    /// Puts the first grapheme of the title of `tab`, its icon, in a slot
-    /// `width` pixels wide, centered (tab_icon_width). Icons come from
-    /// whichever font has them and aren't equally wide, so a tab would
-    /// change width with its icon, and with every frame of a spinner. A
-    /// wider icon takes its own width. A title that starts with an ASCII
-    /// character has no icon.
+    /// Draws the key of a tab, `F1 ` to `F12 ` at the start of its title
+    /// in front of the icon (tab_keys in the default config), as a small
+    /// key cap: a rounded chip in the tab bar's font a size smaller, all of
+    /// them as wide as F12, so that a tab doesn't change width when its key
+    /// goes from F9 to F10. Returns which child of `tab` the rest of the
+    /// title, its icon, starts at.
+    fn make_key_cap(
+        &self,
+        context: &LayoutContext,
+        tab: &mut Element,
+        key_font: &Rc<LoadedFont>,
+        metrics: &RenderMetrics,
+    ) -> anyhow::Result<usize> {
+        let ElementContent::Children(kids) = &mut tab.content else {
+            return Ok(0);
+        };
+        let Some(first) = kids.first() else {
+            return Ok(0);
+        };
+        let ElementContent::Text(text) = &first.content else {
+            return Ok(0);
+        };
+        let Some((key, rest)) = split_tab_key(text) else {
+            return Ok(0);
+        };
+        let (key, rest) = (key.to_string(), rest.to_string());
+
+        // The chip is the key's color, faint, over whatever the tab is
+        let color = match (&first.colors.text, &tab.colors.text) {
+            (InheritableColor::Color(c), _) | (_, InheritableColor::Color(c)) => Some(*c),
+            _ => None,
+        };
+
+        let mut cap = first.clone();
+        cap.font = Rc::clone(key_font);
+        cap.ellipsis = false;
+        cap.margin = BoxDimension::default();
+        cap.padding = BoxDimension::default();
+        cap.border = BoxDimension::default();
+        cap.min_width = None;
+        cap.max_width = None;
+        // A line as tall as the smaller font's, rather than the title's
+        let title_cell = metrics.cell_size.height as f64;
+        let key_cell = key_font.metrics().cell_height.get();
+        cap.line_height = Some((key_cell / title_cell).min(1.));
+
+        let mut probe = cap.clone();
+        probe.content = ElementContent::Text("F12".to_string());
+        let widest = self.compute_element(context, &probe)?.content_rect.width();
+        probe.content = ElementContent::Text(key.clone());
+        let computed = self.compute_element(context, &probe)?;
+        let natural = computed.content_rect.width();
+        let line = computed.content_rect.height();
+
+        // The digits sit on the baseline of the line, not in the middle of
+        // it: padding on one side puts their ink in the middle of the chip
+        let (ink_top, ink_bottom) = ink_extent(&computed).unwrap_or((0., line));
+        let off_center = line - (ink_top + ink_bottom);
+        let pad_x = (KEY_CAP_PADDING_X * key_cell as f32).round();
+        let pad_y = (KEY_CAP_PADDING_Y * key_cell as f32).round();
+        let left = ((widest - natural).max(0.) / 2.).floor();
+        cap.content = ElementContent::Text(key);
+        cap.vertical_align = VerticalAlign::Middle;
+        cap.padding = BoxDimension {
+            left: Dimension::Pixels(pad_x + left),
+            right: Dimension::Pixels(pad_x),
+            top: Dimension::Pixels(pad_y + off_center.max(0.).round()),
+            bottom: Dimension::Pixels(pad_y + (-off_center).max(0.).round()),
+        };
+        cap.min_width = Some(Dimension::Pixels(widest - left));
+        cap.margin = BoxDimension {
+            left: Dimension::Pixels(0.),
+            right: Dimension::Points(KEY_CAP_GAP_PT),
+            top: Dimension::Pixels(0.),
+            bottom: Dimension::Pixels(0.),
+        };
+        if let Some(color) = color {
+            let bg = color.mul_alpha(KEY_CAP_ALPHA);
+            cap.colors.bg = bg.into();
+            cap.colors.border = BorderColor::new(bg);
+            cap.border_corners = Some(rounded_corners(Dimension::Points(KEY_CAP_RADIUS_PT)));
+        }
+
+        if rest.is_empty() {
+            kids[0] = cap;
+        } else {
+            kids[0].content = ElementContent::Text(rest);
+            kids.insert(0, cap);
+        }
+        Ok(1)
+    }
+
+    /// Puts the first grapheme of the title of `tab` from its child `at`
+    /// on, its icon, in a slot `width` pixels wide, centered
+    /// (tab_icon_width). Icons come from whichever font has them and aren't
+    /// equally wide, so a tab would change width with its icon, and with
+    /// every frame of a spinner. A wider icon takes its own width. A title
+    /// that starts with an ASCII character has no icon. `at` is past the
+    /// key cap, if the tab has one.
     fn fix_icon_width(
         &self,
         context: &LayoutContext,
         tab: &mut Element,
+        at: usize,
         width: f32,
     ) -> anyhow::Result<()> {
         let ElementContent::Children(kids) = &mut tab.content else {
             return Ok(());
         };
-        let Some(first) = kids.first_mut() else {
+        let Some(first) = kids.get_mut(at) else {
             return Ok(());
         };
         let ElementContent::Text(text) = &first.content else {
@@ -688,7 +784,7 @@ impl crate::TermWindow {
             *first = slot;
         } else {
             first.content = ElementContent::Text(rest);
-            kids.insert(0, slot);
+            kids.insert(at, slot);
         }
         Ok(())
     }
@@ -824,6 +920,51 @@ impl crate::TermWindow {
     }
 }
 
+/// `F1 ` to `F12 ` at the start of a title, followed by an icon: the key
+/// and the rest of the title. A title of its own that starts with F1 and a
+/// word is left alone.
+fn split_tab_key(text: &str) -> Option<(&str, &str)> {
+    let end = text.find(' ')?;
+    let key = &text[..end];
+    let digits = key.strip_prefix('F')?;
+    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    if !(1..=12).contains(&digits.parse::<u32>().ok()?) {
+        return None;
+    }
+    let rest = &text[end + 1..];
+    // The icon may be in a color run of its own, after this one
+    if rest.chars().next().map_or(false, |c| c.is_ascii()) {
+        return None;
+    }
+    Some((key, rest))
+}
+
+/// Where the ink of laid out text is, from the top of its line
+fn ink_extent(computed: &ComputedElement) -> Option<(f32, f32)> {
+    let ComputedElementContent::Text(cells) = &computed.content else {
+        return None;
+    };
+    let mut extent: Option<(f32, f32)> = None;
+    for cell in cells {
+        let ElementCell::Glyph(glyph) = cell else {
+            continue;
+        };
+        let Some(texture) = glyph.texture.as_ref() else {
+            continue;
+        };
+        let top = computed.baseline - (glyph.y_offset + glyph.bearing_y).get() as f32;
+        let bottom = top + texture.coords.size.height as f32 * glyph.scale as f32;
+        extent = Some(match extent {
+            Some((t, b)) => (t.min(top), b.max(bottom)),
+            None => (top, bottom),
+        });
+    }
+    extent
+}
+
 fn float_active_tab(computed: &mut ComputedElement, target_x: f32) -> bool {
     if matches!(
         computed.item_type,
@@ -892,6 +1033,14 @@ fn round_card(elem: &mut Element) {
         border_follows_bg(hover);
     }
 }
+
+// The key cap of a tab: its padding in fractions of the height of its font,
+// the gap to the icon after it, its corners, and how strong its color is
+const KEY_CAP_PADDING_X: f32 = 0.22;
+const KEY_CAP_PADDING_Y: f32 = 0.04;
+const KEY_CAP_GAP_PT: f32 = 2.;
+const KEY_CAP_RADIUS_PT: f32 = 2.5;
+const KEY_CAP_ALPHA: f32 = 0.16;
 
 const CARD_PADDING_LEFT: f32 = 0.75;
 const CARD_PADDING_RIGHT: f32 = 0.5;

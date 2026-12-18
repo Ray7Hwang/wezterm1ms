@@ -16,7 +16,11 @@ spinning icon makes its tab, and every tab after it, grow and shrink with
 each frame.
 
 An icon wider than the slot takes its own width. A title that starts with
-an ASCII character has no icon, and nothing changes for it.
+an ASCII character has no icon, and nothing changes for it, except for a
+key in front of the icon: a title that starts with `F1 ` to `F12 ` followed
+by an icon, as the default config puts it there to number the tabs for the
+keyboard's F keys, shows the key as a small key cap, as wide for F1 as for
+F12, and the icon after it in the slot.
 
 Defaults to 0: icons are as wide as they are.
 
