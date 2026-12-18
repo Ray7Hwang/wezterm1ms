@@ -64,11 +64,12 @@ end
 --   font_en    終端字型（只有 macOS）：bundled 是內建的 Maple Mono NF CN，或系統裡字型的家族名
 --   font_zh    終端的中文字型，font_en 沒有中文字形時才用得上：auto（蘋方）、bundled 或家族名
 --   auto_update 有新版本時自己下載安裝，等窗格都空閒了重啟換上（Windows 會彈一次管理員確認）；出廠關（261217）
+--   tab_keys   標籤對應鍵盤 F1–F12：標籤名前加 F1、F2……，Alt+F1… 跳過去，狀態寫給鍵盤讀；出廠關（261218，見第 9 節）
 -- 檔案不存在或寫錯時用下面的預設值。WEZTERM_THEME_FILE 給測試換檔案，不動真的偏好。
 -- 261213 以前字號也存在這裡（font_size），261214 起改寫在配置檔案裡（見下面），這裡的舊值不再讀
 local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
 local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', opacity = true,
-  font_en = 'bundled', font_zh = 'auto', auto_update = false }
+  font_en = 'bundled', font_zh = 'auto', auto_update = false, tab_keys = false }
 
 local function read_prefs()
   local prefs = {}
@@ -3286,6 +3287,9 @@ local function settings_state(window)
       value = prefs.opacity and 'on' or 'off',
       options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
   end
+  table.insert(looks, { kind = 'switch', label = T('Tabs on F1–F12', '標籤對應 F 鍵', '标签对应 F 键'), op = 'tab_keys',
+    value = prefs.tab_keys and 'on' or 'off',
+    options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
   table.insert(sections, { title = T('Appearance', '外觀', '外观'), rows = looks })
 
   local ai = ai_settings_section(window)
@@ -3432,6 +3436,14 @@ wezterm.on('sidebar-settings', function(window, pane, request)
     if on ~= prefs.opacity then
       local ok, e = save_pref('opacity', on)
       done(ok, ok and (on and T('Translucency is on', '已開啟半透明', '已打开半透明') or T('Translucency is off', '已關掉半透明', '已关掉半透明'))
+        or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
+    end
+  elseif op == 'tab_keys' then
+    local on = value == 'on'
+    if on ~= prefs.tab_keys then
+      local ok, e = save_pref('tab_keys', on)
+      done(ok, ok and (on and T('Tabs are numbered F1–F12; Alt+F1… jumps to them', '標籤已對應 F1–F12，Alt+F1… 跳過去', '标签已对应 F1–F12，Alt+F1… 跳过去')
+        or T('Tabs are no longer numbered F1–F12', '標籤不再對應 F 鍵', '标签不再对应 F 键'))
         or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'make_config' then
@@ -4206,10 +4218,201 @@ local function status_tab_title(tab, pane_obj, st, hover)
   return items
 end
 
--- 標籤只顯示「圖示 標題」，不顯示序號（261109，仿 Firefox）；關閉按鈕 × 由標籤欄自己畫
+-- 標籤對應鍵盤 F1–F12（261218）
+-- 設定頁“標籤對應 F 鍵”打開以後（偏好 tab_keys，出廠關；Ctrl+Alt+K 也能開關）：
+-- * 標籤按標籤欄裡的位置編號：第一個視窗的第 1 個標籤是 F1，往後依次；多個視窗按開啟的先後接著編，
+--   只算目前工作區的視窗，最多 12 個。關掉一個標籤，後面的往前補；拖動標籤，編號跟著位置走。
+--   標籤名前面顯示 F1、F2……
+-- * Alt+F1…F12 跳到那個標籤（在別的視窗就把那個視窗切到前臺）。Windows 上 Alt+F4 平時是關視窗，打開這個功能後
+--   它也是跳到 F4，不關視窗（按錯了只是換標籤，不會整個視窗沒了）。綁的是物理鍵 phys:F4：Alt+F4 關視窗是
+--   window.rs 裡寫死的特例，普通綁定在它後面、攔不住，物理鍵綁定在它前面。
+-- * 每個標籤的 OSC 7501 狀態寫進 <狀態目錄>/wezterm.json，給鍵盤這類外部程式讀；哪個鍵亮什麼顏色由它們
+--   自己決定，WezTerm 不管是什麼鍵盤。狀態和標籤圖示用同一套判斷（program_status），一個標籤取它
+--   最要緊的窗格：blocked 等你 > error 出錯 > working 幹活 > done 做完了 > idle 空閒，都沒有是 none。
+--   狀態目錄：Windows 是 %LOCALAPPDATA%\agent-status，其他系統是 $XDG_STATE_HOME/agent-status
+--   （沒設就是 ~/.local/state/agent-status）；測試時用 WEZTERM_AGENT_STATUS_DIR 換掉。別的終端、程式也可以往這個目錄寫自己的 *.json，格式相同。
+--   格式：{"source":"wezterm","enabled":true,"time":<秒>,"slots":{"1":{"state":"working",
+--   "app":"claude-code","kind":"","tab_id":12,"title":"…","active":true}}}（active：是它視窗裡目前的標籤）
+--   有變化就寫，沒變化每 5 秒寫一次（time 當心跳：讀的一方超過 15 秒沒更新就當 WezTerm 關了）。
+--   關掉這個功能時寫一次 enabled=false、slots 為空，讀的一方馬上就知道；從來沒打開過就什麼都不寫。
+-- 主函式的區域變數快到 Lua 的上限（200 個）了，這一節的東西都掛在 K 上、包在 do … end 裡
+do
+local K = { on = PREFS.tab_keys, max = 12 }
+-- WEZTERM_AGENT_STATUS_DIR 給測試換目錄（和 WEZTERM_THEME_FILE 一樣），不動真的狀態檔案
+K.dir = os.getenv('WEZTERM_AGENT_STATUS_DIR') or (IS_WIN
+  and ((os.getenv('LOCALAPPDATA') or (wezterm.home_dir .. '/AppData/Local')):gsub('\\', '/') .. '/agent-status')
+  or ((os.getenv('XDG_STATE_HOME') or (wezterm.home_dir .. '/.local/state')) .. '/agent-status'))
+K.file = K.dir .. '/wezterm.json'
+K.rank = { blocked = 5, error = 4, working = 3, done = 2, idle = 1 }
+
+-- 目前工作區所有視窗的標籤，按視窗先後、標籤位置排好
+function K.tabs_in_order()
+  local ws = wezterm.mux.get_active_workspace()
+  local wins = {}
+  for _, mw in ipairs(wezterm.mux.all_windows()) do
+    if mw:get_workspace() == ws then
+      table.insert(wins, mw)
+    end
+  end
+  table.sort(wins, function(a, b) return a:window_id() < b:window_id() end)
+  local out = {}
+  for _, mw in ipairs(wins) do
+    for _, ti in ipairs(mw:tabs_with_info()) do
+      table.insert(out, { tab = ti.tab, window = mw, active = ti.is_active })
+    end
+  end
+  return out
+end
+
+-- program_status 要的是 format-tab-title 那種窗格資訊表，這裡用 mux 的窗格物件拼一個；
+-- 前臺程序名查起來慢，用到才查
+function K.pane_info(p)
+  local info = { pane_id = p:pane_id(), title = p:get_title(), user_vars = p:get_user_vars(),
+                 domain_name = p:get_domain_name() }
+  return setmetatable(info, { __index = function(t, k)
+    if k == 'foreground_process_name' then
+      local ok, v = pcall(function() return p:get_foreground_process_name() end)
+      rawset(t, k, ok and v or '')
+      return rawget(t, k)
+    end
+  end })
+end
+
+-- 標籤欄裡第幾個：前面視窗的標籤數 + 這個視窗裡的位置。前面視窗有幾個標籤記在 GLOBAL 裡（每秒更新），
+-- 只有一個視窗時用不到它，關掉標籤馬上重新編號
+K.offsets_src, K.offsets = nil, {}
+function K.tab_key_number(tab)
+  local src = wezterm.GLOBAL.tab_keys_offsets
+  if src ~= K.offsets_src then
+    local ok, v = pcall(wezterm.json_parse, src or '{}')
+    K.offsets_src, K.offsets = src, (ok and type(v) == 'table') and v or {}
+  end
+  local n = (K.offsets[tostring(tab.window_id)] or 0) + tab.tab_index + 1
+  return n <= K.max and n or nil
+end
+
+function K.with_tab_key(tab, hover, result)
+  if not K.on then
+    return result
+  end
+  local n = K.tab_key_number(tab)
+  if not n then
+    return result
+  end
+  local items = { { Foreground = { Color = tab.is_active and UI.fg2 or UI.fg3 } }, { Text = 'F' .. n .. ' ' } }
+  if type(result) == 'string' then
+    -- 名字用標籤自己的字色。fancy 標籤欄裡 ResetAttributes 回不到它，要明寫
+    table.insert(items, { Foreground = { Color = (tab.is_active or hover) and UI.fg or UI.fg2 } })
+    table.insert(items, { Text = result })
+  else
+    for _, it in ipairs(result) do
+      table.insert(items, it)
+    end
+  end
+  return items
+end
+
+function K.tab_keys_export()
+  local g = wezterm.GLOBAL
+  local slots, offs = {}, {}
+  if K.on then
+    for n, e in ipairs(K.tabs_in_order()) do
+      local wid = tostring(e.window:window_id())
+      if offs[wid] == nil then
+        offs[wid] = n - 1
+      end
+      if n <= K.max then
+        local tabinfo = { is_active = e.active, window_id = e.window:window_id() }
+        local best, best_rank = nil, 0
+        for _, p in ipairs(e.tab:panes()) do
+          local ok, st = pcall(program_status, tabinfo, K.pane_info(p))
+          local r = ok and st and K.rank[st.state] or 0
+          if r > best_rank then
+            best, best_rank = st, r
+          end
+        end
+        local title = ''
+        pcall(function() title = e.tab:get_title() end)
+        if title == '' then
+          pcall(function() title = e.tab:active_pane():get_title() end)
+        end
+        slots[tostring(n)] = { state = best and best.state or 'none', app = best and best.app or '',
+                               kind = best and best.kind or '', tab_id = e.tab:tab_id(), title = title,
+                               active = e.active }
+      end
+    end
+  end
+  g.tab_keys_offsets = wezterm.json_encode(offs)
+  local key = wezterm.json_encode({ on = K.on, slots = slots })
+  local now = os.time()
+  if key == g.tab_keys_last and (not K.on or now - (g.tab_keys_written or 0) < 5) then
+    return
+  end
+  if not K.on and not file_exists(K.file) then
+    g.tab_keys_last = key   -- 從來沒打開過：不建目錄、不寫檔案
+    return
+  end
+  if not g.agent_status_dir_ok then
+    g.agent_status_dir_ok = ensure_dir(K.dir)
+  end
+  -- slots 空的時候 json_encode 會寫成 []，所以自己拼：讀的一方一律當物件讀
+  local body = string.format('{"source":"wezterm","enabled":%s,"time":%d,"slots":%s}',
+    tostring(K.on and true or false), now, next(slots) and wezterm.json_encode(slots) or '{}')
+  if write_text(K.file, body) then
+    g.tab_keys_last, g.tab_keys_written = key, now
+  end
+end
+
+wezterm.on('update-status', function(window, pane)
+  local ok, err = pcall(K.tab_keys_export)
+  if not ok then
+    wezterm.log_warn('tab keys: ' .. tostring(err))
+  end
+end)
+
+function K.jump_to_tab_key(n)
+  return wezterm.action_callback(function(window, pane)
+    local e = K.tabs_in_order()[n]
+    if not e then
+      return
+    end
+    e.tab:activate()
+    if e.window:window_id() ~= window:window_id() then
+      local gw = e.window:gui_window()
+      if gw then
+        gw:focus()
+      end
+    end
+  end)
+end
+
+function K.toggle_tab_keys(window)
+  local on = not read_prefs().tab_keys
+  local ok, e = save_pref('tab_keys', on)
+  window:toast_notification('WezTerm', ok and (on
+      and T('Tabs are numbered F1–F12; Alt+F1… jumps to them', '標籤已對應 F1–F12，Alt+F1… 跳過去', '标签已对应 F1–F12，Alt+F1… 跳过去')
+      or T('Tabs are no longer numbered F1–F12', '標籤不再對應 F 鍵', '标签不再对应 F 键'))
+    or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)), nil, 4000)
+end
+
+-- 在函式裡加：最外層的 for 也要佔區域變數的位置
+function K.add_keys()
+  table.insert(config.keys, { key = 'k', mods = 'CTRL|ALT', action = wezterm.action_callback(function(window, pane)
+    K.toggle_tab_keys(window)
+  end) })
+  if K.on then
+    for n = 1, K.max do
+      table.insert(config.keys, { key = 'phys:F' .. n, mods = 'ALT', action = K.jump_to_tab_key(n) })
+    end
+  end
+end
+K.add_keys()
+
+-- 標籤只顯示「圖示 標題」，不顯示序號（261109，仿 Firefox）；打開“標籤對應 F 鍵”時前面加 F1、F2（見上）。
+-- 關閉按鈕 × 由標籤欄自己畫
 -- fancy 標籤欄不認 Intensity（粗細），所以不再按啟用與否設粗體，啟用標籤靠卡片底色區分
 -- 前後不再補空格：卡片自帶內邊距，多出的空格只會讓標題更早被截斷
-wezterm.on('format-tab-title', function(tab, tabs, panes, cfg, hover, max_width)
+function K.tab_title_items(tab, hover)
   local pane_obj = tab.active_pane
   local st = program_status(tab, pane_obj) or codex_status(pane_obj)
   if st then
@@ -4233,7 +4436,12 @@ wezterm.on('format-tab-title', function(tab, tabs, panes, cfg, hover, max_width)
     icon = '✦'
   end
   return icon .. ' ' .. title
+end
+
+wezterm.on('format-tab-title', function(tab, tabs, panes, cfg, hover, max_width)
+  return K.with_tab_key(tab, hover, K.tab_title_items(tab, hover))
 end)
+end   -- 標籤對應鍵盤 F1–F12、標籤標題
 
 
 -- =================================================
