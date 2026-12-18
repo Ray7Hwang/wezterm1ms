@@ -5,10 +5,13 @@
 #   push to a ci-* branch     build only; the files are artifacts of the run
 #   "Run workflow" button     the same, once this file is on the default branch
 #
-# GitHub is sometimes short of Apple silicon Macs (2026-12-15: "The job was not
-# acquired by Runner" twice, after 15 minutes each). Then macos-intel builds
-# the same Apple silicon app on an Intel Mac, and the release takes that one.
-# "Run workflow" with macos_intel ticked tries that way on purpose.
+# The macOS (Apple silicon) app is built on an Intel Mac (macos-intel, cross
+# compiling for aarch64-apple-darwin). GitHub had no Apple silicon Mac free for
+# any of the six runs of 2026-12-15..17 ("The job was not acquired by Runner",
+# job cancelled after 15 minutes), and that cancelled job marked every run as
+# failed although the release was complete. The Apple silicon Mac (macos) is
+# now the fallback: it runs only when macos-intel did not succeed.
+# "Run workflow" with macos_arm ticked skips the Intel Mac and uses that one.
 #
 # Tags must start with "v": the workflows of upstream react to "20*".
 name: wezterm1ms_release
@@ -21,8 +24,8 @@ on:
       - "ci-*"
   workflow_dispatch:
     inputs:
-      macos_intel:
-        description: "Build the macOS app on an Intel Mac (to try the fallback)"
+      macos_arm:
+        description: "Build the macOS app on an Apple silicon Mac (to try the fallback)"
         type: boolean
         default: false
 
@@ -61,8 +64,10 @@ jobs:
           path: out/*
           if-no-files-found: error
 
+  # Only when macos-intel got no Mac, failed, or was skipped (macos_arm ticked)
   macos:
-    if: ${{ !inputs.macos_intel }}
+    needs: macos-intel
+    if: ${{ always() && needs.macos-intel.result != 'success' }}
     runs-on: macos-latest # Apple silicon
     timeout-minutes: 240
     env:
@@ -90,11 +95,10 @@ jobs:
           path: out/*
           if-no-files-found: error
 
-  # Only when the job above got no Mac or failed: the same app, built for
-  # aarch64-apple-darwin on an Intel Mac
+  # The default: the Apple silicon app, built for aarch64-apple-darwin on an
+  # Intel Mac
   macos-intel:
-    needs: macos
-    if: ${{ always() && needs.macos.result != 'success' }}
+    if: ${{ !inputs.macos_arm }}
     runs-on: macos-15-intel
     timeout-minutes: 240
     env:
