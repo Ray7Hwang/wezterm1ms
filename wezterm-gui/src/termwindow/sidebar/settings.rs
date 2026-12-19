@@ -580,6 +580,8 @@ impl crate::TermWindow {
         let chip_h = (cell_height + kit.px(8.)).round();
         let input_h = kit.px(30.).max(cell_height + kit.px(10.)).round();
         let title_h = kit.px(28.);
+        // A line of text that wraps (261219): a long name, a long plain button
+        let line_h = (cell_height + kit.px(4.)).round();
         let sections = view.sections.clone();
         // The names of the boxes to type into take one column
         let mut name_w: f32 = 0.;
@@ -588,7 +590,10 @@ impl crate::TermWindow {
                 name_w = name_w.max(self.sidebar_measure(kit, &row.label));
             }
         }
-        let name_w = (name_w + kit.px(16.)).clamp(kit.px(64.), width * 0.4);
+        // At most 40% of the width, but not under 64: with the sidebar at
+        // its narrowest 40% is less than that, and f32::clamp panics when
+        // its min is over its max, which closed the program (261219)
+        let name_w = (name_w + kit.px(16.)).clamp(kit.px(64.), (width * 0.4).max(kit.px(64.)));
         if sections.is_empty() && view.busy.is_none() && view.message.is_none() {
             out.push(kit.text(self, t!("No settings to show", "沒有設定可顯示", "没有设置可显示"), colors.dim, left, y, width, row_h)?);
         }
@@ -633,12 +638,42 @@ impl crate::TermWindow {
                     } else {
                         Some(super::ai::wrap(&small.font, window, &row.note, note_w))
                     };
-                    let notes = note.as_ref().map_or(0, |n| n.lines.len().min(3));
-                    if visible(y, row_h) {
-                        out.push(kit.text(self, &row.label, colors.text, left, y, note_w, row_h)?);
+                    let notes = note.as_ref().map_or(0, |n| n.lines.len());
+                    // A name too long for the row wraps onto more lines, when
+                    // nothing stands beside it (261219)
+                    let label = if label_w > note_w + 1. {
+                        Some(super::ai::wrap(&kit.font, window, &row.label, note_w))
+                    } else {
+                        None
+                    };
+                    let label_extra = label
+                        .as_ref()
+                        .map_or(0., |w| w.lines.len().saturating_sub(1) as f32 * line_h);
+                    match &label {
+                        Some(wrapped) => {
+                            for (i, l) in wrapped.lines.iter().enumerate() {
+                                let ly = y + i as f32 * line_h;
+                                if visible(ly, row_h) {
+                                    out.push(kit.text(
+                                        self,
+                                        &row.label[l.start..l.end],
+                                        colors.text,
+                                        left,
+                                        ly,
+                                        note_w,
+                                        row_h,
+                                    )?);
+                                }
+                            }
+                        }
+                        None => {
+                            if visible(y, row_h) {
+                                out.push(kit.text(self, &row.label, colors.text, left, y, note_w, row_h)?);
+                            }
+                        }
                     }
                     // The name moves up for the note by what is free under it
-                    let mut ny = y + ((row_h + cell_height) / 2.).round();
+                    let mut ny = y + label_extra + ((row_h + cell_height) / 2.).round();
                     if let Some(note) = &note {
                         for l in note.lines.iter().take(notes) {
                             if visible(ny, small_line) {
@@ -655,7 +690,8 @@ impl crate::TermWindow {
                             ny += small_line;
                         }
                     }
-                    let h = row_h.max(if notes > 0 { ny + kit.px(6.) - y } else { 0. });
+                    let h = (row_h + label_extra)
+                        .max(if notes > 0 { ny + kit.px(6.) - y } else { 0. });
                     if beside {
                         control_y = y + ((h - control_h) / 2.).round();
                     }
@@ -790,11 +826,16 @@ impl crate::TermWindow {
                             )?);
                             let dot = kit.px(8.);
                             for i in 1..opt.colors.len() {
+                                let dx = x + kit.px(9.) + (i - 1) as f32 * (dot + kit.px(3.));
+                                // A narrow swatch shows the dots that fit (261219)
+                                if dx + dot > swatch.max_x() - kit.px(4.) {
+                                    break;
+                                }
                                 out.push(kit.layout(
                                     self,
                                     &kit.icon(DOT, dot, color(i)),
                                     euclid::rect(
-                                        x + kit.px(9.) + (i - 1) as f32 * (dot + kit.px(3.)),
+                                        dx,
                                         swatch.max_y() - kit.px(8.) - dot,
                                         dot,
                                         dot,
@@ -814,11 +855,17 @@ impl crate::TermWindow {
                         y += ((row.options.len() + COLUMNS - 1) / COLUMNS) as f32 * cell;
                     }
                     "switch" => {
+                        // Not beside its name (a narrow sidebar): on a line
+                        // of its own under it, as a choice goes (261219)
+                        if !beside {
+                            control_y = y;
+                        }
+                        let x0 = if beside { right - control_w } else { left };
                         let on = row.options.last().map_or(false, |o| o.value == row.value);
                         let h = kit.px(20.);
                         let sy = control_y + ((control_h - h) / 2.).round();
                         if visible(sy, h) {
-                            let rect = euclid::rect(right - control_w, sy, control_w, h);
+                            let rect = euclid::rect(x0, sy, control_w, h);
                             let track = if on { colors.accent } else { colors.selected };
                             out.push(kit.layout(
                                 self,
@@ -838,10 +885,17 @@ impl crate::TermWindow {
                                 euclid::rect(x, sy + pad, knob, knob),
                             )?);
                         }
+                        if !beside {
+                            y = control_y + control_h + kit.px(4.);
+                        }
                     }
                     "step" => {
+                        if !beside {
+                            control_y = y;
+                        }
+                        let x0 = if beside { right - control_w } else { left };
                         if visible(control_y, control_h) {
-                            let rect = euclid::rect(right - control_w, control_y, control_w, control_h);
+                            let rect = euclid::rect(x0, control_y, control_w, control_h);
                             out.push(kit.layout(
                                 self,
                                 &rounded(kit, &rect, colors.hover, kit.px(super::RADIUS)),
@@ -892,6 +946,9 @@ impl crate::TermWindow {
                                 control_h,
                             )?);
                         }
+                        if !beside {
+                            y = control_y + control_h + kit.px(4.);
+                        }
                     }
                     "buttons" => {
                         let mut x = if beside { right - control_w } else { left };
@@ -900,6 +957,47 @@ impl crate::TermWindow {
                         }
                         for (b, btn) in row.buttons.iter().enumerate() {
                             let w = button_w(btn);
+                            // A plain button wider than the panel (a busy
+                            // pane with a long title) takes a line of its
+                            // own and wraps, all of it to click (261219)
+                            if !beside && btn.plain && w > width + 1. {
+                                if x > left {
+                                    control_y += control_h + kit.px(4.);
+                                }
+                                let pad_x = kit.px(12.);
+                                let wrapped =
+                                    super::ai::wrap(&kit.font, window, &btn.text, width - 2. * pad_x);
+                                let lines = wrapped.lines.len().max(1);
+                                let h = (lines as f32 * line_h + kit.px(8.)).max(control_h);
+                                if visible(control_y, h) {
+                                    let rect = euclid::rect(left, control_y, width, h);
+                                    let mut hover = text_colors(colors.bright);
+                                    hover.bg = colors.hover.into();
+                                    super::border_follows_bg(&mut hover);
+                                    out.push(kit.layout(
+                                        self,
+                                        &rounded(kit, &rect, LinearRgba::TRANSPARENT, kit.px(super::RADIUS))
+                                            .hover_colors(Some(hover))
+                                            .item_type(item(SettingsItem::Button(row_idx, b))),
+                                        rect,
+                                    )?);
+                                    for (i, l) in wrapped.lines.iter().enumerate() {
+                                        out.push(kit.text(
+                                            self,
+                                            &btn.text[l.start..l.end],
+                                            colors.icon,
+                                            left + pad_x,
+                                            control_y + kit.px(4.) + i as f32 * line_h,
+                                            width - 2. * pad_x,
+                                            line_h,
+                                        )?);
+                                    }
+                                }
+                                // The next button starts on a line of its own
+                                control_y += h - control_h;
+                                x = right + 1.;
+                                continue;
+                            }
                             if !beside {
                                 if btn.last && x < right - w {
                                     x = right - w;

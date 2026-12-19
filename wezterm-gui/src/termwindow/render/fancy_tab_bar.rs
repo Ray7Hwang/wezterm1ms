@@ -830,11 +830,14 @@ impl crate::TermWindow {
         Ok(ui_items)
     }
 
-    /// A line a pixel thick along the top edge of the active tab, in the
-    /// accent color, so that the active tab stands out from the others at a
-    /// glance. It runs the full width of the tab, or with
-    /// active_tab_line_inset stops where the rounded top corners begin. It
-    /// follows the tab while it is dragged.
+    /// A line a pixel thick under the active tab, on the edge of the
+    /// terminal's card next to the tab bar, over the card's outline: as wide
+    /// as the tab, so that it shows which tab the terminal below belongs
+    /// to, while the tab keeps its own shape. It stops where the card's
+    /// rounded corners begin. Without a card it is on the first row below
+    /// the tab bar (above it, with the tab bar at the bottom). It follows
+    /// the tab while it is dragged. Its color is active_tab_line_color, or
+    /// the accent color of the theme (261219).
     fn paint_active_tab_line(&self, tab_bar: &ComputedElement) -> anyhow::Result<()> {
         let Some(tab) = find_active_tab(tab_bar) else {
             return Ok(());
@@ -842,21 +845,46 @@ impl crate::TermWindow {
         let gl_state = self.render_state.as_ref().unwrap();
         let layer = gl_state.layer_for_zindex(tab.zindex)?;
         let mut layers = layer.quad_allocator();
-        let rect = tab.border_rect;
-        let (inset_left, inset_right) = match &tab.border_corners {
-            Some(c) if self.config.active_tab_line_inset => (c.top_left.width, c.top_right.width),
-            _ => (0., 0.),
-        };
-        let left = (rect.min_x() + inset_left).round();
-        let right = (rect.max_x() - inset_right).round();
+        let at_bottom = self.config.tab_bar_at_bottom;
+        let (min_x, max_x, top) =
+            if super::card::card_gap(&self.config, self.dimensions.dpi) == 0 {
+                // No card: content_area() is then all of the window below
+                // the tab bar, even with the tab bar at the bottom, and the
+                // sidebar is drawn over it. Work out the row and the
+                // terminal's width here
+                let border = self.get_os_border();
+                let tab_bar = self.tab_bar_pixel_height().unwrap_or(0.);
+                let width = self.dimensions.pixel_width as f32;
+                let height = self.dimensions.pixel_height as f32;
+                let sidebar = self
+                    .file_sidebar_reserved_width(self.dimensions.dpi, self.dimensions.pixel_width)
+                    as f32;
+                let top = if at_bottom {
+                    height - border.bottom.get() as f32 - tab_bar - 1.
+                } else {
+                    border.top.get() as f32 + tab_bar
+                };
+                (0., width - border.right.get() as f32 - sidebar, top)
+            } else {
+                let card = self.content_area();
+                let radius = self.content_card_radius();
+                let top = if at_bottom { card.max_y() - 1. } else { card.min_y() };
+                (card.min_x() + radius, card.max_x() - radius, top)
+            };
+        let left = tab.border_rect.min_x().max(min_x).round();
+        let right = tab.border_rect.max_x().min(max_x).round();
         if right <= left {
             return Ok(());
         }
+        let color = match self.config.active_tab_line_color {
+            Some(color) => color.to_linear(),
+            None => self.tab_accent_color(),
+        };
         self.filled_rectangle(
             &mut layers,
             2,
-            euclid::rect(left, rect.min_y().round(), right - left, 1.),
-            self.tab_accent_color(),
+            euclid::rect(left, top, right - left, 1.),
+            color,
         )?;
         Ok(())
     }

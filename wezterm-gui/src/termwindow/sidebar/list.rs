@@ -9,7 +9,6 @@ use super::{Kit, SidebarItem};
 use crate::customglyph::Poly;
 use crate::termwindow::box_model::*;
 use crate::termwindow::UIItemType;
-use config::Dimension;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::time::Instant;
@@ -259,14 +258,6 @@ pub(super) struct BuiltList {
     pub body: RectF,
 }
 
-fn text_colors(color: LinearRgba) -> ElementColors {
-    ElementColors {
-        border: BorderColor::default(),
-        bg: LinearRgba::TRANSPARENT.into(),
-        text: color.into(),
-    }
-}
-
 impl crate::TermWindow {
     /// The search box, the line of small print and, below them, the rows from `state.scroll`; or, with `form_only`, the room for a
     /// form instead of the rows
@@ -446,16 +437,26 @@ impl crate::TermWindow {
         let first = state.scroll.min(max_scroll);
 
         if rows.is_empty() {
-            let element = Element::new(&kit.font, ElementContent::Text(spec.empty.to_string()))
-                .display(DisplayType::Block)
-                .max_width(Some(Dimension::Pixels(body.width())))
-                .padding(BoxDimension {
-                    left: Dimension::Pixels(margin + kit.px(6.)),
-                    top: Dimension::Pixels(kit.px(6.)),
-                    ..BoxDimension::default()
-                })
-                .colors(text_colors(colors.dim));
-            out.push(kit.layout(self, &element, body)?);
+            // Wrapped to the panel, which can be narrow (261219)
+            let x = body.min_x() + margin + kit.px(6.);
+            let w = (body.max_x() - margin - x).max(0.);
+            let line = (kit.cell_height() + kit.px(4.)).round();
+            let mut ly = body.min_y() + kit.px(6.);
+            match self.window.clone() {
+                Some(window) => {
+                    let wrapped = super::ai::wrap(&kit.font, &window, spec.empty, w);
+                    for l in &wrapped.lines {
+                        if ly + line > body.max_y() {
+                            break;
+                        }
+                        out.push(kit.text(self, &spec.empty[l.start..l.end], colors.dim, x, ly, w, line)?);
+                        ly += line;
+                    }
+                }
+                None => {
+                    out.push(kit.text(self, spec.empty, colors.dim, x, ly, w, line)?);
+                }
+            }
         }
 
         let inset = kit.px(8.);
