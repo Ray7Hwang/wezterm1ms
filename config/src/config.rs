@@ -657,11 +657,10 @@ pub struct Config {
     #[dynamic(default = "default_fancy_tab_height")]
     pub fancy_tab_height: f32,
 
-    /// The line in the accent color on top of the active tab runs the
-    /// full width of the tab by default. If true, it stops where the
-    /// rounded top corners of the tab begin.
+    /// The color of the line under the active tab, on the edge of the
+    /// terminal's card. By default the accent color of the theme (261219)
     #[dynamic(default)]
-    pub active_tab_line_inset: bool,
+    pub active_tab_line_color: Option<RgbaColor>,
 
     /// If true, a double click on the close button of a tab closes the
     /// tab without asking to confirm. A single click asks as before.

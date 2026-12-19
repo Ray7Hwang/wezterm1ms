@@ -494,7 +494,7 @@ pub(super) fn field_lines(
     wrap(&kit.font, window, &shown, text_width)
         .lines
         .len()
-        .clamp(min.max(1), max.max(1))
+        .clamp(min.max(1), max.max(min).max(1))
 }
 
 pub(super) struct DrawnField {

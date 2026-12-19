@@ -209,7 +209,9 @@ impl crate::TermWindow {
             .filter(|f| !f.above())
             .map(|f| self.sidebar_measure(kit, &f.label))
             .fold(0., f32::max);
-        let name_w = (name_w + kit.px(16.)).clamp(kit.px(56.), width * 0.4);
+        // f32::clamp panics when its min is over its max: at the narrowest
+        // sidebar 40% of the width is under 56 (261219)
+        let name_w = (name_w + kit.px(16.)).clamp(kit.px(56.), (width * 0.4).max(kit.px(56.)));
         let fi = |f: FormItem| UIItemType::Sidebar(item(ListItem::Form(f)));
         let mut out = vec![];
         let mut caret = None;
