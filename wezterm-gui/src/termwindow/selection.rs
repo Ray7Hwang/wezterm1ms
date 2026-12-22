@@ -1,10 +1,26 @@
-use crate::selection::{Selection, SelectionCoordinate, SelectionMode, SelectionRange, SelectionX};
+use crate::overlay::{CopyOverlay, QuickSelectOverlay};
+use crate::selection::{
+    Selection, SelectionCoordinate, SelectionMemory, SelectionMode, SelectionRange, SelectionX,
+};
 use ::window::WindowOps;
 use mux::pane::{Pane, PaneId};
 use std::cell::RefMut;
+use std::ops::Range;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use termwiz::surface::Line;
 use wezterm_term::StableRowIndex;
+
+/// How long the selected text may be gone from the screen before the
+/// selection is cleared
+const LOST_SELECTION: Duration = Duration::from_millis(500);
+
+/// These rows, unless some of them are not there any more
+fn exact_lines(pane: &Arc<dyn Pane>, rows: Range<StableRowIndex>) -> Option<Vec<Line>> {
+    let len = (rows.end - rows.start) as usize;
+    let (first, lines) = pane.get_lines(rows.clone());
+    (first == rows.start && lines.len() == len).then_some(lines)
+}
 
 impl super::TermWindow {
     pub fn selection(&self, pane_id: PaneId) -> RefMut<'_, Selection> {
@@ -116,7 +132,104 @@ impl super::TermWindow {
         self.window.as_ref().unwrap().invalidate();
     }
 
+    /// Keeps the rows of the selection, for it to follow its text
+    fn remember_selection(&mut self, pane: &Arc<dyn Pane>) {
+        let selection = *self.selection(pane.pane_id());
+        let memory = SelectionMemory::rows_of(&selection).and_then(|rows| {
+            Some(SelectionMemory {
+                range: selection.range,
+                origin: selection.origin,
+                rectangular: selection.rectangular,
+                first_row: rows.start,
+                rows: exact_lines(pane, rows)?,
+                lost_since: None,
+            })
+        });
+        self.pane_state(pane.pane_id()).selection_memory = memory;
+    }
+
+    /// When the rows of the selection were written to since it was made: it
+    /// stays if its text is still there, follows it if the program drew it
+    /// on other rows, and is cleared otherwise. While a program is halfway
+    /// through drawing, the text may be nowhere, so that takes a moment.
+    pub fn update_selection_for_changed_lines(&mut self, pane: &Arc<dyn Pane>) {
+        // The search overlay marks lines as dirty to force invalidate them
+        // for highlighting purpose but also manipulates the selection and we
+        // want to allow it to retain the selection it made!
+        if pane.downcast_ref::<CopyOverlay>().is_some()
+            || pane.downcast_ref::<QuickSelectOverlay>().is_some()
+        {
+            return;
+        }
+        let pane_id = pane.pane_id();
+        let selection = *self.selection(pane_id);
+        let memory = self
+            .pane_state(pane_id)
+            .selection_memory
+            .take()
+            .filter(|memory| memory.matches(&selection));
+        let rows = match (&memory, &selection.range) {
+            (Some(memory), _) => memory.row_range(),
+            (None, Some(range)) => range.rows(),
+            (None, None) => return,
+        };
+        let lost = memory.as_ref().map_or(false, |m| m.lost_since.is_some());
+
+        let dims = pane.get_dimensions();
+        let viewport = self.get_viewport(pane_id).unwrap_or(dims.physical_top);
+        let visible = viewport..viewport + dims.viewport_rows as StableRowIndex;
+        // Before reading the lines: what is written after is seen next time
+        let seqno = pane.get_current_seqno();
+        let dirty = pane.get_changed_since(visible, selection.seqno);
+        if !lost && !rows.clone().any(|row| dirty.contains(row)) {
+            self.pane_state(pane_id).selection_memory = memory;
+            return;
+        }
+
+        let Some(mut memory) = memory else {
+            let mut selection = self.selection(pane_id);
+            selection.clear();
+            selection.seqno = seqno;
+            return;
+        };
+
+        let mut now = exact_lines(pane, rows).filter(|lines| memory.same_text(lines));
+        if now.is_none() {
+            let screen = dims.physical_top..dims.physical_top + dims.viewport_rows as StableRowIndex;
+            let changed = pane.get_changed_since(screen.clone(), selection.seqno);
+            let (top, lines) = pane.get_lines(screen);
+            if let Some(delta) = memory.moved_by(top, &lines, |row| changed.contains(row)) {
+                memory.shift(delta);
+                let start = (memory.first_row - top) as usize;
+                now = Some(lines[start..start + memory.rows.len()].to_vec());
+            }
+        }
+
+        if let Some(rows) = now {
+            memory.rows = rows;
+            memory.lost_since = None;
+            let mut selection = self.selection(pane_id);
+            selection.range = memory.range;
+            selection.origin = memory.origin;
+            selection.seqno = seqno;
+        } else if memory.range.is_some() {
+            let since = *memory.lost_since.get_or_insert_with(Instant::now);
+            if since.elapsed() >= LOST_SELECTION {
+                let mut selection = self.selection(pane_id);
+                selection.clear();
+                selection.seqno = seqno;
+                return;
+            }
+            // Not over whatever is there now
+            self.selection(pane_id).range = None;
+            self.update_next_frame_time(Some(Instant::now() + Duration::from_millis(50)));
+        }
+        self.pane_state(pane_id).selection_memory = Some(memory);
+    }
+
     pub fn extend_selection_at_mouse_cursor(&mut self, mode: SelectionMode, pane: &Arc<dyn Pane>) {
+        // The origin may have moved since the last frame
+        self.update_selection_for_changed_lines(pane);
         self.selection(pane.pane_id()).seqno = pane.get_current_seqno();
         let (position, y) = match self.pane_state(pane.pane_id()).mouse_terminal_coords {
             Some(coords) => coords,
@@ -225,6 +338,8 @@ impl super::TermWindow {
             }
         }
 
+        self.remember_selection(pane);
+
         let dims = pane.get_dimensions();
 
         // Scroll viewport when mouse mouves out of its vertical bounds
@@ -278,6 +393,7 @@ impl super::TermWindow {
         }
 
         self.selection(pane.pane_id()).seqno = pane.get_current_seqno();
+        self.remember_selection(pane);
         self.window.as_ref().unwrap().invalidate();
     }
 }
