@@ -5,12 +5,12 @@ use crate::termwindow::render::corners::*;
 use crate::termwindow::render::window_buttons::window_button_element;
 use crate::termwindow::{MouseCapture, UIItem, UIItemType};
 use crate::utilsprites::RenderMetrics;
-use config::{Dimension, DimensionContext, RgbaColor, TabBarColors};
+use config::{Dimension, DimensionContext, TabBarColors};
 use finl_unicode::grapheme_clusters::Graphemes;
 use std::borrow::Cow;
 use std::rc::Rc;
 use wezterm_font::LoadedFont;
-use wezterm_term::color::{ColorAttribute, ColorPalette};
+use wezterm_term::color::{ColorAttribute, ColorPalette, SrgbaTuple};
 use window::color::LinearRgba;
 use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
 
@@ -822,7 +822,14 @@ impl crate::TermWindow {
             None => Cow::Borrowed(computed),
         };
         if self.config.show_close_tab_button_in_tabs {
-            show_close_buttons(tab_bar.to_mut(), self.hover_position());
+            // A pixel, or two on a screen at 200%
+            let outline = (self.dimensions.dpi as f32 / 96.).floor().max(1.);
+            show_close_buttons(
+                tab_bar.to_mut(),
+                self.hover_position(),
+                self.pressed_close_button(),
+                outline,
+            );
         }
         self.render_element(&tab_bar, gl_state, None)?;
         self.paint_active_tab_line(&tab_bar)?;
@@ -1089,13 +1096,13 @@ const WINDOW_BUTTON_HEIGHT_PT: f32 = 22.5;
 // it, to drag the window by: as wide as a native caption button, 46 DIPs
 const DRAG_GAP_PT: f32 = 34.5;
 
-/// A hovered button is one step lighter than whatever it sits on: its
-/// background is this far from the color under it toward the text color.
-const BUTTON_HOVER_MIX: f64 = 0.13;
-
-fn button_hover_bg(under: &RgbaColor, text: &RgbaColor) -> LinearRgba {
-    (**under).interpolate(**text, BUTTON_HOVER_MIX).to_linear()
-}
+/// The close button of a tab is red under the mouse (261222): a tint of it
+/// over the card, outlined, and filled with it while the button is held
+/// down. The same red in every theme: the reds of some dark ones are too
+/// pale for the white cross.
+const CLOSE_BUTTON_RED: SrgbaTuple =
+    SrgbaTuple(0xd9 as f32 / 255., 0x36 as f32 / 255., 0x3e as f32 / 255., 1.);
+const CLOSE_BUTTON_TINT: f64 = 0.3;
 
 /// Browser style tabs: rounded cards floating in the middle of the tab bar,
 /// separated by a gap instead of edge lines, rather than tabs that grow out
@@ -1214,11 +1221,17 @@ fn is_close_button(computed: &ComputedElement) -> bool {
 /// room. Under the mouse, the tab bar is laid out again for its title to
 /// end with an ellipsis short of the button (see set_tab_width); until
 /// then, for a frame, the title is clipped there, at a glyph.
-fn show_close_buttons(computed: &mut ComputedElement, mouse: Option<(f32, f32)>) {
+/// `pressed` is the tab whose close button the mouse holds down.
+fn show_close_buttons(
+    computed: &mut ComputedElement,
+    mouse: Option<(f32, f32)>,
+    pressed: Option<usize>,
+    outline: f32,
+) {
     let Some(UIItemType::TabBar(TabBarItem::Tab { active, .. })) = computed.item_type else {
         if let ComputedElementContent::Children(kids) = &mut computed.content {
             kids.iter_mut()
-                .for_each(|kid| show_close_buttons(kid, mouse));
+                .for_each(|kid| show_close_buttons(kid, mouse, pressed, outline));
         }
         return;
     };
@@ -1236,9 +1249,70 @@ fn show_close_buttons(computed: &mut ComputedElement, mouse: Option<(f32, f32)>)
                 .filter(|kid| !is_close_button(kid))
                 .for_each(|kid| clip_text(kid, max_x));
         }
+        let hovered = kids.iter().position(|kid| {
+            is_close_button(kid)
+                && mouse.map_or(false, |(x, y)| {
+                    let b = kid.bounds;
+                    x >= b.min_x() && x <= b.max_x() && y >= b.min_y() && y <= b.max_y()
+                })
+        });
+        if let Some(idx) = hovered {
+            let button = kids.remove(idx);
+            let held = match button.item_type {
+                Some(UIItemType::CloseTab(tab_idx)) => pressed == Some(tab_idx),
+                _ => false,
+            };
+            let (back, front) = hovered_close_button(button, held, outline);
+            kids.insert(idx, front);
+            kids.insert(idx, back);
+        }
     } else {
         kids.retain(|kid| !is_close_button(kid));
     }
+}
+
+/// The close button under the mouse, as a red rounded square and the button
+/// itself `outline` pixels inside of it. The corners of an element are
+/// filled with its border color, so its own border can't be the outline.
+fn hovered_close_button(
+    mut button: ComputedElement,
+    held: bool,
+    outline: f32,
+) -> (ComputedElement, ComputedElement) {
+    let red = CLOSE_BUTTON_RED.to_linear();
+    let mut back = button.clone();
+    back.item_type = None;
+    back.hover_colors = None;
+    back.content = ComputedElementContent::Children(vec![]);
+    back.colors = ElementColors {
+        border: BorderColor::new(red),
+        bg: red.into(),
+        text: red.into(),
+    };
+
+    if let Some(hover) = button.hover_colors.take() {
+        button.colors = hover;
+    }
+    if held {
+        button.colors = ElementColors {
+            text: LinearRgba(1., 1., 1., 1.).into(),
+            ..back.colors.clone()
+        };
+    }
+    button.border_rect = button.border_rect.inflate(-outline, -outline);
+    button.padding = button.padding.inflate(-outline, -outline);
+    if let Some(corners) = button.border_corners.as_mut() {
+        for corner in [
+            &mut corners.top_left,
+            &mut corners.top_right,
+            &mut corners.bottom_left,
+            &mut corners.bottom_right,
+        ] {
+            corner.width = (corner.width - outline).max(0.);
+            corner.height = (corner.height - outline).max(0.);
+        }
+    }
+    (back, button)
 }
 
 /// Text is drawn glyph by glyph up to the end of its content rect
@@ -1328,8 +1402,6 @@ fn make_x_button(
     active: bool,
 ) -> Element {
     let cell_height = metrics.cell_size.height as f32;
-    // Upstream used a darker color on the active tab, which looked like a
-    // hole in it; now it is one step lighter than the card, whichever it is.
     // Hovering the button of an inactive tab hovers its card as well.
     let card = if active {
         colors.active_tab()
@@ -1337,7 +1409,10 @@ fn make_x_button(
         colors.inactive_tab_hover()
     };
     let text = colors.active_tab().fg_color;
-    let bg = button_hover_bg(&card.bg_color, &text);
+    // Opaque: the outline is a red square behind it (hovered_close_button)
+    let mut bg = (*card.bg_color).interpolate(CLOSE_BUTTON_RED, CLOSE_BUTTON_TINT);
+    bg.3 = 1.;
+    let bg = bg.to_linear();
     Element::new(
         &font,
         ElementContent::Poly {

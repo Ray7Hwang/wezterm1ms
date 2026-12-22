@@ -393,6 +393,14 @@ struct TabCloseButtonClick {
     at: Instant,
 }
 
+/// The mouse is down on the close button of a tab, which closes it when the
+/// button is let go there
+#[derive(Clone, Copy, Debug)]
+struct TabCloseButtonPress {
+    tab_id: TabId,
+    at: Instant,
+}
+
 /// How close together two clicks have to be to make a double click
 fn double_click_time() -> Duration {
     #[cfg(windows)]
@@ -503,6 +511,7 @@ pub struct TermWindow {
     /// The last click on the close button of a tab, see
     /// close_tab_from_close_button
     tab_close_button_click: Option<TabCloseButtonClick>,
+    tab_close_button_press: Option<TabCloseButtonPress>,
 
     modal: RefCell<Option<Rc<dyn Modal>>>,
 
@@ -596,6 +605,7 @@ impl TermWindow {
             self.close_tab_menu();
             self.last_mouse_click = None;
             self.current_mouse_buttons.clear();
+            self.tab_close_button_press = None;
             self.current_mouse_capture = None;
             self.is_click_to_focus_window = false;
 
@@ -867,6 +877,7 @@ impl TermWindow {
             tab_drag: None,
             tab_drop_marker: None,
             tab_close_button_click: None,
+            tab_close_button_press: None,
             last_ui_item: None,
             is_click_to_focus_window: false,
             key_table_state: KeyTableState::default(),
@@ -3545,14 +3556,52 @@ impl TermWindow {
         }
     }
 
-    /// The close button of a tab. With
+    fn tab_id_at(&self, tab_idx: usize) -> Option<TabId> {
+        let mux = Mux::get();
+        let window = mux.get_window(self.mux_window_id)?;
+        window.get_tab_at_idx(tab_idx).map(|tab| tab.tab_id())
+    }
+
+    fn press_tab_close_button(&mut self, tab_idx: usize) {
+        self.tab_close_button_press = self.tab_id_at(tab_idx).map(|tab_id| TabCloseButtonPress {
+            tab_id,
+            at: Instant::now(),
+        });
+    }
+
+    /// Like any other button, it does nothing if the mouse was pressed
+    /// somewhere else, or on the close button of another tab
+    fn release_tab_close_button(&mut self, tab_idx: usize) {
+        if let Some(press) = self.tab_close_button_press.take() {
+            if self.tab_id_at(tab_idx) == Some(press.tab_id) {
+                self.close_tab_from_close_button(tab_idx, press.at);
+            }
+        }
+    }
+
+    /// The tab whose close button is held down
+    fn pressed_close_button(&self) -> Option<usize> {
+        let press = self.tab_close_button_press?;
+        if !self.current_mouse_buttons.contains(&MousePress::Left) {
+            return None;
+        }
+        let mux = Mux::get();
+        let window = mux.get_window(self.mux_window_id)?;
+        let idx = window
+            .iter_tabs()
+            .position(|tab| tab.tab_id() == press.tab_id);
+        idx
+    }
+
+    /// The close button of a tab, clicked with the mouse down since
+    /// `pressed_at`. With
     /// tab_close_button_double_click_closes, the first click of a double
     /// click asks to confirm as usual and the second one answers yes.
     /// A slower click while the prompt is up leaves it up and may start
     /// a double click. Once a click has closed a tab, the rest of its
     /// double click is dropped: it would land on the next tab, which
     /// slides under the mouse.
-    fn close_tab_from_close_button(&mut self, tab_idx: usize) {
+    fn close_tab_from_close_button(&mut self, tab_idx: usize, pressed_at: Instant) {
         let last_click = self.tab_close_button_click.take();
         if !self.config.tab_close_button_double_click_closes {
             self.close_specific_tab(tab_idx, true);
@@ -3570,7 +3619,7 @@ impl TermWindow {
         let now = Instant::now();
 
         if let Some(click) = last_click {
-            let double_click = now.duration_since(click.at) <= double_click_time();
+            let double_click = pressed_at.duration_since(click.at) <= double_click_time();
             match click.outcome {
                 TabCloseOutcome::Closed => {
                     if double_click {
