@@ -5,8 +5,9 @@
 use mux::pane::Pane;
 use std::cmp::Ordering;
 use std::ops::Range;
+use std::time::Instant;
 use termwiz::surface::line::DoubleClickRange;
-use termwiz::surface::SequenceNo;
+use termwiz::surface::{Line, SequenceNo};
 use wezterm_term::{SemanticZone, StableRowIndex};
 
 #[derive(Debug, Default, Copy, Clone, Eq, PartialEq)]
@@ -354,5 +355,155 @@ impl SelectionRange {
                 0..usize::MAX
             }
         }
+    }
+}
+
+/// The rows that a selection is in, as they were when it was made. Programs
+/// that draw their own screen write the same text again, often on another
+/// row: the input box of a coding agent moves down with each line of the
+/// answer above it. The selection then follows its text (261222).
+#[derive(Debug, Clone)]
+pub struct SelectionMemory {
+    pub range: Option<SelectionRange>,
+    pub origin: Option<SelectionCoordinate>,
+    pub rectangular: bool,
+    pub first_row: StableRowIndex,
+    pub rows: Vec<Line>,
+    /// The text is not on the screen, since then: the program may be in the
+    /// middle of drawing it again
+    pub lost_since: Option<Instant>,
+}
+
+impl SelectionMemory {
+    /// Selections of more rows than this don't follow their text
+    const MAX_ROWS: StableRowIndex = 500;
+
+    /// The rows of the selection, or of its origin before there is one
+    pub fn rows_of(selection: &Selection) -> Option<Range<StableRowIndex>> {
+        let origin = selection.origin.map(|o| o.y..o.y + 1);
+        let rows = match (selection.range.map(|r| r.rows()), origin) {
+            (Some(r), Some(o)) => r.start.min(o.start)..r.end.max(o.end),
+            (Some(r), None) | (None, Some(r)) => r,
+            (None, None) => return None,
+        };
+        (rows.end - rows.start <= Self::MAX_ROWS).then_some(rows)
+    }
+
+    pub fn row_range(&self) -> Range<StableRowIndex> {
+        self.first_row..self.first_row + self.rows.len() as StableRowIndex
+    }
+
+    /// Whether it still is about this selection
+    pub fn matches(&self, selection: &Selection) -> bool {
+        self.origin == selection.origin
+            && (self.range == selection.range
+                || (self.lost_since.is_some() && selection.range.is_none()))
+    }
+
+    /// Whether `now`, the same rows, has the same text selected
+    pub fn same_text(&self, now: &[Line]) -> bool {
+        now.len() == self.rows.len()
+            && self.rows.iter().zip(now).enumerate().all(|(i, (a, b))| {
+                let cols = match &self.range {
+                    Some(range) => {
+                        range.cols_for_row(self.first_row + i as StableRowIndex, self.rectangular)
+                    }
+                    None => 0..usize::MAX,
+                };
+                a.columns_as_str(cols.clone()).trim_end() == b.columns_as_str(cols).trim_end()
+            })
+    }
+
+    /// How many rows down the text moved. `screen` starts at `screen_top`,
+    /// and `changed` tells which rows were written since the selection was
+    /// made: the same text on a row that wasn't is just the same text.
+    /// Whole rows have to match, and the nearest ones win.
+    pub fn moved_by(
+        &self,
+        screen_top: StableRowIndex,
+        screen: &[Line],
+        changed: impl Fn(StableRowIndex) -> bool,
+    ) -> Option<StableRowIndex> {
+        let text = |line: &Line| line.as_str().trim_end().to_string();
+        let wanted: Vec<String> = self.rows.iter().map(text).collect();
+        if wanted.iter().all(|row| row.is_empty()) {
+            return None;
+        }
+        let screen: Vec<String> = screen.iter().map(text).collect();
+        screen
+            .windows(wanted.len())
+            .enumerate()
+            .filter(|(_, rows)| *rows == &wanted[..])
+            .map(|(i, _)| screen_top + i as StableRowIndex)
+            .filter(|top| (*top..*top + wanted.len() as StableRowIndex).any(&changed))
+            .map(|top| top - self.first_row)
+            .min_by_key(|delta| delta.abs())
+    }
+
+    pub fn shift(&mut self, delta: StableRowIndex) {
+        self.first_row += delta;
+        if let Some(range) = self.range.as_mut() {
+            range.start.y += delta;
+            range.end.y += delta;
+        }
+        if let Some(origin) = self.origin.as_mut() {
+            origin.y += delta;
+        }
+    }
+}
+
+#[cfg(test)]
+mod memory_test {
+    use super::*;
+
+    fn lines(text: &[&str]) -> Vec<Line> {
+        text.iter()
+            .map(|s| Line::from_text(s, &Default::default(), 1, None))
+            .collect()
+    }
+
+    /// "copy me" selected in the input box on row 12
+    fn memory() -> SelectionMemory {
+        SelectionMemory {
+            range: Some(
+                SelectionRange::start(SelectionCoordinate::x_y(2, 12))
+                    .extend(SelectionCoordinate::x_y(8, 12)),
+            ),
+            origin: Some(SelectionCoordinate::x_y(2, 12)),
+            rectangular: false,
+            first_row: 12,
+            rows: lines(&["> copy me"]),
+            lost_since: None,
+        }
+    }
+
+    #[test]
+    fn redrawn_in_place() {
+        assert!(memory().same_text(&lines(&["> copy me   "])));
+        // Something else on the row changed
+        assert!(memory().same_text(&lines(&["* copy me, and more"])));
+        assert!(!memory().same_text(&lines(&["> copy it"])));
+        assert!(!memory().same_text(&[]));
+    }
+
+    #[test]
+    fn moved_down() {
+        let mut m = memory();
+        let screen = lines(&["> copy me", "  1", "  2", "-----", "> copy me", "-----"]);
+        // The text on row 10 was there before, on row 14 it is new
+        assert_eq!(m.moved_by(10, &screen, |row| row > 10), Some(2));
+        m.shift(2);
+        assert_eq!(m.first_row, 14);
+        assert_eq!(m.origin, Some(SelectionCoordinate::x_y(2, 14)));
+        assert_eq!(m.range.unwrap().rows(), 14..15);
+    }
+
+    #[test]
+    fn gone() {
+        assert_eq!(memory().moved_by(10, &lines(&["$", "", ""]), |_| true), None);
+        // Blank rows are everywhere: they are not followed
+        let mut m = memory();
+        m.rows = lines(&["  "]);
+        assert_eq!(m.moved_by(10, &lines(&["", "", ""]), |_| true), None);
     }
 }

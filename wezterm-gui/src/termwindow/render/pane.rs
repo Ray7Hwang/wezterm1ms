@@ -98,7 +98,7 @@ impl crate::TermWindow {
             return self.paint_pane_box_model(pos);
         }
 
-        self.check_for_dirty_lines_and_invalidate_selection(&pos.pane);
+        self.update_selection_for_changed_lines(&pos.pane);
         /*
         let zone = {
             let dims = pos.pane.get_dimensions();

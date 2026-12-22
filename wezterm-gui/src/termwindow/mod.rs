@@ -13,7 +13,7 @@ use crate::overlay::{
 use crate::resize_increment_calculator::ResizeIncrementCalculator;
 use crate::scripting::guiwin::GuiWin;
 use crate::scrollbar::*;
-use crate::selection::Selection;
+use crate::selection::{Selection, SelectionMemory};
 use crate::shapecache::*;
 use crate::tabbar::{TabBarItem, TabBarState};
 use crate::termwindow::background::{
@@ -210,6 +210,7 @@ pub struct PaneState {
     /// scrollback.
     viewport: Option<StableRowIndex>,
     selection: Selection,
+    selection_memory: Option<SelectionMemory>,
     /// If is_some(), rather than display the actual tab
     /// contents, we're overlaying a little internal application
     /// tab.  We'll also route input to it.
@@ -1497,6 +1498,7 @@ impl TermWindow {
                     .get_pane(pane_id)
                     .ok_or_else(|| anyhow!("pane id {} is not valid", pane_id))?;
 
+                self.update_selection_for_changed_lines(&pane);
                 tx.try_send(self.selection_text(&pane))
                     .map_err(chan_err)
                     .context("send GetSelectionForPane response")?;
@@ -1839,44 +1841,6 @@ impl TermWindow {
                 // Nothing pending, so schedule a call now
                 *state = EventState::InProgress;
                 self.schedule_window_event(name, pane_id);
-            }
-        }
-    }
-
-    fn check_for_dirty_lines_and_invalidate_selection(&mut self, pane: &Arc<dyn Pane>) {
-        let dims = pane.get_dimensions();
-        let viewport = self
-            .get_viewport(pane.pane_id())
-            .unwrap_or(dims.physical_top);
-        let visible_range = viewport..viewport + dims.viewport_rows as StableRowIndex;
-        let seqno = self.selection(pane.pane_id()).seqno;
-        let dirty = pane.get_changed_since(visible_range, seqno);
-
-        if dirty.is_empty() {
-            return;
-        }
-        if pane.downcast_ref::<CopyOverlay>().is_none()
-            && pane.downcast_ref::<QuickSelectOverlay>().is_none()
-        {
-            // If any of the changed lines intersect with the
-            // selection, then we need to clear the selection, but not
-            // when the search overlay is active; the search overlay
-            // marks lines as dirty to force invalidate them for
-            // highlighting purpose but also manipulates the selection
-            // and we want to allow it to retain the selection it made!
-
-            let clear_selection =
-                if let Some(selection_range) = self.selection(pane.pane_id()).range.as_ref() {
-                    let selection_rows = selection_range.rows();
-                    selection_rows.into_iter().any(|row| dirty.contains(row))
-                } else {
-                    false
-                };
-
-            if clear_selection {
-                self.selection(pane.pane_id()).range.take();
-                self.selection(pane.pane_id()).origin.take();
-                self.selection(pane.pane_id()).seqno = pane.get_current_seqno();
             }
         }
     }
@@ -2975,6 +2939,7 @@ impl TermWindow {
                 self.file_sidebar_copy(*dest);
             }
             CopyTo(dest) => {
+                self.update_selection_for_changed_lines(pane);
                 let text = self.selection_text(pane);
                 self.copy_to_clipboard(*dest, text);
             }
@@ -3129,6 +3094,7 @@ impl TermWindow {
                 self.emit_window_event(name, None);
             }
             CompleteSelectionOrOpenLinkAtMouseCursor(dest) => {
+                self.update_selection_for_changed_lines(pane);
                 let text = self.selection_text(pane);
                 if !text.is_empty() {
                     self.copy_to_clipboard(*dest, text);
@@ -3139,6 +3105,7 @@ impl TermWindow {
                 }
             }
             CompleteSelection(dest) => {
+                self.update_selection_for_changed_lines(pane);
                 let text = self.selection_text(pane);
                 if !text.is_empty() {
                     self.copy_to_clipboard(*dest, text);
