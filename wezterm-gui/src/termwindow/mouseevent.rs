@@ -170,6 +170,9 @@ impl super::TermWindow {
                 self.last_mouse_click = Some(click);
                 self.current_mouse_buttons.retain(|p| p != press);
                 self.current_mouse_buttons.push(*press);
+                if press == &MousePress::Left {
+                    self.tab_close_button_press = None;
+                }
             }
 
             WMEK::Move => {
@@ -446,8 +449,13 @@ impl super::TermWindow {
     ) {
         match event.kind {
             WMEK::Press(MousePress::Left) => {
+                self.press_tab_close_button(idx);
+                context.invalidate();
+            }
+            WMEK::Release(MousePress::Left) => {
                 log::debug!("Should close tab {}", idx);
-                self.close_tab_from_close_button(idx);
+                self.release_tab_close_button(idx);
+                context.invalidate();
             }
             _ => {}
         }

@@ -19,6 +19,9 @@ click closes one tab only: when its first click closes a tab that doesn't
 ask, the second click is dropped rather than landing on the next tab,
 which slides under the mouse.
 
+The close button acts when the mouse button is let go on it: move the
+mouse off it first to change your mind.
+
 Only the close button of the tab counts: closing a tab with the middle
 button or with [CloseCurrentTab](../keyassignment/CloseCurrentTab.md),
 and closing a pane or a window, ask as before.
