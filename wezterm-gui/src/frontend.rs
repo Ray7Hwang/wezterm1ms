@@ -179,6 +179,15 @@ impl GuiFrontEnd {
                     selection,
                     clipboard,
                 } => {
+                    // Only OSC 52 comes this way; CopyTo and the mouse set
+                    // the clipboard of the window themselves
+                    if !config::configuration().allow_program_clipboard_writes {
+                        log::info!(
+                            "Ignoring OSC 52 from pane {pane_id}, \
+                             as allow_program_clipboard_writes=false"
+                        );
+                        return true;
+                    }
                     promise::spawn::spawn_into_main_thread(async move {
                         let fe = crate::frontend::front_end();
                         log::trace!(

@@ -1044,6 +1044,13 @@ pub struct Config {
     #[dynamic(default = "default_true")]
     pub allow_download_protocols: bool,
 
+    /// If false, programs can't change the clipboard with OSC 52, neither
+    /// here nor on the other end of ssh. What the user copies (a selection,
+    /// a key) isn't affected, nor are programs that use the clipboard of the
+    /// system themselves (261223)
+    #[dynamic(default = "default_true")]
+    pub allow_program_clipboard_writes: bool,
+
     #[dynamic(default = "default_true")]
     pub allow_win32_input_mode: bool,
 
