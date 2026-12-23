@@ -68,12 +68,13 @@ end
 --   scroll_bar 捲軸：滑鼠靠近終端右邊才出現的細線，Claude Code、Codex 這類全屏程式裡也能拖；出廠開（261223）
 --   tab_line_color_mode 目前標籤下面那條線（壓在終端卡片頂邊上）和捲軸的顏色：theme 跟隨主題（出廠），custom 用 tab_line_color（261219）
 --   tab_line_color 自訂的顏色，#RRGGBB 之類；切回跟隨主題時留著，再切回自訂不用重填
+--   program_clipboard 允許程式經終端寫剪貼簿（OSC 52）；出廠開，關掉後 SSH 裡的 vim、tmux 複製不到本機，自己劃選、按鍵複製照舊（261223）
 -- 檔案不存在或寫錯時用下面的預設值。WEZTERM_THEME_FILE 給測試換檔案，不動真的偏好。
 -- 261213 以前字號也存在這裡（font_size），261214 起改寫在配置檔案裡（見下面），這裡的舊值不再讀
 local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
 local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', opacity = true,
   font_en = 'bundled', font_zh = 'auto', auto_update = false, tab_keys = false, scroll_bar = true,
-  tab_line_color_mode = 'theme', tab_line_color = '' }
+  tab_line_color_mode = 'theme', tab_line_color = '', program_clipboard = true }
 
 local function read_prefs()
   local prefs = {}
@@ -868,6 +869,11 @@ pcall(function() config.tab_icon_width = 2 end)
 if PREFS.tab_line_color_mode == 'custom' and PREFS.tab_line_color ~= ''
     and pcall(wezterm.color.parse, PREFS.tab_line_color) then
   pcall(function() config.active_tab_line_color = PREFS.tab_line_color end)
+end
+-- 程式（AI、vim、tmux，包括 SSH 對面的）用 OSC 52 寫剪貼簿：設定頁可以關（261223）。
+-- 只在關掉時寫，配置檔案裡自己寫的那一行照樣有效
+if not PREFS.program_clipboard then
+  pcall(function() config.allow_program_clipboard_writes = false end)
 end
 -- 終端和側邊欄的面板是兩張圓角卡片，浮在深一級的底上，標籤和圖示留在底上（261215）。
 -- 間距、圓角按 96 dpi 的畫素寫，螢幕縮放時跟著放大；間距設成 0 就回到以前鋪滿的樣子
@@ -3386,6 +3392,9 @@ local function settings_state(window)
       },
     })
   end
+  table.insert(more, { kind = 'switch', label = T('Programs may set clipboard', '允許程式寫剪貼簿', '允许程序写剪贴板'), op = 'program_clipboard',
+    value = prefs.program_clipboard and 'on' or 'off',
+    options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
   local file = wezterm.using_builtin_config
     and { kind = 'buttons', label = T('Your own configuration', '自己的設定檔', '自己的配置文件'), note = T('Only what you want to change', '寫上想改的幾行就行', '写上想改的几行就行'),
           buttons = { { text = T('Create', '建立', '新建'), op = 'make_config' } } }
@@ -3486,6 +3495,14 @@ wezterm.on('sidebar-settings', function(window, pane, request)
       local ok, e = save_pref('scroll_bar', on)
       done(ok, ok and (on and T('Move the mouse to the right edge of the terminal to see it', '滑鼠移到終端右邊，捲軸就會出現', '鼠标移到终端右边，滚动条就会出现')
         or T('The scroll bar is off', '已關閉捲軸', '已关闭滚动条'))
+        or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
+    end
+  elseif op == 'program_clipboard' then
+    local on = value == 'on'
+    if on ~= prefs.program_clipboard then
+      local ok, e = save_pref('program_clipboard', on)
+      done(ok, ok and (on and T('Programs can set the clipboard, also over SSH', '程式可以寫剪貼簿，SSH 裡的也可以', '程序可以写剪贴板，SSH 里的也可以')
+        or T('Programs can\'t set the clipboard through the terminal, nor over SSH. Your own copying still works', '程式不能經終端寫剪貼簿，SSH 裡的也不行；自己劃選、按鍵複製照常', '程序不能经终端写剪贴板，SSH 里的也不行；自己划选、按键复制照常'))
         or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'tab_line_color_mode' then
