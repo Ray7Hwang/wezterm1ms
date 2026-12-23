@@ -13,7 +13,7 @@ use crate::overlay::{
 use crate::resize_increment_calculator::ResizeIncrementCalculator;
 use crate::scripting::guiwin::GuiWin;
 use crate::scrollbar::*;
-use crate::selection::{Selection, SelectionMemory};
+use crate::selection::{Selection, SelectionMemory, SelectionMode};
 use crate::shapecache::*;
 use crate::tabbar::{TabBarItem, TabBarState};
 use crate::termwindow::background::{
@@ -85,6 +85,7 @@ pub mod resize;
 pub mod sidebar;
 mod selection;
 pub mod spawn;
+mod textcursor;
 pub mod webgpu;
 use crate::spawn::SpawnWhere;
 use prevcursor::PrevCursorPos;
@@ -211,6 +212,10 @@ pub struct PaneState {
     viewport: Option<StableRowIndex>,
     selection: Selection,
     selection_memory: Option<SelectionMemory>,
+    press: Option<textcursor::Press>,
+    /// The mouse was dragged while the program was halfway through drawing:
+    /// the selection is extended to it afterwards
+    extend_later: Option<SelectionMode>,
     /// If is_some(), rather than display the actual tab
     /// contents, we're overlaying a little internal application
     /// tab.  We'll also route input to it.

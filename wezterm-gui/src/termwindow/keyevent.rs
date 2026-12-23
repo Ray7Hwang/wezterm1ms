@@ -665,6 +665,10 @@ impl super::TermWindow {
             );
         }
 
+        if window_key.key_is_down {
+            super::textcursor::cancel_move();
+        }
+
         let modifiers = window_key.modifiers;
 
         if self.process_key(

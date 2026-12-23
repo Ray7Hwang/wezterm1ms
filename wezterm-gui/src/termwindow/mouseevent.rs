@@ -1132,8 +1132,54 @@ impl super::TermWindow {
                     },
                 };
 
+                if matches!(
+                    event_trigger_type,
+                    MouseEventTrigger::Down {
+                        button: MouseButton::Left,
+                        ..
+                    }
+                ) {
+                    self.text_cursor_press(&pane);
+                }
+                let is_click = matches!(
+                    event_trigger_type,
+                    MouseEventTrigger::Up {
+                        streak: 1,
+                        button: MouseButton::Left,
+                    }
+                ) && modifiers.remove_positional_mods().is_empty()
+                    && !pane.is_mouse_grabbed()
+                    && !pane.is_alt_screen_active()
+                    && self.is_at_press(pane.pane_id());
+
+                let is_drag = matches!(event_trigger_type, MouseEventTrigger::Drag { .. });
+                let is_up = matches!(event_trigger_type, MouseEventTrigger::Up { .. });
                 if let Some(action) = self.input_map.lookup_mouse(event_trigger_type, mouse_mods) {
+                    // The text may have moved away under a mouse that is only
+                    // held down: that selects nothing
+                    if is_drag
+                        && matches!(action, KeyAssignment::ExtendSelectionToMouseCursor(_))
+                        && self.selection(pane.pane_id()).is_empty()
+                        && self.is_at_press(pane.pane_id())
+                    {
+                        return;
+                    }
                     self.perform_key_assignment(&pane, &action).ok();
+                    if is_up {
+                        self.pane_state(pane.pane_id()).extend_later = None;
+                    }
+                    let opened_link = self.current_highlight.is_some()
+                        && matches!(
+                            action,
+                            KeyAssignment::CompleteSelectionOrOpenLinkAtMouseCursor(_)
+                        );
+                    if is_click
+                        && self.config.click_moves_cursor
+                        && !opened_link
+                        && self.selection(pane.pane_id()).is_empty()
+                    {
+                        self.move_text_cursor_to_click(&pane);
+                    }
                     return;
                 }
             }

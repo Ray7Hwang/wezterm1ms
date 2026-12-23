@@ -523,6 +523,16 @@ impl Pane for LocalPane {
         }
     }
 
+    fn is_editing_line(&self) -> bool {
+        if self.tmux_domain.lock().is_some() {
+            return false;
+        }
+        // Line editors turn on bracketed paste while they wait for input, and
+        // shells turn it off again before they run a command
+        let bracketed_paste = self.terminal.lock().bracketed_paste_enabled();
+        bracketed_paste || self.at_prompt_without_bracketed_paste()
+    }
+
     fn get_current_working_dir(&self, policy: CachePolicy) -> Option<Url> {
         self.terminal
             .lock()
@@ -1242,6 +1252,57 @@ impl LocalPane {
         #[allow(unreachable_code)]
         false
     }
+
+    /// Whether PowerShell, cmd or another shell that doesn't use bracketed
+    /// paste is waiting for a command
+    fn at_prompt_without_bracketed_paste(&self) -> bool {
+        #[cfg(unix)]
+        {
+            return self
+                .get_foreground_process_name(CachePolicy::FetchImmediate)
+                .and_then(|path| Some(std::path::Path::new(&path).file_name()?.to_str()?.to_string()))
+                .map_or(false, |name| lacks_bracketed_paste(&name));
+        }
+
+        #[cfg(windows)]
+        {
+            if !self.shell_at_prompt(Instant::now()) {
+                return false;
+            }
+            // Of shells started from one another, the last one has the prompt
+            fn youngest<'a>(proc: &'a LocalProcessInfo, found: &mut &'a LocalProcessInfo) {
+                if proc.start_time >= found.start_time {
+                    *found = proc;
+                }
+                for child in proc.children.values() {
+                    if child.console != 0 && !is_console_host(&child.name) {
+                        youngest(child, found);
+                    }
+                }
+            }
+            let Some(info) = self.divine_process_list(CachePolicy::AllowStale) else {
+                return false;
+            };
+            let mut shell = &info.root;
+            youngest(&info.root, &mut shell);
+            return lacks_bracketed_paste(&shell.name);
+        }
+
+        #[allow(unreachable_code)]
+        false
+    }
+}
+
+/// Shells whose line editor doesn't turn on bracketed paste. The others are
+/// not listed: when they have it off, they are running a command, which may
+/// be one of their own that reads input, like `read`.
+fn lacks_bracketed_paste(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    matches!(
+        name.strip_prefix('-').unwrap_or(name),
+        "pwsh" | "powershell" | "cmd" | "nu" | "tcsh" | "csh"
+    )
 }
 
 /// Shells, by executable name: what a pane runs when it is at a prompt

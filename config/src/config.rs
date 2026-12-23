@@ -445,6 +445,11 @@ pub struct Config {
     #[dynamic(default = "default_bypass_mouse_reporting_modifiers")]
     pub bypass_mouse_reporting_modifiers: Modifiers,
 
+    /// A click in the text being typed moves the text cursor there, in
+    /// programs that don't use the mouse themselves
+    #[dynamic(default = "default_true")]
+    pub click_moves_cursor: bool,
+
     #[dynamic(default)]
     pub debug_key_events: bool,
 
