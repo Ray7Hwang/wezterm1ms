@@ -883,10 +883,7 @@ impl crate::TermWindow {
         if right <= left {
             return Ok(());
         }
-        let color = match self.config.active_tab_line_color {
-            Some(color) => color.to_linear(),
-            None => self.tab_accent_color(),
-        };
+        let color = self.tab_line_color();
         self.filled_rectangle(
             &mut layers,
             2,
@@ -894,6 +891,14 @@ impl crate::TermWindow {
             color,
         )?;
         Ok(())
+    }
+
+    /// The color of the line under the active tab, and of the scroll bar
+    pub fn tab_line_color(&self) -> LinearRgba {
+        match self.config.active_tab_line_color {
+            Some(color) => color.to_linear(),
+            None => self.tab_accent_color(),
+        }
     }
 
     /// The accent color of the theme, as the sidebar picks it: without one,

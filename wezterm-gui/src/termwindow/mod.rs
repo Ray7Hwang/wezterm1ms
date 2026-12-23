@@ -12,7 +12,6 @@ use crate::overlay::{
 };
 use crate::resize_increment_calculator::ResizeIncrementCalculator;
 use crate::scripting::guiwin::GuiWin;
-use crate::scrollbar::*;
 use crate::selection::{Selection, SelectionMemory, SelectionMode};
 use crate::shapecache::*;
 use crate::tabbar::{TabBarItem, TabBarState};
@@ -82,6 +81,7 @@ pub mod paneselect;
 mod prevcursor;
 pub mod render;
 pub mod resize;
+mod scrollbar;
 pub mod sidebar;
 mod selection;
 pub mod spawn;
@@ -164,9 +164,7 @@ pub enum TermWindowNotif {
 pub enum UIItemType {
     TabBar(TabBarItem),
     CloseTab(usize),
-    AboveScrollThumb,
-    ScrollThumb,
-    BelowScrollThumb,
+    ScrollBar(PaneId),
     Split(PositionedSplit),
     Sidebar(sidebar::SidebarItem),
 }
@@ -223,6 +221,8 @@ pub struct PaneState {
 
     bell_start: Option<Instant>,
     pub mouse_terminal_coords: Option<(ClickPosition, StableRowIndex)>,
+    /// For the scroll bar, while a program draws its own screen
+    followed: Option<scrollbar::FollowedPane>,
 }
 
 /// Data used when synchronously formatting pane and window titles
@@ -450,6 +450,7 @@ pub struct TermWindow {
     key_table_state: KeyTableState,
     show_tab_bar: bool,
     show_scroll_bar: bool,
+    scroll_bar: scrollbar::ScrollBar,
     tab_bar: TabBarState,
     fancy_tab_bar: Option<box_model::ComputedElement>,
     /// The inactive tab under the mouse that fancy_tab_bar was laid out
@@ -802,6 +803,7 @@ impl TermWindow {
             dead_key_status: DeadKeyStatus::None,
             show_tab_bar,
             show_scroll_bar: config.enable_scroll_bar,
+            scroll_bar: scrollbar::ScrollBar::new(),
             tab_bar: TabBarState::default(),
             fancy_tab_bar: None,
             fancy_tab_bar_hovered_tab: None,
@@ -1612,7 +1614,11 @@ impl TermWindow {
 
     fn mux_pane_output_event(&mut self, pane_id: PaneId) {
         metrics::histogram!("mux.pane_output_event.rate").record(1.);
-        if self.is_pane_visible(pane_id) {
+        let visible = self.is_pane_visible(pane_id);
+        if self.show_scroll_bar {
+            self.follow_pane_output(pane_id, visible);
+        }
+        if visible {
             if let Some(ref win) = self.window {
                 win.invalidate();
             }
@@ -3734,6 +3740,7 @@ impl TermWindow {
     }
 
     fn maybe_scroll_to_bottom_for_input(&mut self, pane: &Arc<dyn Pane>) {
+        self.let_go_of_scroll_bar();
         if self.config.scroll_to_bottom_on_input {
             self.scroll_to_bottom(pane);
         }

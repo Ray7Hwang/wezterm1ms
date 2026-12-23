@@ -663,7 +663,8 @@ pub struct Config {
     pub fancy_tab_height: f32,
 
     /// The color of the line under the active tab, on the edge of the
-    /// terminal's card. By default the accent color of the theme (261219)
+    /// terminal's card, and of the scroll bar. By default the accent color
+    /// of the theme (261219)
     #[dynamic(default)]
     pub active_tab_line_color: Option<RgbaColor>,
 
@@ -676,6 +677,9 @@ pub struct Config {
     #[dynamic(default)]
     pub hide_tab_bar_if_only_one_tab: bool,
 
+    /// A thin scroll bar over the right edge of the terminal, that is only
+    /// there while the mouse is near it. Its color is active_tab_line_color,
+    /// or the accent color of the theme (261223)
     #[dynamic(default)]
     pub enable_scroll_bar: bool,
 
