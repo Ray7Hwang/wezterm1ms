@@ -81,6 +81,18 @@ impl super::TermWindow {
     /// Returns the selection text only
     pub fn selection_text(&self, pane: &Arc<dyn Pane>) -> String {
         let mut s = String::new();
+        // As it was selected: the program may be drawing it on another row
+        // right now, or be halfway through that
+        {
+            let state = self.pane_state(pane.pane_id());
+            if let Some(memory) = &state.selection_memory {
+                if memory.matches(&state.selection)
+                    && memory.rectangular == state.selection.rectangular
+                {
+                    return memory.text.clone();
+                }
+            }
+        }
         let rectangular = self.selection(pane.pane_id()).rectangular;
         if let Some(sel) = self
             .selection(pane.pane_id())
@@ -135,6 +147,8 @@ impl super::TermWindow {
     /// Keeps the rows of the selection, for it to follow its text
     fn remember_selection(&mut self, pane: &Arc<dyn Pane>) {
         let selection = *self.selection(pane.pane_id());
+        self.pane_state(pane.pane_id()).selection_memory = None;
+        let text = self.selection_text(pane);
         let memory = SelectionMemory::rows_of(&selection).and_then(|rows| {
             Some(SelectionMemory {
                 range: selection.range,
@@ -142,6 +156,7 @@ impl super::TermWindow {
                 rectangular: selection.rectangular,
                 first_row: rows.start,
                 rows: exact_lines(pane, rows)?,
+                text,
                 lost_since: None,
             })
         });
@@ -162,6 +177,10 @@ impl super::TermWindow {
             return;
         }
         let pane_id = pane.pane_id();
+        let extend_later = self.pane_state(pane_id).extend_later.take();
+        if let Some(mode) = extend_later {
+            self.extend_selection_at_mouse_cursor(mode, pane);
+        }
         let selection = *self.selection(pane_id);
         let memory = self
             .pane_state(pane_id)
@@ -228,13 +247,75 @@ impl super::TermWindow {
     }
 
     pub fn extend_selection_at_mouse_cursor(&mut self, mode: SelectionMode, pane: &Arc<dyn Pane>) {
-        // The origin may have moved since the last frame
-        self.update_selection_for_changed_lines(pane);
-        self.selection(pane.pane_id()).seqno = pane.get_current_seqno();
-        let (position, y) = match self.pane_state(pane.pane_id()).mouse_terminal_coords {
+        let pane_id = pane.pane_id();
+        // The program may draw between looking where the text is and keeping
+        // what is selected: that would be the text of another row. Then it is
+        // done again.
+        for tries_left in (0..5).rev() {
+            let selection = *self.selection(pane_id);
+            let memory = self.pane_state(pane_id).selection_memory.clone();
+            let seqno = pane.get_current_seqno();
+            self.extend_selection_once(mode, pane);
+            if tries_left == 0 || pane.get_current_seqno() == seqno {
+                break;
+            }
+            *self.selection(pane_id) = selection;
+            self.pane_state(pane_id).selection_memory = memory;
+        }
+
+        let dims = pane.get_dimensions();
+        let (position, y) = match self.pane_state(pane_id).mouse_terminal_coords {
             Some(coords) => coords,
             None => return,
         };
+
+        // Scroll viewport when mouse mouves out of its vertical bounds
+        if position.row == 0 && position.y_pixel_offset < 0 {
+            self.set_viewport(pane.pane_id(), Some(y.saturating_sub(1)), dims);
+        } else if position.row >= dims.viewport_rows as i64 {
+            let top = self
+                .get_viewport(pane.pane_id())
+                .unwrap_or(dims.physical_top);
+            self.set_viewport(pane.pane_id(), Some(top + 1), dims);
+        }
+
+        self.window.as_ref().unwrap().invalidate();
+    }
+
+    /// Whether the text of the selection, or the row of its origin, is where
+    /// it was last seen
+    fn selection_is_there(&self, pane: &Arc<dyn Pane>) -> bool {
+        match &self.pane_state(pane.pane_id()).selection_memory {
+            Some(memory) => {
+                memory.lost_since.is_none()
+                    && exact_lines(pane, memory.row_range())
+                        .map_or(false, |lines| memory.same_text(&lines))
+            }
+            None => true,
+        }
+    }
+
+    fn extend_selection_once(&mut self, mode: SelectionMode, pane: &Arc<dyn Pane>) {
+        self.pane_state(pane.pane_id()).extend_later = None;
+        // The origin may have moved since the last frame
+        self.update_selection_for_changed_lines(pane);
+        // Halfway through drawing, there may be the text of another row
+        // where the origin was
+        if self.is_drawing(pane) && !self.selection_is_there(pane) {
+            self.pane_state(pane.pane_id()).extend_later = Some(mode);
+            self.update_next_frame_time(Some(Instant::now() + Duration::from_millis(20)));
+            return;
+        }
+        self.selection(pane.pane_id()).seqno = pane.get_current_seqno();
+        let position = match self.pane_state(pane.pane_id()).mouse_terminal_coords {
+            Some((position, _)) => position,
+            None => return,
+        };
+        // The screen may have scrolled since the mouse was there
+        let y = self
+            .get_viewport(pane.pane_id())
+            .unwrap_or_else(|| pane.get_dimensions().physical_top)
+            + position.row as StableRowIndex;
         let x = position.column;
         match mode {
             SelectionMode::Cell | SelectionMode::Block => {
@@ -339,20 +420,6 @@ impl super::TermWindow {
         }
 
         self.remember_selection(pane);
-
-        let dims = pane.get_dimensions();
-
-        // Scroll viewport when mouse mouves out of its vertical bounds
-        if position.row == 0 && position.y_pixel_offset < 0 {
-            self.set_viewport(pane.pane_id(), Some(y.saturating_sub(1)), dims);
-        } else if position.row >= dims.viewport_rows as i64 {
-            let top = self
-                .get_viewport(pane.pane_id())
-                .unwrap_or(dims.physical_top);
-            self.set_viewport(pane.pane_id(), Some(top + 1), dims);
-        }
-
-        self.window.as_ref().unwrap().invalidate();
     }
 
     pub fn select_text_at_mouse_cursor(&mut self, mode: SelectionMode, pane: &Arc<dyn Pane>) {

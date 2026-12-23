@@ -369,6 +369,8 @@ pub struct SelectionMemory {
     pub rectangular: bool,
     pub first_row: StableRowIndex,
     pub rows: Vec<Line>,
+    /// What is selected
+    pub text: String,
     /// The text is not on the screen, since then: the program may be in the
     /// middle of drawing it again
     pub lost_since: Option<Instant>,
@@ -473,6 +475,7 @@ mod memory_test {
             rectangular: false,
             first_row: 12,
             rows: lines(&["> copy me"]),
+            text: "copy me".to_string(),
             lost_since: None,
         }
     }
