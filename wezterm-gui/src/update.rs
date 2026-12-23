@@ -9,8 +9,11 @@
 //!
 //! Whether the latest release is newer is asked of GitHub: our version ends
 //! with the commit it was built from, and the comparison of that commit
-//! with the release's tag says which one is ahead. A build of commits that
-//! are not on GitHub (built here, or by someone else) is never offered one.
+//! with the release's tag says which one is ahead. Following upstream rebases
+//! our commits, and a release from before that is on another line than the
+//! ones after it ("diverged"): then the later commit is the newer version.
+//! A build of commits that are not on GitHub (built here, or by someone
+//! else) is never offered one.
 //!
 //! The settings run `wezterm-gui __update <check|install>`, which prints one
 //! line of JSON. `install` downloads the file for this system from the
@@ -166,6 +169,40 @@ fn latest_release() -> Result<Value, String> {
     })
 }
 
+/// When a commit was made, as GitHub gives it: 2026-12-22T12:26:27Z, always in
+/// UTC, so that the later one is also the greater string
+fn commit_date(commit: &Value) -> Option<&str> {
+    commit["commit"]["committer"]["date"].as_str()
+}
+
+/// Whether the release is newer, from GitHub's comparison `ours...tag`.
+/// `tag_commit` gets the commit of the tag, asked for only when needed.
+fn is_newer(
+    compared: &Value,
+    tag_commit: impl FnOnce() -> Result<Option<Value>, String>,
+) -> Result<bool, String> {
+    match compared["status"].as_str() {
+        // The tag has commits that this version has not, and this one none
+        // that the tag has not
+        Some("ahead") => Ok(true),
+        // Both have: our commits were rebased between the two
+        Some("diverged") => {
+            let theirs = tag_commit()?;
+            Ok(
+                match (
+                    commit_date(&compared["base_commit"]),
+                    theirs.as_ref().and_then(commit_date),
+                ) {
+                    (Some(ours), Some(theirs)) => theirs > ours,
+                    _ => false,
+                },
+            )
+        }
+        // "identical", "behind"
+        _ => Ok(false),
+    }
+}
+
 /// Asks GitHub whether the release is newer than this version, writes the
 /// answer to update.json, and gives it with the release
 fn check() -> Result<(State, Value), String> {
@@ -178,14 +215,17 @@ fn check() -> Result<(State, Value), String> {
             "GitHub 的回复里没有版本号",
         ));
     }
-    // base...head: "ahead" when the tag has commits that this version has
-    // not, and this one none that the tag has not
     let compared = match own_commit() {
         Some(commit) => get_json(&format!("{}/compare/{commit}...{tag}", api_base()))?,
         None => None,
     };
     let known = compared.is_some();
-    let available = compared.map_or(false, |cmp| cmp["status"].as_str() == Some("ahead"));
+    let available = match &compared {
+        Some(compared) => is_newer(compared, || {
+            get_json(&format!("{}/commits/{tag}", api_base()))
+        })?,
+        None => false,
+    };
     let old = read_state();
     let state = State {
         checked_at: now(),
@@ -674,7 +714,31 @@ pub fn start_update_checker() {
 
 #[cfg(test)]
 mod test {
-    use super::expected_sha256;
+    use super::{expected_sha256, is_newer};
+    use serde_json::{json, Value};
+
+    fn commit(date: &str) -> Value {
+        json!({"commit": {"committer": {"date": date}}})
+    }
+
+    #[test]
+    fn newer() {
+        let ours = "2026-12-19T09:52:16Z";
+        let compared = |status: &str| json!({"status": status, "base_commit": commit(ours)});
+        let unasked = || -> Result<Option<Value>, String> { panic!("no need to ask") };
+        assert_eq!(is_newer(&compared("ahead"), unasked), Ok(true));
+        assert_eq!(is_newer(&compared("identical"), unasked), Ok(false));
+        assert_eq!(is_newer(&compared("behind"), unasked), Ok(false));
+
+        // Rebased on upstream between the two releases
+        let later = || Ok(Some(commit("2026-12-22T12:26:27Z")));
+        assert_eq!(is_newer(&compared("diverged"), later), Ok(true));
+        // A build of a branch, made after the release
+        let earlier = || Ok(Some(commit("2026-12-18T10:00:00Z")));
+        assert_eq!(is_newer(&compared("diverged"), earlier), Ok(false));
+        assert_eq!(is_newer(&compared("diverged"), || Ok(None)), Ok(false));
+        assert!(is_newer(&compared("diverged"), || Err("offline".to_string())).is_err());
+    }
 
     #[test]
     fn sums() {
