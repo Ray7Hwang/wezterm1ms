@@ -2,6 +2,8 @@
 # (Apple silicon) app. Other platforms are not supported.
 #
 #   push a tag v20261215      build, then publish a GitHub release of that name
+#                             (make the tag with ci/tag-release.sh, or the versions
+#                             installed may not see it as an update)
 #   push to a ci-* branch     build only; the files are artifacts of the run
 #   "Run workflow" button     the same, once this file is on the default branch
 #
