@@ -715,15 +715,18 @@ config.color_scheme = UI.scheme
 -- 261213：固定用內建的 Maple Mono NF CN v7.9，不讓系統裡同名的舊版替代。
 -- 和字型有關的都放在 fonts 裡：Lua 一個檔案最多 200 個區域性變數，這個檔案已經快滿了
 local fonts = {}
--- 官網試字臺選出的正文特性；標籤欄另外設定，繼續關閉連字。
+-- 官網試字臺（https://font.subf.dev/zh-cn/playground/）選出的正文特性，261223 重選：
+-- cv33–cv36 只管斜體；標籤欄另外設定，繼續關閉連字。
 fonts.maple = { family = 'Maple Mono NF CN (WezTerm bundled)', harfbuzz_features = {
-  'calt=1', 'cv01=1', 'cv02=1', 'cv05=1', 'cv06=1', 'cv08=1',
-  'cv66=1', 'cv96=1', 'cv97=1', 'ss09=1', 'ss10=1', 'ss11=1',
-  'zero=0', 'cv03=0', 'cv04=0', 'cv07=0', 'cv09=0', 'cv10=0', 'cv11=0',
-  'cv31=0', 'cv32=0', 'cv33=0', 'cv34=0', 'cv35=0', 'cv36=0', 'cv37=0',
+  'calt=1', 'cv01=1', 'cv33=1', 'cv34=1', 'cv35=1', 'cv36=1', 'cv66=1',
+  'ss03=1', 'ss07=1', 'ss08=1', 'ss09=1', 'ss10=1', 'ss11=1',
+  'zero=0', 'cv02=0', 'cv03=0', 'cv04=0', 'cv05=0', 'cv06=0', 'cv07=0', 'cv08=0',
+  'cv09=0', 'cv10=0', 'cv11=0', 'cv31=0', 'cv32=0', 'cv37=0',
   'cv38=0', 'cv39=0', 'cv40=0', 'cv41=0', 'cv42=0', 'cv43=0', 'cv44=0',
-  'cv61=0', 'cv62=0', 'cv63=0', 'cv64=0', 'cv65=0', 'cv98=0', 'cv99=0',
-  'ss01=0', 'ss02=0', 'ss03=0', 'ss04=0', 'ss05=0', 'ss06=0', 'ss07=0', 'ss08=0',
+  'cv61=0', 'cv62=0', 'cv63=0', 'cv64=0', 'cv65=0', 'cv99=0',
+  -- 全形的引號、省略號、破折號：終端裡這幾個字只佔一格，全形的字形會畫到後面的字上，不要開
+  'cv96=0', 'cv97=0', 'cv98=0',
+  'ss01=0', 'ss02=0', 'ss04=0', 'ss05=0', 'ss06=0',
 } }
 -- 系統的中文字型：界面是簡體時先用簡體的，別的時候先用繁體的，另一種補它沒有的字
 local CJK_FONTS = IS_MAC and { 'PingFang TC', 'PingFang SC' } or { 'Microsoft JhengHei UI', 'Microsoft YaHei UI' }
