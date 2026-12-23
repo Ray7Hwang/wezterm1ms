@@ -1,6 +1,6 @@
 use crate::tabbar::TabBarItem;
 use crate::termwindow::{
-    GuiWin, MouseCapture, PositionedSplit, ScrollHit, TermWindowNotif, UIItem, UIItemType, TMB,
+    GuiWin, MouseCapture, PositionedSplit, TermWindowNotif, UIItem, UIItemType, TMB,
 };
 use ::window::{
     CursorIcon, MouseButtons as WMB, MouseEvent, MouseEventKind as WMEK, MousePress,
@@ -12,7 +12,6 @@ use mux::pane::{Pane, WithPaneLines};
 use mux::tab::SplitDirection;
 use mux::Mux;
 use mux_lua::MuxPane;
-use std::convert::TryInto;
 use std::ops::Sub;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -24,7 +23,7 @@ use wezterm_term::input::{MouseButton, MouseEventKind as TMEK};
 use wezterm_term::{ClickPosition, LastMouseClick, StableRowIndex};
 
 impl super::TermWindow {
-    fn resolve_ui_item(&self, event: &MouseEvent) -> Option<UIItem> {
+    pub(super) fn resolve_ui_item(&self, event: &MouseEvent) -> Option<UIItem> {
         let x = event.coords.x;
         let y = event.coords.y;
         self.ui_items
@@ -40,9 +39,7 @@ impl super::TermWindow {
                 self.update_title_post_status();
             }
             UIItemType::CloseTab(_)
-            | UIItemType::AboveScrollThumb
-            | UIItemType::BelowScrollThumb
-            | UIItemType::ScrollThumb
+            | UIItemType::ScrollBar(_)
             | UIItemType::Split(_)
             | UIItemType::Sidebar(_) => {}
         }
@@ -52,9 +49,7 @@ impl super::TermWindow {
         match item.item_type {
             UIItemType::TabBar(_) => {}
             UIItemType::CloseTab(_)
-            | UIItemType::AboveScrollThumb
-            | UIItemType::BelowScrollThumb
-            | UIItemType::ScrollThumb
+            | UIItemType::ScrollBar(_)
             | UIItemType::Split(_)
             | UIItemType::Sidebar(_) => {}
         }
@@ -72,6 +67,9 @@ impl super::TermWindow {
         };
 
         self.current_mouse_event.replace(event.clone());
+        if event.kind == WMEK::Move {
+            self.scroll_bar_mouse_moved(Some(&event), context);
+        }
 
         let border = self.get_os_border();
 
@@ -142,8 +140,10 @@ impl super::TermWindow {
                 if press == &MousePress::Left {
                     if let Some((item, _)) = self.dragging.take() {
                         // Completed a drag
-                        if let UIItemType::Sidebar(_) = item.item_type {
-                            self.file_sidebar_released(context);
+                        match item.item_type {
+                            UIItemType::Sidebar(_) => self.file_sidebar_released(context),
+                            UIItemType::ScrollBar(_) => self.scroll_bar_released(&event, context),
+                            _ => {}
                         }
                         return;
                     }
@@ -250,13 +250,20 @@ impl super::TermWindow {
         }
 
         // Unless the wheel is set to switch tabs, wheeling over the tab bar
-        // scrolls the pane right below it, as if the bar were not there
-        let wheel_to_pane = !self.config.mouse_wheel_scrolls_tabs
-            && matches!(event.kind, WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_))
-            && matches!(
-                ui_item.as_ref().map(|item| &item.item_type),
-                Some(UIItemType::TabBar(_) | UIItemType::CloseTab(_))
-            );
+        // scrolls the pane right below it, as if the bar were not there.
+        // So does wheeling over the scroll bar
+        let is_wheel = matches!(
+            event.kind,
+            WMEK::VertScrollLines(_) | WMEK::HorzScrollCols(_)
+        );
+        let wheel_to_pane = is_wheel
+            && match ui_item.as_ref().map(|item| &item.item_type) {
+                Some(UIItemType::TabBar(_) | UIItemType::CloseTab(_)) => {
+                    !self.config.mouse_wheel_scrolls_tabs
+                }
+                Some(UIItemType::ScrollBar(_)) => true,
+                _ => false,
+            };
         if wheel_to_pane {
             y_pixel_offset = y_pixel_offset.max(0);
         }
@@ -291,6 +298,7 @@ impl super::TermWindow {
 
     pub fn mouse_leave_impl(&mut self, context: &dyn WindowOps) {
         self.file_sidebar_mouse_over(false, context);
+        self.scroll_bar_mouse_moved(None, context);
         self.current_mouse_event = None;
         self.update_title();
         context.set_cursor(Some(CursorIcon::Default));
@@ -326,62 +334,6 @@ impl super::TermWindow {
         self.dragging.replace((item, start_event));
     }
 
-    fn drag_scroll_thumb(
-        &mut self,
-        item: UIItem,
-        start_event: MouseEvent,
-        event: MouseEvent,
-        context: &dyn WindowOps,
-    ) {
-        let pane = match self.get_active_pane_or_overlay() {
-            Some(pane) => pane,
-            None => return,
-        };
-
-        let dims = pane.get_dimensions();
-        let current_viewport = self.get_viewport(pane.pane_id());
-
-        let tab_bar_height = if self.show_tab_bar {
-            self.tab_bar_pixel_height().unwrap_or(0.)
-        } else {
-            0.
-        };
-        let (top_bar_height, bottom_bar_height) = if self.config.tab_bar_at_bottom {
-            (0.0, tab_bar_height)
-        } else {
-            (tab_bar_height, 0.0)
-        };
-
-        let border = self.get_os_border();
-        let insets = self.content_card_insets(self.dimensions.dpi);
-        let y_offset = top_bar_height + (border.top.get() + insets.top) as f32;
-
-        let from_top = start_event.coords.y.saturating_sub(item.y as isize);
-        let effective_thumb_top = event
-            .coords
-            .y
-            .saturating_sub(y_offset as isize + from_top)
-            .max(0) as usize;
-
-        // Convert thumb top into a row index by reversing the math
-        // in ScrollHit::thumb
-        let row = ScrollHit::thumb_top_to_scroll_top(
-            effective_thumb_top,
-            &*pane,
-            current_viewport,
-            self.dimensions.pixel_height.saturating_sub(
-                y_offset as usize
-                    + border.bottom.get()
-                    + bottom_bar_height as usize
-                    + insets.bottom,
-            ),
-            self.min_scroll_bar_height() as usize,
-        );
-        self.set_viewport(pane.pane_id(), Some(row), dims);
-        context.invalidate();
-        self.dragging.replace((item, start_event));
-    }
-
     fn drag_ui_item(
         &mut self,
         item: UIItem,
@@ -395,8 +347,8 @@ impl super::TermWindow {
             UIItemType::Split(split) => {
                 self.drag_split(item, split, start_event, x, y, context);
             }
-            UIItemType::ScrollThumb => {
-                self.drag_scroll_thumb(item, start_event, event, context);
+            UIItemType::ScrollBar(_) => {
+                self.drag_scroll_bar(item, start_event, event, context);
             }
             UIItemType::Sidebar(_) => {
                 self.drag_file_sidebar(item, start_event, event, context);
@@ -410,7 +362,7 @@ impl super::TermWindow {
     fn mouse_event_ui_item(
         &mut self,
         item: UIItem,
-        pane: Arc<dyn Pane>,
+        _pane: Arc<dyn Pane>,
         _y: i64,
         event: MouseEvent,
         context: &dyn WindowOps,
@@ -420,14 +372,8 @@ impl super::TermWindow {
             UIItemType::TabBar(item) => {
                 self.mouse_event_tab_bar(item, event, context);
             }
-            UIItemType::AboveScrollThumb => {
-                self.mouse_event_above_scroll_thumb(item, pane, event, context);
-            }
-            UIItemType::ScrollThumb => {
-                self.mouse_event_scroll_thumb(item, pane, event, context);
-            }
-            UIItemType::BelowScrollThumb => {
-                self.mouse_event_below_scroll_thumb(item, pane, event, context);
+            UIItemType::ScrollBar(pane_id) => {
+                self.mouse_event_scroll_bar(item, pane_id, event, context);
             }
             UIItemType::Split(split) => {
                 self.mouse_event_split(item, split, event, context);
@@ -709,71 +655,6 @@ impl super::TermWindow {
         context.set_cursor(Some(CursorIcon::Default));
     }
 
-    pub fn mouse_event_above_scroll_thumb(
-        &mut self,
-        _item: UIItem,
-        pane: Arc<dyn Pane>,
-        event: MouseEvent,
-        context: &dyn WindowOps,
-    ) {
-        if let WMEK::Press(MousePress::Left) = event.kind {
-            let dims = pane.get_dimensions();
-            let current_viewport = self.get_viewport(pane.pane_id());
-            // Page up
-            self.set_viewport(
-                pane.pane_id(),
-                Some(
-                    current_viewport
-                        .unwrap_or(dims.physical_top)
-                        .saturating_sub(self.terminal_size.rows.try_into().unwrap()),
-                ),
-                dims,
-            );
-            context.invalidate();
-        }
-        context.set_cursor(Some(CursorIcon::Default));
-    }
-
-    pub fn mouse_event_below_scroll_thumb(
-        &mut self,
-        _item: UIItem,
-        pane: Arc<dyn Pane>,
-        event: MouseEvent,
-        context: &dyn WindowOps,
-    ) {
-        if let WMEK::Press(MousePress::Left) = event.kind {
-            let dims = pane.get_dimensions();
-            let current_viewport = self.get_viewport(pane.pane_id());
-            // Page down
-            self.set_viewport(
-                pane.pane_id(),
-                Some(
-                    current_viewport
-                        .unwrap_or(dims.physical_top)
-                        .saturating_add(self.terminal_size.rows.try_into().unwrap()),
-                ),
-                dims,
-            );
-            context.invalidate();
-        }
-        context.set_cursor(Some(CursorIcon::Default));
-    }
-
-    pub fn mouse_event_scroll_thumb(
-        &mut self,
-        item: UIItem,
-        _pane: Arc<dyn Pane>,
-        event: MouseEvent,
-        context: &dyn WindowOps,
-    ) {
-        if let WMEK::Press(MousePress::Left) = event.kind {
-            // Start a scroll drag
-            // self.scroll_drag_start = Some(from_top);
-            self.dragging = Some((item, event));
-        }
-        context.set_cursor(Some(CursorIcon::Default));
-    }
-
     pub fn mouse_event_split(
         &mut self,
         item: UIItem,
@@ -915,6 +796,12 @@ impl super::TermWindow {
             allow_action,
             event
         );
+
+        match event.kind {
+            WMEK::VertScrollLines(amount) => self.scroll_bar_wheel(&pane, amount > 0),
+            WMEK::Press(_) => self.let_go_of_scroll_bar(),
+            _ => {}
+        }
 
         let dims = pane.get_dimensions();
         let stable_row = self

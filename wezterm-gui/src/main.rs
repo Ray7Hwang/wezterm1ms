@@ -51,7 +51,6 @@ mod resize_increment_calculator;
 mod scripting;
 #[cfg(windows)]
 mod selfextract;
-mod scrollbar;
 mod selection;
 mod shapecache;
 mod spawn;

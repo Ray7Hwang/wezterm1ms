@@ -65,13 +65,14 @@ end
 --   font_zh    終端的中文字型，font_en 沒有中文字形時才用得上：auto（蘋方）、bundled 或家族名
 --   auto_update 有新版本時自己下載安裝，等窗格都空閒了重啟換上（Windows 會彈一次管理員確認）；出廠關（261217）
 --   tab_keys   標籤對應鍵盤 F1–F12：標籤名前加 F1、F2……，Alt+F1… 跳過去，狀態寫給鍵盤讀；出廠關（261218，見第 9 節）
---   tab_line_color_mode 目前標籤下面那條線（壓在終端卡片頂邊上）的顏色：theme 跟隨主題（出廠），custom 用 tab_line_color（261219）
---   tab_line_color 自訂的線顏色，#RRGGBB 之類；切回跟隨主題時留著，再切回自訂不用重填
+--   scroll_bar 捲軸：滑鼠靠近終端右邊才出現的細線，Claude Code、Codex 這類全屏程式裡也能拖；出廠開（261223）
+--   tab_line_color_mode 目前標籤下面那條線（壓在終端卡片頂邊上）和捲軸的顏色：theme 跟隨主題（出廠），custom 用 tab_line_color（261219）
+--   tab_line_color 自訂的顏色，#RRGGBB 之類；切回跟隨主題時留著，再切回自訂不用重填
 -- 檔案不存在或寫錯時用下面的預設值。WEZTERM_THEME_FILE 給測試換檔案，不動真的偏好。
 -- 261213 以前字號也存在這裡（font_size），261214 起改寫在配置檔案裡（見下面），這裡的舊值不再讀
 local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
 local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', opacity = true,
-  font_en = 'bundled', font_zh = 'auto', auto_update = false, tab_keys = false,
+  font_en = 'bundled', font_zh = 'auto', auto_update = false, tab_keys = false, scroll_bar = true,
   tab_line_color_mode = 'theme', tab_line_color = '' }
 
 local function read_prefs()
@@ -862,7 +863,7 @@ pcall(function() config.tab_min_width = 12 end)
 -- 打開“標籤對應 F 鍵”時 F1、F2 畫成圖示前面的小鍵帽（自編譯版的標籤欄自己畫，261218），圖示照樣定寬；
 -- ! ? ✕ 不在槽裡，照舊跟在圖示後面
 pcall(function() config.tab_icon_width = 2 end)
--- 目前標籤下面那條線（壓在終端卡片頂邊上，和標籤一樣寬）：出廠跟隨主題的強調色，
+-- 目前標籤下面那條線（壓在終端卡片頂邊上，和標籤一樣寬）和捲軸的顏色：出廠跟隨主題的強調色，
 -- 設定頁選“自訂”並填了能認的顏色才換（261219）；手改檔案寫錯了也不讓整份配置載入失敗
 if PREFS.tab_line_color_mode == 'custom' and PREFS.tab_line_color ~= ''
     and pcall(wezterm.color.parse, PREFS.tab_line_color) then
@@ -895,7 +896,9 @@ config.inactive_pane_hsb = IS_DARK and { saturation = 0.75, brightness = 0.65 }
 
 -- Fancy 標籤欄必須開著：視窗按鈕、+、側邊欄開關都畫在它上面
 config.use_fancy_tab_bar = true
-config.enable_scroll_bar = false
+-- 捲軸是疊在右邊空白上的一根細線，滑鼠靠近才出現，不佔地方（261223）
+config.enable_scroll_bar = PREFS.scroll_bar
+config.min_scroll_bar_height = '22.5pt'   -- 滑塊最短 30 畫素（96 dpi）
 
 -- =================================================
 -- 5. 啟動器（Alt+M / Option+M）：本機裝了的 shell，加上 WSL、SSH 這些自動列出的
@@ -3310,8 +3313,11 @@ local function settings_state(window)
   table.insert(looks, { kind = 'switch', label = T('Tabs on F1–F12', '標籤對應 F 鍵', '标签对应 F 键'), op = 'tab_keys',
     value = prefs.tab_keys and 'on' or 'off',
     options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
+  table.insert(looks, { kind = 'switch', label = T('Scroll bar', '捲軸', '滚动条'), op = 'scroll_bar',
+    value = prefs.scroll_bar and 'on' or 'off',
+    options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
   local line_custom = prefs.tab_line_color_mode == 'custom'
-  table.insert(looks, { kind = 'choice', label = T('Active tab line', '目前標籤線顏色', '当前标签线颜色'), op = 'tab_line_color_mode',
+  table.insert(looks, { kind = 'choice', label = T('Active tab and scroll bar color', '目前標籤和捲軸顏色', '当前标签和滚动条颜色'), op = 'tab_line_color_mode',
     value = line_custom and 'custom' or 'theme',
     options = { { label = T('Theme', '跟隨主題', '跟随主题'), value = 'theme' }, { label = T('Custom', '自訂', '自定义'), value = 'custom' } } })
   if line_custom then
@@ -3474,13 +3480,21 @@ wezterm.on('sidebar-settings', function(window, pane, request)
         or T('Tabs are no longer numbered F1–F12', '標籤不再對應 F 鍵', '标签不再对应 F 键'))
         or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
+  elseif op == 'scroll_bar' then
+    local on = value == 'on'
+    if on ~= prefs.scroll_bar then
+      local ok, e = save_pref('scroll_bar', on)
+      done(ok, ok and (on and T('Move the mouse to the right edge of the terminal to see it', '滑鼠移到終端右邊，捲軸就會出現', '鼠标移到终端右边，滚动条就会出现')
+        or T('The scroll bar is off', '已關閉捲軸', '已关闭滚动条'))
+        or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
+    end
   elseif op == 'tab_line_color_mode' then
     if (value == 'theme' or value == 'custom') and value ~= prefs.tab_line_color_mode then
       local ok, e = save_pref('tab_line_color_mode', value)
       done(ok, ok and (value == 'custom'
-          and (prefs.tab_line_color ~= '' and (T('Line color: ', '線的顏色：', '线的颜色：') .. prefs.tab_line_color)
+          and (prefs.tab_line_color ~= '' and (T('Color: ', '顏色：', '颜色：') .. prefs.tab_line_color)
             or T('Enter a color below, such as #f2a65a', '在下面填一個顏色，例如 #f2a65a', '在下面填一个颜色，例如 #f2a65a'))
-          or T('The line follows the theme', '線的顏色跟隨主題', '线的颜色跟随主题'))
+          or T('The color follows the theme', '顏色跟隨主題', '颜色跟随主题'))
         or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'tab_line_color' then
@@ -3491,7 +3505,7 @@ wezterm.on('sidebar-settings', function(window, pane, request)
       done(false, string.format(T('%s is not a color. Use #RRGGBB, such as #f2a65a', '%s 不是顏色，請填 #RRGGBB，例如 #f2a65a', '%s 不是颜色，请填 #RRGGBB，例如 #f2a65a'), color))
     elseif color ~= prefs.tab_line_color then
       local ok, e = save_pref('tab_line_color', color)
-      done(ok, ok and (T('Line color: ', '線的顏色：', '线的颜色：') .. color) or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
+      done(ok, ok and (T('Color: ', '顏色：', '颜色：') .. color) or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'make_config' then
     local path = wezterm.home_dir .. '/.wezterm.lua'
