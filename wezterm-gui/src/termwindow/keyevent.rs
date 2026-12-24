@@ -435,6 +435,7 @@ impl super::TermWindow {
                             && self.pane_state(pane.pane_id()).overlay.is_none()
                         {
                             self.maybe_scroll_to_bottom_for_input(&pane);
+                            self.scroll_bar_key(&pane, term_key, tw_raw_modifiers);
                         }
                         if is_down
                             && self.config.hide_mouse_cursor_when_typing
@@ -751,6 +752,7 @@ impl super::TermWindow {
                         && self.pane_state(pane.pane_id()).overlay.is_none()
                     {
                         self.maybe_scroll_to_bottom_for_input(&pane);
+                        self.scroll_bar_key(&pane, key, modifiers);
                     }
                     if window_key.key_is_down
                         && self.config.hide_mouse_cursor_when_typing

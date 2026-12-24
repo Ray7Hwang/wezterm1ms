@@ -3022,6 +3022,9 @@ impl TermWindow {
                 } else if let Key::Code(key) = self.win_key_code_to_termwiz_key_code(&resolved) {
                     pane.key_down(key, mods)?;
                 }
+                if let Key::Code(key) = self.win_key_code_to_termwiz_key_code(&resolved) {
+                    self.scroll_bar_key(&pane, key, mods);
+                }
             }
             Hide => {
                 if let Some(w) = window.as_ref() {
@@ -3723,6 +3726,7 @@ impl TermWindow {
         };
 
         let mut state = self.pane_state(pane_id);
+        let was = state.viewport.unwrap_or(dims.physical_top);
         if pos != state.viewport {
             state.viewport = pos;
 
@@ -3736,11 +3740,15 @@ impl TermWindow {
                 }
             }
         }
+        drop(state);
+        if pos.unwrap_or(dims.physical_top) != was {
+            self.scroll_bar_viewport_moved(pane_id);
+        }
         self.window.as_ref().unwrap().invalidate();
     }
 
     fn maybe_scroll_to_bottom_for_input(&mut self, pane: &Arc<dyn Pane>) {
-        self.let_go_of_scroll_bar();
+        self.scroll_bar_input(pane);
         if self.config.scroll_to_bottom_on_input {
             self.scroll_to_bottom(pane);
         }
@@ -3752,7 +3760,11 @@ impl TermWindow {
     }
 
     fn scroll_to_bottom(&mut self, pane: &Arc<dyn Pane>) {
-        self.pane_state(pane.pane_id()).viewport = None;
+        let pane_id = pane.pane_id();
+        let was = self.pane_state(pane_id).viewport.take();
+        if was.map_or(false, |top| top != pane.get_dimensions().physical_top) {
+            self.scroll_bar_viewport_moved(pane_id);
+        }
     }
 
     fn get_active_pane_no_overlay(&self) -> Option<Arc<dyn Pane>> {

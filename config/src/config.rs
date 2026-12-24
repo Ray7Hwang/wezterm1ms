@@ -678,8 +678,9 @@ pub struct Config {
     pub hide_tab_bar_if_only_one_tab: bool,
 
     /// A thin scroll bar over the right edge of the terminal, that is only
-    /// there while the mouse is near it. Its color is active_tab_line_color,
-    /// or the accent color of the theme (261223)
+    /// there while the mouse is near it, and for a while after the user
+    /// scrolled. Its color is active_tab_line_color, or the accent color of
+    /// the theme (261223)
     #[dynamic(default)]
     pub enable_scroll_bar: bool,
 

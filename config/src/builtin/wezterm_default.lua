@@ -65,7 +65,7 @@ end
 --   font_zh    終端的中文字型，font_en 沒有中文字形時才用得上：auto（蘋方）、bundled 或家族名
 --   auto_update 有新版本時自己下載安裝，等窗格都空閒了重啟換上（Windows 會彈一次管理員確認）；出廠關（261217）
 --   tab_keys   標籤對應鍵盤 F1–F12：標籤名前加 F1、F2……，Alt+F1… 跳過去，狀態寫給鍵盤讀；出廠關（261218，見第 9 節）
---   scroll_bar 捲軸：滑鼠靠近終端右邊才出現的細線，Claude Code、Codex 這類全屏程式裡也能拖；出廠開（261223）
+--   scroll_bar 捲軸：滑鼠靠近終端右邊、或自己捲動時才出現的細線，程式輸出的捲屏不算；Claude Code、Codex 這類全屏程式裡也能拖；出廠開（261223）
 --   tab_line_color_mode 目前標籤下面那條線（壓在終端卡片頂邊上）和捲軸的顏色：theme 跟隨主題（出廠），custom 用 tab_line_color（261219）
 --   tab_line_color 自訂的顏色，#RRGGBB 之類；切回跟隨主題時留著，再切回自訂不用重填
 --   program_clipboard 允許程式經終端寫剪貼簿（OSC 52）；出廠開，關掉後 SSH 裡的 vim、tmux 複製不到本機，自己劃選、按鍵複製照舊（261223）
@@ -902,7 +902,7 @@ config.inactive_pane_hsb = IS_DARK and { saturation = 0.75, brightness = 0.65 }
 
 -- Fancy 標籤欄必須開著：視窗按鈕、+、側邊欄開關都畫在它上面
 config.use_fancy_tab_bar = true
--- 捲軸是疊在右邊空白上的一根細線，滑鼠靠近才出現，不佔地方（261223）
+-- 捲軸是疊在右邊空白上的一根細線，滑鼠靠近或自己捲動時才出現，不佔地方（261223）
 config.enable_scroll_bar = PREFS.scroll_bar
 config.min_scroll_bar_height = '22.5pt'   -- 滑塊最短 30 畫素（96 dpi）
 

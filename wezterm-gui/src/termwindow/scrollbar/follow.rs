@@ -263,7 +263,8 @@ impl View {
         }
     }
 
-    fn scrolled(&mut self, shift: &Shift, old: &[Row], new: &[Row]) {
+    /// False when it was the input box that got taller or shorter
+    fn scrolled(&mut self, shift: &Shift, old: &[Row], new: &[Row]) -> bool {
         let n = new.len();
         let was_at_bottom = self.at_bottom();
         let moved_along: HashSet<Row> = (0..n)
@@ -288,7 +289,7 @@ impl View {
             self.region.end = end.clamp(self.region.start as isize + 1, n as isize) as usize;
             self.pos += shift.by;
             self.store(new);
-            return;
+            return false;
         }
 
         let mut start = 0;
@@ -333,6 +334,21 @@ impl View {
             // More output, or what it was taken for: this is the end now
             self.seen.end = self.end();
         }
+        true
+    }
+
+    /// A key for a page took it to other rows before it ever scrolled: what
+    /// stayed at the top and at the bottom is what doesn't scroll
+    fn paged(&mut self, up: bool, old: &[Row], new: &[Row]) {
+        let n = new.len();
+        let same = |i: &usize| old[*i] == new[*i];
+        let start = (0..n).take_while(same).count();
+        let end = n - (0..n).rev().take_while(same).count();
+        self.region = if start <= MAX_HEADER { start } else { 0 }..end;
+        self.moved = true;
+        self.seen = self.first()..self.end();
+        self.kept.truncate(self.seen.end);
+        self.jumped(up, new);
     }
 
     /// The input box and such are where they were: it isn't a menu
@@ -424,6 +440,13 @@ struct Wheel {
     pos: isize,
 }
 
+/// The user did something that may scroll the program
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    up: bool,
+    at: Instant,
+}
+
 #[derive(Debug)]
 pub struct Follow {
     cols: usize,
@@ -439,6 +462,12 @@ pub struct Follow {
     wheel: Option<Wheel>,
     /// Which way the wheel was turned last, by the user or for the user
     turned: Option<(bool, Instant)>,
+    /// That was a key for a page or more
+    by_page: bool,
+    /// What the user did last, until the program scrolls that way
+    asked: Option<Asked>,
+    /// It did, see take_answer()
+    answered: bool,
     /// How many times it went too far to follow
     pub jumps: usize,
     /// Rows that the program scrolls by for a notch of the wheel, once known
@@ -459,6 +488,9 @@ impl Follow {
             lost_loose: false,
             wheel: None,
             turned: None,
+            by_page: false,
+            asked: None,
+            answered: false,
             jumps: 0,
             rows_per_notch: None,
             most_per_notch: 1.,
@@ -480,49 +512,58 @@ impl Follow {
         }
         let old = std::mem::replace(&mut self.screen, screen);
         if old != self.screen {
-            self.changed(&old, now);
+            let by = self.changed(&old, now);
+            if self.is_asked(by, now) {
+                self.asked = None;
+                self.answered = true;
+            }
         }
         self.check_wheel(now);
     }
 
-    fn changed(&mut self, old: &[Row], now: Instant) {
+    /// Gives how many rows further down in the output the screen is now
+    fn changed(&mut self, old: &[Row], now: Instant) -> isize {
+        let was = self.view.pos;
         let shift = find_shift(old, &self.screen);
         if !self.lost {
             match shift {
                 Some(shift) if self.view.moved || !is_loose(old) => {
-                    self.view.scrolled(&shift, old, &self.screen);
-                    return;
+                    let scrolled = self.view.scrolled(&shift, old, &self.screen);
+                    return if scrolled { shift.by } else { 0 };
                 }
                 _ if is_similar(old, &self.screen)
                     && (self.view.moved || !has_outgrown(old, &self.screen)) =>
                 {
                     self.view.store(&self.screen);
-                    return;
+                    return 0;
                 }
                 _ => {}
             }
         }
         if self.view.find(&self.screen) {
             self.lost = false;
-            return;
+            return self.view.pos - was;
         }
         if let Some(mut earlier) = self.earlier.take() {
             if earlier.region.end <= self.screen.len() && earlier.find(&self.screen) {
                 self.view = earlier;
                 self.lost = false;
-                return;
+                return 0;
             }
             self.earlier = Some(earlier);
         }
         if let Some((up, _)) = self.turned {
-            if !self.lost
-                && self.view.moved
-                && self.is_turning(now)
-                && self.view.has_same_foot(old, &self.screen)
-            {
-                self.view.jumped(up, &self.screen);
-                self.jumps += 1;
-                return;
+            if !self.lost && self.is_turning(now) {
+                if !self.view.moved && self.by_page {
+                    self.view.paged(up, old, &self.screen);
+                    self.jumps += 1;
+                    return self.view.pos - was;
+                }
+                if self.view.moved && self.view.has_same_foot(old, &self.screen) {
+                    self.view.jumped(up, &self.screen);
+                    self.jumps += 1;
+                    return self.view.pos - was;
+                }
             }
         }
         if !self.lost {
@@ -537,6 +578,11 @@ impl Follow {
             self.lost_loose = false;
         }
         if let Some(shift) = shift {
+            if self.is_asked(shift.by, now) {
+                self.resume_with(old);
+                self.view.scrolled(&shift, old, &self.screen);
+                return shift.by;
+            }
             self.lost_moved += shift.by.abs();
             if self.lost_moved >= (self.screen.len() as isize / 3).max(3) {
                 self.resume_here();
@@ -548,15 +594,60 @@ impl Follow {
             // nothing for the mouse to get near to.
             self.resume_here();
         }
+        0
+    }
+
+    /// The user did something that may scroll the program: a turn of the
+    /// wheel, or a key. Whether it did is told by the screen.
+    pub fn ask(&mut self, up: bool, now: Instant) {
+        self.asked = Some(Asked { up, at: now });
+    }
+
+    /// The same with a key for a page or more, which may leave none of the
+    /// rows on the screen
+    pub fn ask_for_page(&mut self, up: bool, now: Instant) {
+        self.resume_here();
+        self.turned(up, now);
+        self.by_page = true;
+        self.ask(up, now);
+    }
+
+    /// Whether the output moved by so many rows because of the user. It does
+    /// on its own too, as there is more of it: what the user did counts only
+    /// for a moment, once, and for the way it goes.
+    fn is_asked(&self, by: isize, now: Instant) -> bool {
+        self.asked.map_or(false, |asked| {
+            by != 0 && (by < 0) == asked.up && now.saturating_duration_since(asked.at) <= ANSWER
+        })
+    }
+
+    /// Whether the user scrolled it since this was asked last
+    pub fn take_answer(&mut self) -> bool {
+        std::mem::take(&mut self.answered)
+    }
+
+    /// There is nothing further down, give or take a few rows
+    pub fn at_bottom(&self) -> bool {
+        self.view.at_bottom()
+    }
+
+    /// The same to the row: a notch of the wheel may be no more than SLACK
+    pub fn at_last_row(&self) -> bool {
+        self.view.below == 0 && self.view.end() >= self.view.seen.end
     }
 
     /// Follows what is on the screen now, when that is something else
     pub fn resume_here(&mut self) {
-        if !self.lost {
-            return;
+        if self.lost {
+            let screen = std::mem::take(&mut self.screen);
+            self.resume_with(&screen);
+            self.screen = screen;
         }
+    }
+
+    fn resume_with(&mut self, screen: &[Row]) {
         self.lost = false;
-        let mut view = View::new(&self.screen);
+        let mut view = View::new(screen);
         view.moved = false;
         if self.lost_loose {
             view.above = self.lost_moved;
@@ -611,6 +702,7 @@ impl Follow {
     /// that way
     pub fn turned(&mut self, up: bool, now: Instant) {
         self.turned = Some((up, now));
+        self.by_page = false;
     }
 
     pub fn is_turning(&self, now: Instant) -> bool {
@@ -981,5 +1073,81 @@ mod test {
             f.update(100, screen, now);
         }
         assert_eq!((f.pos(), f.extent()), before);
+    }
+
+    /// Whether it counts as scrolled by the user after the program did something
+    fn answer(f: &mut Follow, program: &Program, now: Instant) -> bool {
+        f.update(100, program.screen(), now);
+        f.take_answer()
+    }
+
+    #[test]
+    fn output_is_not_the_user_scrolling() {
+        let now = Instant::now();
+        let mut program = Program::new(200, 40, 6);
+        let mut f = follow(&program);
+        for n in [1, 3, 10, 100] {
+            program.print(n);
+            assert!(!answer(&mut f, &program, now), "{}", n);
+        }
+        // The user scrolls up while there is more output
+        f.ask(true, now);
+        program.print(1);
+        assert!(!answer(&mut f, &program, now));
+        program.scroll(-3);
+        assert!(answer(&mut f, &program, now));
+        assert!(!answer(&mut f, &program, now));
+        assert!(f.at_bottom() && !f.at_last_row());
+        // Once is once
+        program.scroll(-3);
+        assert!(!answer(&mut f, &program, now));
+        // What comes a while after has nothing to do with it
+        f.ask(false, now);
+        program.scroll(3);
+        assert!(!answer(&mut f, &program, now + ANSWER * 2));
+    }
+
+    #[test]
+    fn a_key_for_a_page_as_the_first() {
+        let now = Instant::now();
+        // By half of the rows, all but one, and more than there are
+        for page in [17, 33, 34, 60] {
+            let mut program = Program::new(500, 40, 6);
+            let mut f = follow(&program);
+            f.ask_for_page(true, now);
+            program.scroll(-page);
+            assert!(answer(&mut f, &program, now), "{}", page);
+            assert_eq!(f.region(), 0..34, "{}", page);
+            let extent = f.extent().unwrap();
+            assert!(extent.above + extent.view < extent.total, "{:?}", extent);
+            f.ask_for_page(false, now);
+            program.scroll(page);
+            assert!(answer(&mut f, &program, now), "{}", page);
+            assert!(f.at_last_row(), "{}", page);
+        }
+    }
+
+    #[test]
+    fn a_key_that_does_not_scroll() {
+        let now = Instant::now();
+        let mut program = Program::new(20, 40, 6);
+        let mut f = follow(&program);
+        for _ in 0..100 {
+            program.print(1);
+            f.update(100, program.screen(), now);
+        }
+        // The input box gets taller, and shorter again
+        for (foot, up) in [(14, false), (6, true)] {
+            f.ask(up, now);
+            program.foot = foot;
+            program.scroll(1000);
+            assert!(!answer(&mut f, &program, now), "{}", foot);
+        }
+        // A menu comes, and goes again
+        f.ask(true, now);
+        let menu = (0..40).map(|i| hash_row(&format!("menu {i}"))).collect();
+        f.update(100, menu, now);
+        assert!(!f.take_answer());
+        assert!(!answer(&mut f, &program, now));
     }
 }
