@@ -177,6 +177,7 @@ impl super::TermWindow {
             return;
         }
         let pane_id = pane.pane_id();
+        self.note_cursor(pane);
         let extend_later = self.pane_state(pane_id).extend_later.take();
         if let Some(mode) = extend_later {
             self.extend_selection_at_mouse_cursor(mode, pane);

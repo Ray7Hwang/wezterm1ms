@@ -522,7 +522,8 @@ pub struct Press {
     screen_row: i64,
     viewport: Option<StableRowIndex>,
 
-    /// Programs that show the cursor hide it while they draw
+    /// Whether the cursor was seen since then. Programs that show it hide it
+    /// while they draw, which may be right when the button goes down.
     cursor_shown: bool,
 
     row: StableRowIndex,
@@ -667,7 +668,15 @@ impl super::TermWindow {
         }
     }
 
-    /// Whether the program, which showed the cursor when the left button went
+    /// Called for each frame, and for each step of a drag
+    pub fn note_cursor(&self, pane: &Arc<dyn Pane>) {
+        if let Some(press) = self.pane_state(pane.pane_id()).press.as_mut() {
+            press.cursor_shown |=
+                pane.get_cursor_position().visibility == CursorVisibility::Visible;
+        }
+    }
+
+    /// Whether the program, which showed the cursor since the left button went
     /// down, hides it now, as when it is halfway through drawing
     pub fn is_drawing(&self, pane: &Arc<dyn Pane>) -> bool {
         self.pane_state(pane.pane_id())
