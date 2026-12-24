@@ -404,8 +404,9 @@ config.allow_win32_input_mode = false
 
 config.scrollback_lines = 10000
 config.audible_bell = 'Disabled'
--- 自編譯版，不去 GitHub 查官方新版本
-config.check_for_updates = false
+-- 啟動後和每天各查一次 wezterm1ms 自己的發佈頁（不是官方的），只有查到了才會提示和自動更新。
+-- 以前這裡是 false（那時查的是官方版本），自己的更新功能做好後沒改，“自動更新”一直不會自己查（261224）
+config.check_for_updates = true
 config.warn_about_missing_glyphs = false
 
 -- =================================================

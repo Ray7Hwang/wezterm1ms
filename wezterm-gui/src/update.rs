@@ -5,7 +5,8 @@
 //! day (`check_for_updates`, `check_for_updates_interval_seconds`), and
 //! writes what it found to DATA_DIR/update.json. The settings (Lua) show it,
 //! the sidebar puts a dot on its gear and its button in the tab bar, and a
-//! notification says it once for each new version.
+//! notification says it once for each new version. When the check fails, it
+//! tries again an hour later.
 //!
 //! Whether the latest release is newer is asked of GitHub: our version ends
 //! with the commit it was built from, and the comparison of that commit
@@ -651,6 +652,9 @@ pub fn load_last_state() {
     );
 }
 
+/// How long after a check that failed (no network) the next one is
+const RETRY: Duration = Duration::from_secs(3600);
+
 fn update_checker() {
     remove_leftovers();
     let interval = Duration::from_secs(
@@ -671,6 +675,7 @@ fn update_checker() {
 
     let my_sock = config::RUNTIME_DIR.join(format!("gui-sock-{}", unsafe { libc::getpid() }));
     loop {
+        let mut wait = interval;
         if configuration().check_for_updates {
             match check() {
                 Ok((mut state, _)) => {
@@ -693,10 +698,13 @@ fn update_checker() {
                         write_state(&state);
                     }
                 }
-                Err(err) => log::info!("checking for updates: {err}"),
+                Err(err) => {
+                    log::info!("checking for updates: {err}");
+                    wait = interval.min(RETRY);
+                }
             }
         }
-        std::thread::sleep(interval);
+        std::thread::sleep(wait);
     }
 }
 
