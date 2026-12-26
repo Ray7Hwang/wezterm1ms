@@ -20,7 +20,7 @@ use raw_window_handle::{
 };
 use shared_library::shared_library;
 use std::any::Any;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::convert::TryInto;
 use std::ffi::OsString;
@@ -102,6 +102,12 @@ lazy_static! {
     static ref TITLE_FONT: Mutex<Option<parameters::FontAndSize>> = Mutex::new(None);
 }
 
+thread_local! {
+    /// While a frame is painted ahead, see paint_ahead: the window, and
+    /// where on the screen its content will be
+    static COMING: Cell<Option<(HWND, ScreenPoint)>> = const { Cell::new(None) };
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Ord, PartialOrd)]
 pub(crate) struct HWindow(HWND);
 unsafe impl Send for HWindow {}
@@ -119,6 +125,9 @@ pub(crate) struct WindowInner {
     scroll: ScrollAccumulator,
 
     last_size: Option<Dimensions>,
+    /// What last_size was reported with ahead of the window having it, see
+    /// paint_ahead
+    state_ahead: Option<WindowState>,
     in_size_move: bool,
     dead_pending: Option<(Modifiers, u32)>,
     saved_placement: Option<WINDOWPLACEMENT>,
@@ -840,6 +849,7 @@ impl Window {
             scroll: ScrollAccumulator::default(),
             keyboard_info: KeyboardLayoutInfo::new(),
             last_size: None,
+            state_ahead: None,
             in_size_move: false,
             dead_pending: None,
             saved_placement: None,
@@ -1438,6 +1448,11 @@ impl WindowOps for Window {
     fn content_position(&self) -> Option<ScreenPoint> {
         let hwnd = self.0 .0;
         let mut origin = POINT { x: 0, y: 0 };
+        if let Some((coming, position)) = COMING.get() {
+            if coming == hwnd {
+                return Some(position);
+            }
+        }
         // A minimized window is parked far off screen
         if unsafe { IsIconic(hwnd) != 0 || ClientToScreen(hwnd, &mut origin) == 0 } {
             return None;
@@ -1722,9 +1737,67 @@ unsafe fn wm_nccalcsize(hwnd: HWND, _msg: UINT, wparam: WPARAM, lparam: LPARAM) 
                 requested_client_rect.top += frame_y + padding;
             }
         }
+
+        let content = *requested_client_rect;
+        drop(inner);
+        paint_ahead(hwnd, &content);
     }
 
     Some(0)
+}
+
+/// Windows asked how much of the size that the window is about to have is
+/// for its content. That is the time to paint it: while painting takes its
+/// time, the window is still there as it was, and once it has the new size
+/// the frame only has to be presented (wm_size). Painting it only then left
+/// the last frame in the window of the new size for a moment, with what is
+/// behind the window in the rest of it.
+unsafe fn paint_ahead(hwnd: HWND, content: &RECT) {
+    let Some(inner) = rc_from_hwnd(hwnd) else {
+        return;
+    };
+    let Ok(mut inner) = inner.try_borrow_mut() else {
+        return;
+    };
+    let Some(egl) = inner.egl.clone().filter(|egl| egl.can_draw_ahead()) else {
+        return;
+    };
+    let (width, height) = (rect_width(content), rect_height(content));
+    if width <= 0 || height <= 0 || IsWindowVisible(hwnd) == 0 || IsIconic(hwnd) != 0 {
+        return;
+    }
+    let dimensions = Dimensions {
+        pixel_width: width as usize,
+        pixel_height: height as usize,
+        dpi: inner.get_effective_dpi(),
+    };
+    match inner.last_size {
+        Some(last) if last != dimensions && last.dpi == dimensions.dpi => {}
+        _ => return,
+    }
+
+    inner.last_size.replace(dimensions);
+    inner.set_ime_window_position(Rect::default());
+    let window_state = get_window_state(hwnd);
+    inner.state_ahead.replace(window_state);
+    let position = ScreenPoint::new(content.left as isize, content.top as isize);
+    COMING.set(Some((hwnd, position)));
+    let drawn = egl.draw_ahead((width as u32, height as u32), || {
+        let live_resizing = inner.in_size_move;
+        inner.events.dispatch(WindowEvent::Resized {
+            dimensions,
+            window_state,
+            live_resizing,
+        });
+        inner.events.dispatch(WindowEvent::NeedRepaint);
+    });
+    COMING.set(None);
+    if drawn {
+        // The window gets its size and the frame is presented one after the
+        // other. If the screen is refreshed in between, that shows, so begin
+        // when it just was.
+        winapi::um::dwmapi::DwmFlush();
+    }
 }
 
 unsafe fn wm_nchittest(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
@@ -2141,12 +2214,33 @@ unsafe fn wm_size(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> O
 
     if let Some(inner) = rc_from_hwnd(hwnd) {
         let mut inner = inner.borrow_mut();
+        let presented = inner
+            .egl
+            .as_ref()
+            .map_or(false, |egl| egl.present_waiting_frame());
+        let state_ahead = inner.state_ahead.take();
+        // Whether it is full screen shows only once it has the size
+        if matches!(state_ahead, Some(state) if state != get_window_state(hwnd)) {
+            inner.last_size.take();
+        }
         should_paint = inner.check_and_call_resize_if_needed();
+        // The size was reported ahead, but no frame came of it
+        should_paint |= state_ahead.is_some() && !presented;
         should_pump = inner.in_size_move;
+        if presented && !should_paint {
+            drop(inner);
+            if should_pump {
+                crate::spawn::SPAWN_QUEUE.run();
+            }
+            return None;
+        }
     }
 
     if should_paint {
-        wm_paint(hwnd, 0, 0, 0)?;
+        // Not when the next frame is due: until this one is there, Windows
+        // shows the last one in the window of the new size, and what is
+        // behind the window in the rest of it
+        paint(hwnd, true)?;
         if should_pump {
             crate::spawn::SPAWN_QUEUE.run();
         }
@@ -2186,10 +2280,14 @@ unsafe fn wm_kill_focus(
 }
 
 unsafe fn wm_paint(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
+    paint(hwnd, false)
+}
+
+unsafe fn paint(hwnd: HWND, at_once: bool) -> Option<LRESULT> {
     let inner = rc_from_hwnd(hwnd)?;
     let mut inner = inner.borrow_mut();
 
-    if inner.paint_throttled {
+    if inner.paint_throttled && !at_once {
         // It is invalidated again when the next frame is due. Until then
         // Windows would go on asking for it, and keep a core busy.
         ValidateRect(hwnd, null());

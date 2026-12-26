@@ -1,9 +1,13 @@
 use crate::resize_increment_calculator::ResizeIncrementCalculator;
+use crate::termwindow::TermWindowNotif;
 use crate::utilsprites::RenderMetrics;
 use ::window::{Dimensions, ResizeIncrement, Window, WindowOps, WindowState};
 use config::{ConfigHandle, DimensionContext};
+use mux::pane::{CachePolicy, PaneId};
 use mux::Mux;
+use smol::Timer;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 use wezterm_font::FontConfiguration;
 use wezterm_term::TerminalSize;
 
@@ -19,7 +23,150 @@ pub enum ScaleChange {
     Relative(f64),
 }
 
+/// How long the window has to keep its size before the terminals get it
+const SETTLED_AFTER: Duration = Duration::from_millis(50);
+/// The same for a size that comes alone, such as when it is maximized: long
+/// enough for programs that restore a window first, and size it then
+const SETTLED_AFTER_ONE: Duration = Duration::from_millis(25);
+/// It comes alone when there was none for this long
+const ALONE_AFTER: Duration = Duration::from_millis(300);
+/// How long a program gets to draw its screen again for a new size
+const REDRAWN_WITHIN: Duration = Duration::from_millis(120);
+/// It is done with that when it has been quiet for this long
+const REDRAWN_AFTER: Duration = Duration::from_millis(12);
+
+/// While the window is being resized, by its edges or by another program,
+/// the tab bar and the sidebar follow, but the terminals wait for the size
+/// that it ends up with. To follow every step, the lines are wrapped again
+/// and the programs draw everything again each time, for sizes that are gone
+/// before they are done: all that flickers. For the last size, too, nothing
+/// is painted before the program has had the time to draw its screen again,
+/// so that what is seen goes from the old picture to the new one.
+#[derive(Debug, Default)]
+pub struct ResizeInSteps {
+    /// The size for the terminals, and when they get it
+    waiting: Option<(TerminalSize, Instant)>,
+    /// When the window last got another size
+    last: Option<Instant>,
+    /// They have it. Nothing is painted until the first time, which is
+    /// never after the second one.
+    held: Option<(Instant, Instant)>,
+    /// A frame was asked for meanwhile
+    frame_due: bool,
+}
+
 impl super::TermWindow {
+    fn resize_terminals(&mut self, size: TerminalSize) {
+        self.resize_in_steps.waiting.take();
+        self.terminal_size = size;
+        if let Some(window) = Mux::get().get_window(self.mux_window_id) {
+            for tab in window.iter_tabs() {
+                tab.resize(size);
+            }
+        }
+        self.resize_overlays();
+    }
+
+    /// `live`: by its edges, so there is more to come
+    fn resize_terminals_once_settled(&mut self, size: TerminalSize, live: bool) {
+        let now = Instant::now();
+        let last = self.resize_in_steps.last.replace(now);
+        let alone = !live && last.map_or(true, |last| now - last > ALONE_AFTER);
+        let due = now
+            + if alone {
+                SETTLED_AFTER_ONE
+            } else {
+                SETTLED_AFTER
+            };
+        // The window has another size again: that has to be seen
+        self.release_frames();
+        if self.resize_in_steps.waiting.replace((size, due)).is_none() {
+            self.check_resize_at(due);
+        }
+    }
+
+    fn check_resize_at(&self, due: Instant) {
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        promise::spawn::spawn(async move {
+            Timer::at(due).await;
+            window.notify(TermWindowNotif::Apply(Box::new(|tw| tw.check_resize())));
+        })
+        .detach();
+    }
+
+    fn check_resize(&mut self) {
+        let now = Instant::now();
+        if let Some((size, due)) = self.resize_in_steps.waiting {
+            if now < due {
+                self.check_resize_at(due);
+                return;
+            }
+            let redraws = size != self.terminal_size && self.program_may_redraw();
+            self.resize_terminals(size);
+            self.update_title();
+            if let Some(modal) = self.get_modal() {
+                modal.reconfigure(self);
+            }
+            self.emit_window_event("window-resized", None);
+            if redraws {
+                let latest = now + REDRAWN_WITHIN;
+                self.resize_in_steps.held.replace((latest, latest));
+                self.check_resize_at(latest);
+            }
+            if let Some(window) = self.window.as_ref() {
+                window.invalidate();
+            }
+        } else if matches!(self.resize_in_steps.held, Some((until, _)) if now >= until) {
+            self.release_frames();
+        }
+    }
+
+    /// Whether something other than a shell is on screen: a shell at its
+    /// prompt leaves what is there to the terminal
+    fn program_may_redraw(&mut self) -> bool {
+        self.get_panes_to_render().iter().any(|pos| {
+            match pos
+                .pane
+                .get_foreground_process_name(CachePolicy::AllowStale)
+            {
+                Some(name) => {
+                    !mux::localpane::is_shell_name(name.rsplit(['/', '\\']).next().unwrap_or(&name))
+                }
+                None => true,
+            }
+        })
+    }
+
+    /// Whether to leave the last frame on screen for now
+    pub fn hold_frame(&mut self) -> bool {
+        let held = matches!(self.resize_in_steps.held, Some((until, _)) if Instant::now() < until);
+        self.resize_in_steps.frame_due |= held;
+        held
+    }
+
+    fn release_frames(&mut self) {
+        self.resize_in_steps.held.take();
+        if std::mem::take(&mut self.resize_in_steps.frame_due) {
+            if let Some(window) = self.window.as_ref() {
+                window.invalidate();
+            }
+        }
+    }
+
+    /// The program is drawing: the frame waits only until it is done
+    pub fn output_while_frame_is_held(&mut self, pane_id: PaneId) {
+        let Some((_, latest)) = self.resize_in_steps.held else {
+            return;
+        };
+        if self.is_pane_visible(pane_id) {
+            let until = (Instant::now() + REDRAWN_AFTER).min(latest);
+            self.resize_in_steps.held.replace((until, latest));
+            self.check_resize_at(until);
+        }
+    }
+
     pub fn resize(
         &mut self,
         dimensions: Dimensions,
@@ -55,6 +202,14 @@ impl super::TermWindow {
 
         if let Some(webgpu) = self.webgpu.as_mut() {
             webgpu.resize(dimensions);
+        }
+
+        if cfg!(windows) && self.dimensions.dpi == dimensions.dpi && self.has_painted {
+            self.apply_dimensions_impl(&dimensions, None, window, Some(live_resizing));
+            if let Some(modal) = self.get_modal() {
+                modal.reconfigure(self);
+            }
+            return;
         }
 
         // For simple, user-interactive resizes where the dpi doesn't change,
@@ -131,8 +286,20 @@ impl super::TermWindow {
     pub fn apply_dimensions(
         &mut self,
         dimensions: &Dimensions,
+        scale_changed_cells: Option<RowsAndCols>,
+        window: &Window,
+    ) {
+        self.apply_dimensions_impl(dimensions, scale_changed_cells, window, None);
+    }
+
+    /// `in_steps`: more sizes may follow, see ResizeInSteps; and whether they
+    /// are sure to, as the window is being resized by its edges
+    fn apply_dimensions_impl(
+        &mut self,
+        dimensions: &Dimensions,
         mut scale_changed_cells: Option<RowsAndCols>,
         window: &Window,
+        in_steps: Option<bool>,
     ) {
         log::trace!(
             "apply_dimensions {:?} scale_changed_cells {:?}. window_state {:?}",
@@ -297,15 +464,11 @@ impl super::TermWindow {
 
         log::trace!("apply_dimensions computed size {:?}, dims {:?}", size, dims);
 
-        self.terminal_size = size;
-
-        let mux = Mux::get();
-        if let Some(window) = mux.get_window(self.mux_window_id) {
-            for tab in window.iter_tabs() {
-                tab.resize(size);
-            }
-        };
-        self.resize_overlays();
+        if let Some(live) = in_steps {
+            self.resize_terminals_once_settled(size, live);
+        } else {
+            self.resize_terminals(size);
+        }
         self.invalidate_fancy_tab_bar();
         self.update_title();
 

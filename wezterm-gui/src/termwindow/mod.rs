@@ -431,6 +431,9 @@ pub struct TermWindow {
     pub window_state: WindowState,
     pub resizes_pending: usize,
     is_repaint_pending: bool,
+    resize_in_steps: resize::ResizeInSteps,
+    /// Something is on screen
+    has_painted: bool,
     /// Set once the GPU context of this window was found lost and a
     /// replacement window has been requested; see recover_from_lost_context
     gpu_context_lost: bool,
@@ -804,6 +807,8 @@ impl TermWindow {
             window_state: WindowState::default(),
             resizes_pending: 0,
             is_repaint_pending: false,
+            resize_in_steps: Default::default(),
+            has_painted: false,
             gpu_context_lost: false,
             pending_scale_changes: LinkedList::new(),
             terminal_size,
@@ -1136,6 +1141,8 @@ impl TermWindow {
             WindowEvent::NeedRepaint => {
                 if self.resizes_pending > 0 {
                     self.is_repaint_pending = true;
+                    Ok(true)
+                } else if self.hold_frame() {
                     Ok(true)
                 } else if self.webgpu.is_some() {
                     self.do_paint_webgpu()
@@ -1625,6 +1632,7 @@ impl TermWindow {
     }
 
     fn mux_pane_output_event(&mut self, pane_id: PaneId) {
+        self.output_while_frame_is_held(pane_id);
         metrics::histogram!("mux.pane_output_event.rate").record(1.);
         let visible = self.is_pane_visible(pane_id);
         if self.show_scroll_bar {

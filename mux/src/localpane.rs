@@ -21,6 +21,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::convert::TryInto;
 use std::io::{Result as IoResult, Write};
 use std::ops::Range;
+#[cfg(windows)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use termwiz::escape::csi::{Sgr, CSI};
@@ -54,8 +56,51 @@ enum ProcessState {
 
 struct CachedProcInfo {
     root: LocalProcessInfo,
+    /// Taken before looking at the processes, so that it is never newer
+    /// than what was seen
     updated: Instant,
     foreground: LocalProcessInfo,
+}
+
+impl CachedProcInfo {
+    fn fetch(pid: u32) -> Option<Self> {
+        let updated = Instant::now();
+        let root = LocalProcessInfo::with_root_pid(pid)?;
+
+        // Windows doesn't have any job control or session concept,
+        // so we infer that the equivalent to the process group
+        // leader is the most recently spawned program running
+        // in the console
+        let mut youngest = &root;
+
+        fn find_youngest<'a>(proc: &'a LocalProcessInfo, youngest: &mut &'a LocalProcessInfo) {
+            if proc.start_time >= youngest.start_time {
+                *youngest = proc;
+            }
+
+            for child in proc.children.values() {
+                #[cfg(windows)]
+                if child.console == 0 {
+                    continue;
+                }
+                find_youngest(child, youngest);
+            }
+        }
+
+        find_youngest(&root, &mut youngest);
+        let mut foreground = youngest.clone();
+        foreground.children.clear();
+
+        Some(Self {
+            root,
+            updated,
+            foreground,
+        })
+    }
+
+    fn expired(&self) -> bool {
+        self.updated.elapsed() > PROC_INFO_CACHE_TTL
+    }
 }
 
 /// This is a bit horrible; it can take 700us to tcgetpgrp, so if we have
@@ -129,7 +174,10 @@ pub struct LocalPane {
     writer: Mutex<Box<dyn Write + Send>>,
     domain_id: DomainId,
     tmux_domain: Mutex<Option<Arc<TmuxDomainState>>>,
-    proc_list: Mutex<Option<CachedProcInfo>>,
+    proc_list: Arc<Mutex<Option<CachedProcInfo>>>,
+    /// Another thread is about to replace proc_list
+    #[cfg(windows)]
+    proc_list_updating: Arc<AtomicBool>,
     #[cfg(unix)]
     leader: Arc<Mutex<Option<CachedLeaderInfo>>>,
     #[cfg(windows)]
@@ -574,7 +622,10 @@ impl Pane for LocalPane {
         }
 
         #[cfg(windows)]
-        if let Some(fg) = self.divine_foreground_process(policy) {
+        if let Some(fg) = match policy {
+            CachePolicy::AllowStale => self.last_foreground_process(),
+            CachePolicy::FetchImmediate => self.divine_foreground_process(policy),
+        } {
             return Some(fg.executable.to_string_lossy().to_string());
         }
 
@@ -1057,7 +1108,9 @@ impl LocalPane {
             writer: Mutex::new(writer),
             domain_id,
             tmux_domain: Mutex::new(None),
-            proc_list: Mutex::new(None),
+            proc_list: Arc::new(Mutex::new(None)),
+            #[cfg(windows)]
+            proc_list_updating: Default::default(),
             #[cfg(unix)]
             leader: Arc::new(Mutex::new(None)),
             #[cfg(windows)]
@@ -1103,7 +1156,10 @@ impl LocalPane {
         }
 
         #[cfg(windows)]
-        if let Some(fg) = self.divine_foreground_process(policy) {
+        if let Some(fg) = match policy {
+            CachePolicy::AllowStale => self.last_foreground_process(),
+            CachePolicy::FetchImmediate => self.divine_foreground_process(policy),
+        } {
             return Url::from_directory_path(fg.cwd).ok();
         }
 
@@ -1119,47 +1175,11 @@ impl LocalPane {
             let mut proc_list = self.proc_list.lock();
 
             let expired = policy == CachePolicy::FetchImmediate
-                || proc_list
-                    .as_ref()
-                    .map(|info| info.updated.elapsed() > PROC_INFO_CACHE_TTL)
-                    .unwrap_or(true);
+                || proc_list.as_ref().map_or(true, CachedProcInfo::expired);
 
             if expired {
                 log::trace!("CachedProcInfo expired, refresh");
-                let root = LocalProcessInfo::with_root_pid(*pid)?;
-
-                // Windows doesn't have any job control or session concept,
-                // so we infer that the equivalent to the process group
-                // leader is the most recently spawned program running
-                // in the console
-                let mut youngest = &root;
-
-                fn find_youngest<'a>(
-                    proc: &'a LocalProcessInfo,
-                    youngest: &mut &'a LocalProcessInfo,
-                ) {
-                    if proc.start_time >= youngest.start_time {
-                        *youngest = proc;
-                    }
-
-                    for child in proc.children.values() {
-                        #[cfg(windows)]
-                        if child.console == 0 {
-                            continue;
-                        }
-                        find_youngest(child, youngest);
-                    }
-                }
-
-                find_youngest(&root, &mut youngest);
-                let mut foreground = youngest.clone();
-                foreground.children.clear();
-
-                proc_list.replace(CachedProcInfo {
-                    root,
-                    foreground,
-                    updated: Instant::now(),
-                });
+                proc_list.replace(CachedProcInfo::fetch(*pid)?);
                 log::trace!("CachedProcInfo updated");
             }
 
@@ -1175,6 +1195,62 @@ impl LocalPane {
         } else {
             None
         }
+    }
+
+    /// The program in the foreground, for showing it in the tab bar and the
+    /// like, where being a moment late does no harm. Looking at the
+    /// processes takes some 10 ms for each pane; done by the thread of the
+    /// GUI, for every tab, the window stood still for that long whenever its
+    /// title was updated, such as while it is being resized. So this returns
+    /// what was last seen, and has another thread look again.
+    #[cfg(windows)]
+    fn last_foreground_process(&self) -> Option<LocalProcessInfo> {
+        let pid = match &*self.process.lock() {
+            ProcessState::Running { pid: Some(pid), .. } => *pid,
+            _ => return None,
+        };
+        let (seen, expired) = match &*self.proc_list.lock() {
+            Some(info) => (Some(info.foreground.clone()), info.expired()),
+            None => (None, true),
+        };
+        if seen.is_none() {
+            return self.divine_foreground_process(CachePolicy::AllowStale);
+        }
+        if expired && !self.proc_list_updating.swap(true, Ordering::SeqCst) {
+            let proc_list = Arc::clone(&self.proc_list);
+            let updating = Arc::clone(&self.proc_list_updating);
+            let pane_id = self.pane_id;
+            std::thread::spawn(move || {
+                let mut another_program = false;
+                if let Some(info) = CachedProcInfo::fetch(pid) {
+                    let mut proc_list = proc_list.lock();
+                    // Somebody who couldn't wait may have looked meanwhile
+                    if proc_list
+                        .as_ref()
+                        .map_or(true, |old| old.updated < info.updated)
+                    {
+                        another_program = proc_list.as_ref().map_or(true, |old| {
+                            old.foreground.executable != info.foreground.executable
+                                || old.foreground.cwd != info.foreground.cwd
+                        });
+                        proc_list.replace(info);
+                    }
+                }
+                updating.store(false, Ordering::SeqCst);
+                if another_program {
+                    promise::spawn::spawn_into_main_thread(async move {
+                        if let Some(mux) = Mux::try_get() {
+                            mux.notify(MuxNotification::Alert {
+                                pane_id,
+                                alert: Alert::IconTitleChanged(None),
+                            });
+                        }
+                    })
+                    .detach();
+                }
+            });
+        }
+        seen
     }
 
     /// Windows: before input goes to the console, start watching a program
@@ -1306,7 +1382,7 @@ fn lacks_bracketed_paste(name: &str) -> bool {
 }
 
 /// Shells, by executable name: what a pane runs when it is at a prompt
-pub(crate) fn is_shell_name(name: &str) -> bool {
+pub fn is_shell_name(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let name = name.strip_suffix(".exe").unwrap_or(&name);
     // login shells show up as -bash on unix

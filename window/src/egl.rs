@@ -1,4 +1,5 @@
 use anyhow::{anyhow, bail, ensure, Error};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::rc::Rc;
 
@@ -84,15 +85,24 @@ impl Drop for GlConnection {
 #[derive(Debug)]
 pub struct GlState {
     connection: Rc<GlConnection>,
-    surface: ffi::types::EGLSurface,
+    /// Replaced on Windows, see sync_surface_size
+    surface: Cell<ffi::types::EGLSurface>,
     context: ffi::types::EGLContext,
-    /// To compare the size of the surface with, see sync_surface_size
     #[cfg(windows)]
     window: ffi::EGLNativeWindowType,
+    #[cfg(windows)]
+    config: ffi::types::EGLConfig,
+    /// Frames are finished without going on screen, see draw_ahead
+    #[cfg(windows)]
+    ahead: Cell<bool>,
+    /// There is such a frame
+    #[cfg(windows)]
+    waiting: Cell<bool>,
 }
 
-/// From EGL_NV_post_sub_buffer, which the bindings aren't generated for
-const EGL_POST_SUB_BUFFER_SUPPORTED_NV: ffi::EGLint = 0x30BE;
+/// From EGL_ANGLE_window_fixed_size, which the bindings aren't generated for
+#[cfg(windows)]
+const EGL_FIXED_SIZE_ANGLE: ffi::EGLint = 0x3201;
 
 impl Drop for GlState {
     fn drop(&mut self) {
@@ -104,7 +114,7 @@ impl Drop for GlState {
                 ffi::NO_CONTEXT,
             );
             self.connection
-                .DestroySurface(self.connection.display, self.surface);
+                .DestroySurface(self.connection.display, self.surface.get());
             self.connection
                 .DestroyContext(self.connection.display, self.context);
         }
@@ -121,61 +131,129 @@ impl Drop for GlState {
 /// than the background, in a corner of it.
 #[cfg(windows)]
 impl GlState {
-    /// Called once the window was resized: brings the buffers to the size
-    /// of the window before the next frame is drawn, by presenting a single
-    /// pixel of the frame that is already on screen. ANGLE then checks the
-    /// size, as it does after any frame. (An empty sub buffer would be
-    /// cheaper still, but ANGLE returns early on that, without checking.)
+    /// Called once the window was resized: brings the surface to the size of
+    /// the window, before the next frame is drawn.
     pub fn sync_surface_size(&self) {
-        use glium::backend::Backend;
-
-        if self.surface_matches_window() {
+        let Some(size) = self.window_size() else {
+            // Minimized: nothing gets drawn
             return;
-        }
-        type PostSubBuffer = unsafe extern "system" fn(
-            ffi::types::EGLDisplay,
-            ffi::types::EGLSurface,
-            ffi::EGLint,
-            ffi::EGLint,
-            ffi::EGLint,
-            ffi::EGLint,
-        ) -> ffi::types::EGLBoolean;
-
-        unsafe {
-            let post = self
-                .connection
-                .GetProcAddress(b"eglPostSubBufferNV\0".as_ptr() as *const _)
-                as *const c_void;
-            if post.is_null() || !self.connection.has_extension("EGL_NV_post_sub_buffer") {
-                return;
-            }
-            let post: PostSubBuffer = std::mem::transmute(post);
-            self.make_current();
-            if post(self.connection.display, self.surface, 0, 0, 1, 1) != 1 {
-                log::debug!(
-                    "{:#}",
-                    self.connection.egl.error("sync_surface_size: eglPostSubBufferNV")
-                );
-            }
+        };
+        if self.surface_size() != size {
+            self.replace_surface(size);
         }
         log::trace!(
-            "sync_surface_size: now {:?}, matches the window: {}",
-            self.get_framebuffer_dimensions(),
-            self.surface_matches_window()
+            "sync_surface_size: now {:?}, for a window of {size:?}",
+            self.surface_size(),
         );
     }
 
-    fn surface_matches_window(&self) -> bool {
+    /// Replaces the surface by one of another size. What is on screen stays
+    /// there until a frame is presented. (Having ANGLE look at the size by
+    /// presenting a pixel of the last frame again was cheaper to write, but
+    /// Windows stretches that frame over the window then: with every resize
+    /// the text was squeezed or drawn out for a moment.)
+    fn replace_surface(&self, size: (u32, u32)) {
         use glium::backend::Backend;
+
+        self.waiting.set(false);
+        unsafe {
+            // A window can't have two of them
+            self.connection.MakeCurrent(
+                self.connection.display,
+                ffi::NO_SURFACE,
+                ffi::NO_SURFACE,
+                ffi::NO_CONTEXT,
+            );
+            self.connection.DestroySurface(
+                self.connection.display,
+                self.surface.replace(ffi::NO_SURFACE),
+            );
+            // The size only has to be given for a window that doesn't have
+            // it yet
+            let size = self.can_draw_ahead().then_some(size);
+            match self.connection.egl.create_window_surface(
+                self.connection.display,
+                self.config,
+                self.window,
+                size,
+            ) {
+                Ok(surface) => {
+                    self.surface.set(surface);
+                    self.make_current();
+                    // This belongs to the surface
+                    self.connection.SwapInterval(self.connection.display, 0);
+                }
+                // The next resize tries again. When it is because the GPU
+                // device is gone, the window gets replaced anyway.
+                Err(err) => log::error!("replace_surface: {err:#}"),
+            }
+        }
+    }
+
+    pub fn can_draw_ahead(&self) -> bool {
+        self.connection.has_extension("EGL_ANGLE_window_fixed_size")
+    }
+
+    /// Has `draw` draw a frame for the size that the window is about to
+    /// have. It goes on screen with present_waiting_frame. Returns whether
+    /// there is one.
+    pub fn draw_ahead(&self, size: (u32, u32), draw: impl FnOnce()) -> bool {
+        use glium::backend::Backend;
+
+        self.replace_surface(size);
+        self.ahead.set(true);
+        draw();
+        self.ahead.set(false);
+        if self.waiting.get() {
+            // Have the GPU do its part ahead too
+            unsafe {
+                self.make_current();
+                let finish = self.get_proc_address("glFinish");
+                if !finish.is_null() {
+                    let finish: unsafe extern "system" fn() = std::mem::transmute(finish);
+                    finish();
+                }
+            }
+        }
+        self.waiting.get()
+    }
+
+    /// Returns true if there was one, and it was for the size that the
+    /// window has got
+    pub fn present_waiting_frame(&self) -> bool {
+        use glium::backend::Backend;
+
+        if !self.waiting.replace(false) || self.window_size() != Some(self.surface_size()) {
+            return false;
+        }
+        unsafe {
+            self.make_current();
+            self.connection
+                .SwapBuffers(self.connection.display, self.surface.get())
+                == 1
+        }
+    }
+
+    fn surface_size(&self) -> (u32, u32) {
+        use glium::backend::Backend;
+        self.get_framebuffer_dimensions()
+    }
+
+    fn window_size(&self) -> Option<(u32, u32)> {
         use winapi::shared::windef::RECT;
         use winapi::um::winuser::GetClientRect;
 
         let mut rect: RECT = unsafe { std::mem::zeroed() };
-        if unsafe { GetClientRect(self.window, &mut rect) } == 0 {
-            return true;
+        if unsafe { GetClientRect(self.window, &mut rect) } == 0
+            || rect.right <= rect.left
+            || rect.bottom <= rect.top
+        {
+            return None;
         }
-        let (width, height) = self.get_framebuffer_dimensions();
-        (rect.right - rect.left) as u32 == width && (rect.bottom - rect.top) as u32 == height
+        Some((
+            (rect.right - rect.left) as u32,
+            (rect.bottom - rect.top) as u32,
+        ))
     }
 }
 
@@ -501,15 +579,23 @@ impl EglWrapper {
         display: ffi::types::EGLDisplay,
         config: ffi::types::EGLConfig,
         window: ffi::EGLNativeWindowType,
-        post_sub_buffer: bool,
+        #[cfg(windows)] size: Option<(u32, u32)>,
     ) -> anyhow::Result<ffi::types::EGLSurface> {
+        #[allow(unused_mut)]
         let mut attributes = vec![
             ffi::GL_COLORSPACE as i32,
             ffi::GL_COLORSPACE_SRGB as i32,
         ];
-        if post_sub_buffer {
-            attributes.push(EGL_POST_SUB_BUFFER_SUPPORTED_NV);
-            attributes.push(ffi::TRUE as i32);
+        #[cfg(windows)]
+        if let Some((width, height)) = size {
+            attributes.extend([
+                EGL_FIXED_SIZE_ANGLE,
+                ffi::TRUE as i32,
+                ffi::WIDTH as i32,
+                width as i32,
+                ffi::HEIGHT as i32,
+                height as i32,
+            ]);
         }
         attributes.push(ffi::NONE as i32);
         let surface = unsafe {
@@ -754,16 +840,14 @@ impl GlState {
         }
         let mut errors = String::new();
 
-        // See GlState::sync_surface_size
-        let post_sub_buffer = cfg!(windows) && connection.has_extension("EGL_NV_post_sub_buffer");
-
         for config in configs {
             let surface =
                 match connection.egl.create_window_surface(
                     connection.display,
                     config,
                     window,
-                    post_sub_buffer,
+                    #[cfg(windows)]
+                    None,
                 ) {
                     Ok(s) => s,
                     Err(e) => {
@@ -812,9 +896,15 @@ impl GlState {
             return Ok(Self {
                 connection: Rc::clone(connection),
                 context,
-                surface,
+                surface: Cell::new(surface),
                 #[cfg(windows)]
                 window,
+                #[cfg(windows)]
+                config,
+                #[cfg(windows)]
+                ahead: Cell::new(false),
+                #[cfg(windows)]
+                waiting: Cell::new(false),
             });
         }
 
@@ -829,10 +919,15 @@ unsafe impl glium::backend::Backend for GlState {
 
     fn swap_buffers(&self) -> Result<(), glium::SwapBuffersError> {
         #[cfg(windows)]
+        if self.ahead.get() {
+            self.waiting.set(true);
+            return Ok(());
+        }
+        #[cfg(windows)]
         let drawn_at = self.get_framebuffer_dimensions();
         let res = unsafe {
             self.connection
-                .SwapBuffers(self.connection.display, self.surface)
+                .SwapBuffers(self.connection.display, self.surface.get())
         };
         // Should sync_surface_size not have been able to: the buffers were
         // only now brought to the size of the window, the frame that was
@@ -866,7 +961,7 @@ unsafe impl glium::backend::Backend for GlState {
         unsafe {
             self.connection.QuerySurface(
                 self.connection.display,
-                self.surface,
+                self.surface.get(),
                 ffi::WIDTH as i32,
                 &mut width,
             );
@@ -874,7 +969,7 @@ unsafe impl glium::backend::Backend for GlState {
         unsafe {
             self.connection.QuerySurface(
                 self.connection.display,
-                self.surface,
+                self.surface.get(),
                 ffi::HEIGHT as i32,
                 &mut height,
             );
@@ -889,8 +984,8 @@ unsafe impl glium::backend::Backend for GlState {
     unsafe fn make_current(&self) {
         if self.connection.MakeCurrent(
             self.connection.display,
-            self.surface,
-            self.surface,
+            self.surface.get(),
+            self.surface.get(),
             self.context,
         ) == 0
         {
