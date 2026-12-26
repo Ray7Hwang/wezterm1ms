@@ -581,6 +581,13 @@ pub struct Config {
     #[dynamic(default = "default_file_sidebar_width")]
     pub file_sidebar_width: f32,
 
+    /// Makes the strip of the sidebar's buttons as wide as the fancy tab bar
+    /// is high, so that they go around the cards as one band, and puts the
+    /// close button of the window in the middle above it. Only with
+    /// content_card_gap (261226)
+    #[dynamic(default)]
+    pub file_sidebar_strip_matches_tab_bar: bool,
+
     /// The font of the file sidebar. The default is the window frame's,
     /// as in the tab bar; without one, the system's font for user
     /// interface text, Segoe UI on Windows, with the main font's fallbacks
@@ -653,6 +660,26 @@ pub struct Config {
     #[dynamic(default = "default_content_card_radius")]
     pub content_card_radius: f32,
 
+    /// How much of the wallpaper, blurred, is seen through what is around the
+    /// cards, 0 to 1. Through the cards it is as much as
+    /// window_background_opacity lets through. Only on Windows, and only
+    /// with content_card_gap (261226)
+    #[dynamic(default)]
+    pub window_glass: f32,
+
+    /// Lets the highlight of the active tab, of the tab under the mouse and
+    /// of the sidebar's buttons slide to the next one, and the panel of the
+    /// sidebar slide in and out. The terminal itself never waits for it.
+    /// Only with content_card_gap (261226)
+    #[dynamic(default)]
+    pub ui_motion: bool,
+
+    /// A light under the mouse, on what is around the cards and on their
+    /// edges. It goes out over the terminal. Only with content_card_gap
+    /// (261226)
+    #[dynamic(default)]
+    pub pointer_light: bool,
+
     /// The height of the fancy tab bar, in lines of the window frame's font
     #[dynamic(default = "default_fancy_tab_bar_height")]
     pub fancy_tab_bar_height: f32,
@@ -662,8 +689,8 @@ pub struct Config {
     #[dynamic(default = "default_fancy_tab_height")]
     pub fancy_tab_height: f32,
 
-    /// The color of the line under the active tab, on the edge of the
-    /// terminal's card, and of the scroll bar. By default the accent color
+    /// The color of the line under the active tab, between it and
+    /// the terminal's card, and of the scroll bar. By default the accent color
     /// of the theme (261219)
     #[dynamic(default)]
     pub active_tab_line_color: Option<RgbaColor>,

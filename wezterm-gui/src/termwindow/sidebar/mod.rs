@@ -23,6 +23,7 @@ use config::{ConfigHandle, Dimension, RgbaColor, TabBarColors};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
+use std::time::Instant;
 use wezterm_font::LoadedFont;
 use wezterm_term::color::ColorAttribute;
 use window::color::LinearRgba;
@@ -60,6 +61,9 @@ const MAX_PANEL_WIDTH: f32 = 900.;
 const RESIZER_WIDTH: f32 = 6.;
 /// At most this share of the window goes to the sidebar
 const MAX_SHARE: f32 = 0.6;
+const SIDEBAR_ZINDEX: i8 = 2;
+/// How much longer the highlight of a button gets while it slides
+const STRETCH: f32 = 14.;
 
 /// The views of the panel, in the order of their buttons in the strip
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -159,6 +163,26 @@ pub struct Sidebar {
     context: context::PaneContext,
     /// What the sidebar was laid out for, and the result
     cache: Option<(u64, Vec<ComputedElement>)>,
+    /// How many of those elements are the strip; the others are the panel
+    strip_elements: usize,
+    /// Where the button of the view shown is, whose highlight slides there
+    active_button: Option<RectF>,
+    /// Where the panel was in the last paint
+    painted_panel: Option<RectF>,
+}
+
+/// While the panel slides it goes under the strip: what covers it there, and
+/// the strip on top of that
+const COVER_ZINDEX: i8 = 7;
+const STRIP_ZINDEX: i8 = 8;
+/// The card of the panel on its way in, over the terminal
+const LEAVING_ZINDEX: i8 = 1;
+
+fn put_on_layer(element: &mut ComputedElement, zindex: i8) {
+    element.zindex = zindex;
+    if let ComputedElementContent::Children(kids) = &mut element.content {
+        kids.iter_mut().for_each(|kid| put_on_layer(kid, zindex));
+    }
 }
 
 impl Sidebar {
@@ -184,6 +208,9 @@ impl Sidebar {
             eat_key_up: false,
             context: Default::default(),
             cache: None,
+            strip_elements: 0,
+            active_button: None,
+            painted_panel: None,
         }
     }
 }
@@ -218,14 +245,13 @@ fn strip_width(config: &ConfigHandle, scale: f32) -> f32 {
 fn reserved_width(
     config: &ConfigHandle,
     sidebar: &Sidebar,
-    dpi: usize,
+    scale: f32,
+    strip: f32,
     window_width: usize,
 ) -> usize {
     if !config.file_sidebar || !sidebar.visible {
         return 0;
     }
-    let scale = ui_scale(config, dpi);
-    let strip = strip_width(config, scale);
     let panel = if sidebar.expanded {
         (sidebar.width * scale).round()
     } else {
@@ -542,7 +568,29 @@ impl crate::TermWindow {
     }
 
     pub fn file_sidebar_reserved_width(&self, dpi: usize, window_width: usize) -> usize {
-        reserved_width(&self.config, &self.file_sidebar, dpi, window_width)
+        let scale = ui_scale(&self.config, dpi);
+        let strip = self.file_sidebar_strip_width(scale);
+        reserved_width(&self.config, &self.file_sidebar, scale, strip, window_width)
+    }
+
+    /// How wide the strip is: as the tab bar is high, if that was asked for,
+    /// but not narrower than its buttons
+    fn file_sidebar_strip_width(&self, scale: f32) -> f32 {
+        let width = strip_width(&self.config, scale);
+        if !self.strip_matches_tab_bar() {
+            return width;
+        }
+        match self.tab_bar_pixel_height() {
+            Ok(height) => height.max((VIEW_BUTTON * scale).round()),
+            Err(_) => width,
+        }
+    }
+
+    pub fn strip_matches_tab_bar(&self) -> bool {
+        self.config.file_sidebar_strip_matches_tab_bar
+            && self.config.content_card_gap > 0.
+            && self.config.use_fancy_tab_bar
+            && self.show_tab_bar
     }
 
     pub fn file_sidebar_geometry(&self) -> Option<SidebarGeometry> {
@@ -566,7 +614,7 @@ impl crate::TermWindow {
             self.dimensions.pixel_height as f32 - border.bottom.get() as f32 - bottom_bar;
         let right = self.dimensions.pixel_width as f32 - border.right.get() as f32;
         let height = (bottom - top).max(0.);
-        let strip_width = strip_width(&self.config, scale);
+        let strip_width = self.file_sidebar_strip_width(scale);
         let strip = euclid::rect(right - strip_width, top, strip_width, height);
 
         let sidebar = &self.file_sidebar;
@@ -651,10 +699,99 @@ impl crate::TermWindow {
         }
     }
 
+    /// How far the panel is still from its place, to the right
+    pub fn file_sidebar_panel_slid(&self) -> f32 {
+        let Some(panel) = self.file_sidebar_geometry().and_then(|g| g.panel) else {
+            return 0.;
+        };
+        let out = self
+            .motion
+            .borrow_mut()
+            .panel_out(true, Instant::now(), self.ui_moves());
+        (panel.width() * (1. - out)).max(0.).round()
+    }
+
+    /// Paints the panel on its way in, with what was on it. The terminal has
+    /// its room already.
+    fn paint_leaving_panel(&self, right: f32) -> anyhow::Result<bool> {
+        let (panel, slid) = {
+            let motion = &mut *self.motion.borrow_mut();
+            let now = Instant::now();
+            let out = motion.panel_out(false, now, self.ui_moves());
+            match &motion.leaving_panel {
+                Some((panel, _)) if motion.panel_is_moving(now) => {
+                    let way = right - panel.min_x();
+                    (*panel, (way * (1. - out)).round())
+                }
+                _ => {
+                    motion.leaving_panel = None;
+                    return Ok(false);
+                }
+            }
+        };
+        let by = euclid::vec2(slid, 0.);
+        let gl_state = self.render_state.as_ref().unwrap();
+        {
+            let layer = gl_state.layer_for_zindex(LEAVING_ZINDEX)?;
+            let mut layers = layer.quad_allocator();
+            self.paint_card_over(&mut layers, panel.translate(by), self.content_card_radius())?;
+        }
+        let motion = self.motion.borrow();
+        if let Some((_, elements)) = &motion.leaving_panel {
+            for element in elements {
+                let mut element = element.clone();
+                element.translate(by);
+                self.render_element(&element, gl_state, None)?;
+            }
+        }
+        drop(motion);
+        self.keep_moving();
+        Ok(true)
+    }
+
+    /// The highlight of the button of the view shown, which slides from one
+    /// to the next (ui_motion)
+    fn paint_view_button_highlight(&self, geometry: &SidebarGeometry, zindex: i8) -> anyhow::Result<()> {
+        let now = Instant::now();
+        let shown = geometry.panel.and(self.file_sidebar.active_button);
+        let (at, moving) = {
+            let highlight = &mut self.motion.borrow_mut().view_button;
+            let target = shown.map(|rect| {
+                (self.file_sidebar.view as usize, rect.min_y(), rect.height())
+            });
+            highlight.put_on(target, now, self.ui_moves());
+            let stretch = STRETCH * geometry.scale;
+            (highlight.at(now, stretch), highlight.is_moving(now))
+        };
+        if moving {
+            self.keep_moving();
+        }
+        let (Some((from, to, seen)), Some(button)) = (at, self.file_sidebar.active_button) else {
+            return Ok(());
+        };
+        let color = self.highlight_color(self.file_sidebar_surface_color(), true);
+        let gl_state = self.render_state.as_ref().unwrap();
+        let layer = gl_state.layer_for_zindex(zindex)?;
+        let mut layers = layer.quad_allocator();
+        self.paint_highlight(
+            &mut layers,
+            euclid::rect(button.min_x(), from, button.width(), to - from),
+            (RADIUS * geometry.scale).round(),
+            color.mul_alpha(seen),
+            seen,
+        )
+    }
+
     pub fn paint_file_sidebar(&mut self) -> anyhow::Result<()> {
         let geometry = match self.file_sidebar_geometry() {
             Some(g) => g,
-            None => return Ok(()),
+            None => {
+                self.file_sidebar.painted_panel = None;
+                if self.has_cards() {
+                    self.paint_leaving_panel(self.dimensions.pixel_width as f32)?;
+                }
+                return Ok(());
+            }
         };
 
         if geometry.panel.is_some() {
@@ -681,9 +818,44 @@ impl crate::TermWindow {
 
         let gl_state = self.render_state.as_ref().unwrap();
         let mut ui_items: Vec<UIItem> = vec![];
+        // Clicks go where the panel will be
         for element in &elements {
-            self.render_element(element, gl_state, None)?;
             ui_items.extend(element.ui_items());
+        }
+        self.file_sidebar.painted_panel = geometry.panel;
+        if geometry.panel.is_some() {
+            self.motion.borrow_mut().leaving_panel = None;
+        }
+        let slid = self.file_sidebar_panel_slid();
+        let leaving = geometry.panel.is_none()
+            && self.has_cards()
+            && self.paint_leaving_panel(geometry.strip.min_x())?;
+        let (strip, panel) = elements.split_at(self.file_sidebar.strip_elements.min(elements.len()));
+        if slid > 0. || leaving {
+            self.keep_moving();
+            {
+                let layer = gl_state.layer_for_zindex(COVER_ZINDEX)?;
+                let mut layers = layer.quad_allocator();
+                self.paint_chrome(&mut layers, 0, geometry.strip)?;
+            }
+            self.paint_view_button_highlight(&geometry, STRIP_ZINDEX)?;
+            for element in strip {
+                let mut element = element.clone();
+                put_on_layer(&mut element, STRIP_ZINDEX);
+                self.render_element(&element, gl_state, None)?;
+            }
+            for element in panel {
+                let mut element = element.clone();
+                element.translate(euclid::vec2(slid, 0.));
+                self.render_element(&element, gl_state, None)?;
+            }
+        } else {
+            if self.has_cards() {
+                self.paint_view_button_highlight(&geometry, SIDEBAR_ZINDEX)?;
+            }
+            for element in &elements {
+                self.render_element(element, gl_state, None)?;
+            }
         }
         self.ui_items.extend(ui_items);
         self.file_sidebar.cache = Some((key, elements));
@@ -743,7 +915,7 @@ impl crate::TermWindow {
 
     fn build_sidebar(&mut self, geometry: &SidebarGeometry) -> anyhow::Result<Vec<ComputedElement>> {
         let colors = self.file_sidebar_colors();
-        let kit = Kit::new(self, colors, geometry.scale, 2)?;
+        let kit = Kit::new(self, colors, geometry.scale, SIDEBAR_ZINDEX)?;
         let cards = self.config.content_card_gap > 0.;
         let mut out = vec![];
 
@@ -766,14 +938,17 @@ impl crate::TermWindow {
         let inset = ((strip.width() - size) / 2.).round();
         let mut y = strip.min_y() + kit.px(6.);
         let panel_shown = geometry.panel.is_some();
-        // The button of the view shown is as light as the cards
+        // The button of the view shown is as light as the cards: see
+        // paint_view_button_highlight
         let mut active_kit = kit.clone();
         if cards {
-            active_kit.colors.hover = kit.colors.bg;
+            active_kit.colors.hover = LinearRgba::TRANSPARENT;
         }
+        let mut active_button = None;
         for &view in SidebarView::ALL {
             let active = view == self.file_sidebar.view;
             let (button_kit, color) = if active && panel_shown {
+                active_button = Some(euclid::rect(strip.min_x() + inset, y, size, size));
                 (&active_kit, kit.colors.accent)
             } else {
                 (&kit, kit.colors.icon)
@@ -794,6 +969,13 @@ impl crate::TermWindow {
         }
         let settings_y = strip.max_y() - kit.px(8.) - size;
         let settings_on = panel_shown && self.file_sidebar.view == SidebarView::Settings;
+        if settings_on {
+            active_button = Some(euclid::rect(strip.min_x() + inset, settings_y, size, size));
+        }
+        // Without a view the highlight goes out where it was
+        if active_button.is_some() {
+            self.file_sidebar.active_button = active_button;
+        }
         out.push(kit.layout(
             self,
             &if settings_on { &active_kit } else { &kit }.button(
@@ -826,6 +1008,7 @@ impl crate::TermWindow {
         }
 
         // ---- The panel
+        self.file_sidebar.strip_elements = out.len();
         let panel = match geometry.panel {
             Some(panel) => panel,
             None => return Ok(out),
@@ -897,7 +1080,15 @@ impl crate::TermWindow {
 
     /// Applies a change of what the sidebar takes from the terminal
     fn relayout_for_file_sidebar(&mut self) {
-        self.file_sidebar.cache = None;
+        // The panel that goes in takes along what is on it
+        let sidebar = &mut self.file_sidebar;
+        let elements = sidebar.cache.take();
+        if self.config.ui_motion && !(sidebar.visible && sidebar.expanded) {
+            if let (Some(panel), Some((_, mut elements))) = (sidebar.painted_panel.take(), elements) {
+                let panel_elements = elements.split_off(sidebar.strip_elements.min(elements.len()));
+                self.motion.borrow_mut().leaving_panel = Some((panel, panel_elements));
+            }
+        }
         self.invalidate_fancy_tab_bar();
         if let Some(window) = self.window.clone() {
             let dimensions = self.dimensions;

@@ -41,7 +41,8 @@
 //! A choice that doesn't fit there goes under the name. Other rows:
 //!
 //! - `switch`: a choice between two options, off and on
-//! - `step`: a choice with a button to the option before and the one after
+//! - `step`: a choice with a button to the option before and the one after,
+//!   which goes on for as long as it is held
 //! - `themes`: a choice with a swatch for each option, whose `colors` are
 //!   the background and then the dots on it
 //! - `keys`: the options are a name and a key each, to read only
@@ -61,6 +62,7 @@ use serde::Deserialize;
 use std::collections::{HashMap, VecDeque};
 use std::convert::TryFrom;
 use std::hash::{Hash, Hasher};
+use std::time::Duration;
 use window::color::LinearRgba;
 use window::{CursorIcon, MouseEvent, MouseEventKind as WMEK, MousePress, RectF, WindowOps};
 
@@ -69,6 +71,8 @@ pub enum SettingsItem {
     Background,
     /// A row, an option of it
     Choice(usize, usize),
+    /// The plus (true) or the minus of a step row
+    Step(usize, bool),
     Button(usize, usize),
     /// The button of a choice that adds an option
     Add(usize),
@@ -80,6 +84,14 @@ pub enum SettingsItem {
 
 /// How many lines of chips a models row shows at most
 const MODEL_LINES: usize = 2;
+/// How long after the last click a step row's value is set
+const STEP_SETTLES: Duration = Duration::from_millis(250);
+/// How long a button of a step row is held before it goes on by itself, how
+/// long each further step takes, and after how many of them it goes twice as
+/// fast
+const HOLD_STARTS: Duration = Duration::from_millis(400);
+const HOLD_STEP: Duration = Duration::from_millis(70);
+const HOLD_SPEEDS_UP: usize = 12;
 
 /// Where a models row is scrolled to
 #[derive(Debug, Clone, Default, Hash)]
@@ -161,6 +173,11 @@ pub(super) struct SettingsView {
     max_scroll: f32,
     /// Requests made while one was under way: op, value, what to show
     pending: VecDeque<(String, String, Option<String>)>,
+    /// How many times a step row was clicked: see settings_step
+    steps: usize,
+    /// The button of a step row that is held: its number in `holds`
+    held: Option<usize>,
+    holds: usize,
     /// The models rows, by their op
     models: HashMap<String, ModelScroll>,
 }
@@ -195,6 +212,17 @@ impl SettingsView {
 
     fn row(&self, idx: usize) -> Option<&SettingRow> {
         self.sections.iter().flat_map(|s| s.rows.iter()).nth(idx)
+    }
+
+    /// Has a step row show the value it was clicked to, before the Lua
+    /// config has it
+    fn show_pending_steps(&mut self) {
+        let rows = self.sections.iter_mut().flat_map(|s| s.rows.iter_mut());
+        for row in rows.filter(|r| r.kind == "step") {
+            if let Some((_, value, _)) = self.pending.iter().find(|(op, ..)| *op == row.op) {
+                row.value = value.clone();
+            }
+        }
     }
 
     /// The box of an input row, if it was made already
@@ -317,6 +345,112 @@ impl crate::TermWindow {
         .detach();
     }
 
+    /// The minus or the plus of a step row was pressed: a step, and more of
+    /// them for as long as it is held (261226)
+    fn settings_step_pressed(&mut self, idx: usize, more: bool) {
+        if !self.settings_step(idx, more) {
+            return;
+        }
+        let view = &mut self.file_sidebar.settings;
+        view.holds += 1;
+        let hold = view.holds;
+        view.held = Some(hold);
+        self.settings_step_again(hold, idx, more, 0);
+    }
+
+    /// Takes the next step after a while, if the button is still held then
+    fn settings_step_again(&mut self, hold: usize, idx: usize, more: bool, taken: usize) {
+        let window = match self.window.clone() {
+            Some(window) => window,
+            None => return,
+        };
+        let wait = match taken {
+            0 => HOLD_STARTS,
+            n if n < HOLD_SPEEDS_UP => HOLD_STEP,
+            _ => HOLD_STEP / 2,
+        };
+        promise::spawn::spawn(async move {
+            smol::Timer::after(wait).await;
+            window.notify(TermWindowNotif::Apply(Box::new(move |term_window| {
+                if term_window.file_sidebar.settings.held == Some(hold)
+                    && term_window.settings_step(idx, more)
+                {
+                    term_window.settings_step_again(hold, idx, more, taken + 1);
+                }
+            })));
+        })
+        .detach();
+    }
+
+    /// The mouse button was released, or the window lost the focus
+    pub fn settings_step_released(&mut self) {
+        if self.file_sidebar.settings.held.take().is_some() {
+            self.settings_steps_settle();
+        }
+    }
+
+    /// Goes to the option before or after the one a step row shows; false at
+    /// the end. Its number changes at once, and the next step goes on from
+    /// there, but the Lua config is only asked when no more steps come: it
+    /// reloads the configuration, which takes long enough to lose clicks
+    /// otherwise (261226).
+    fn settings_step(&mut self, idx: usize, more: bool) -> bool {
+        let view = &mut self.file_sidebar.settings;
+        // From the value the row has by now, not from the one it was last
+        // painted with
+        let found = view.row(idx).and_then(|row| {
+            let at = row.options.iter().position(|o| o.value == row.value)?;
+            let to = if more { at + 1 } else { at.checked_sub(1)? };
+            let opt = row.options.get(to)?;
+            Some((row.op.clone(), opt.value.clone(), opt.label.clone()))
+        });
+        let (op, value, label) = match found {
+            Some(found) => found,
+            None => return false,
+        };
+        let busy = tf!("Switching to {label}…", "正在換成 {label}…", "正在换成 {label}…");
+        view.pending.retain(|(pending, ..)| *pending != op);
+        view.pending.push_back((op, value, Some(busy)));
+        view.show_pending_steps();
+        self.settings_steps_settle();
+        if let Some(window) = self.window.as_ref() {
+            window.invalidate();
+        }
+        true
+    }
+
+    /// Asks the Lua config for what was stepped to, unless more steps come
+    fn settings_steps_settle(&mut self) {
+        let view = &mut self.file_sidebar.settings;
+        view.steps += 1;
+        let steps = view.steps;
+        let window = match self.window.clone() {
+            Some(window) => window,
+            None => return,
+        };
+        promise::spawn::spawn(async move {
+            smol::Timer::after(STEP_SETTLES).await;
+            window.notify(TermWindowNotif::Apply(Box::new(move |term_window| {
+                let view = &term_window.file_sidebar.settings;
+                // While one is under way, its answer goes on with the next
+                if view.steps == steps && view.busy.is_none() {
+                    term_window.settings_next_request();
+                }
+            })));
+        })
+        .detach();
+    }
+
+    fn settings_next_request(&mut self) {
+        // The button of a step row is held: when it is let go of
+        if self.file_sidebar.settings.held.is_some() {
+            return;
+        }
+        if let Some((op, value, busy)) = self.file_sidebar.settings.pending.pop_front() {
+            self.settings_request(&op, &value, busy);
+        }
+    }
+
     fn settings_answered(&mut self, op: &str, result: Result<Option<String>, String>) {
         let view = &mut self.file_sidebar.settings;
         view.busy = None;
@@ -359,6 +493,7 @@ impl crate::TermWindow {
                             }
                         }
                         view.sections = answer.sections;
+                        view.show_pending_steps();
                     }
                     let message = answer.message.filter(|m| !m.is_empty()).map(|m| (m, error));
                     // Reading the state again, as after a new theme, keeps
@@ -391,9 +526,7 @@ impl crate::TermWindow {
         if let Some(window) = self.window.as_ref() {
             window.invalidate();
         }
-        if let Some((op, value, busy)) = self.file_sidebar.settings.pending.pop_front() {
-            self.settings_request(&op, &value, busy);
-        }
+        self.settings_next_request();
     }
 
     /// Enter in an input row: sends what was typed
@@ -902,16 +1035,16 @@ impl crate::TermWindow {
                                 rect,
                             )?);
                             let at = row.options.iter().position(|o| o.value == row.value);
-                            let before = at.filter(|a| *a > 0).map(|a| a - 1);
-                            let after = at.map(|a| a + 1).filter(|a| *a < row.options.len());
-                            for (poly, to, x) in [
-                                (MINUS, before, rect.min_x() + 2.),
-                                (TAB_NEW, after, rect.max_x() - 2. - (control_h - 4.)),
+                            let before = at.map_or(false, |a| a > 0);
+                            let after = at.map_or(false, |a| a + 1 < row.options.len());
+                            for (poly, more, there, x) in [
+                                (MINUS, false, before, rect.min_x() + 2.),
+                                (TAB_NEW, true, after, rect.max_x() - 2. - (control_h - 4.)),
                             ] {
                                 let size = control_h - 4.;
                                 let button_rect = euclid::rect(x, control_y + 2., size, size);
-                                match to {
-                                    Some(to) => out.push(kit.layout(
+                                match there {
+                                    true => out.push(kit.layout(
                                         self,
                                         &kit.on_hover().button(
                                             poly,
@@ -919,11 +1052,11 @@ impl crate::TermWindow {
                                             kit.px(12.),
                                             colors.icon,
                                             false,
-                                            SidebarItem::Settings(SettingsItem::Choice(row_idx, to)),
+                                            SidebarItem::Settings(SettingsItem::Step(row_idx, more)),
                                         ),
                                         button_rect,
                                     )?),
-                                    None => {
+                                    false => {
                                         let glyph = kit.px(12.);
                                         let pad = ((size - glyph) / 2.).floor();
                                         out.push(kit.layout(
@@ -1314,6 +1447,10 @@ impl crate::TermWindow {
                                 self.settings_request(&op, &value, Some(tf!("Switching to {label}…", "正在換成 {label}…", "正在换成 {label}…")));
                             }
                         }
+                    }
+                    SettingsItem::Step(idx, more) => {
+                        self.file_sidebar_blur();
+                        self.settings_step_pressed(idx, more);
                     }
                     SettingsItem::Button(idx, b) => {
                         let found = self.file_sidebar.settings.row(idx).and_then(|row| {

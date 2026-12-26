@@ -1435,6 +1435,16 @@ impl WindowOps for Window {
         clipboard_win::set_clipboard_string(&text).ok();
     }
 
+    fn content_position(&self) -> Option<ScreenPoint> {
+        let hwnd = self.0 .0;
+        let mut origin = POINT { x: 0, y: 0 };
+        // A minimized window is parked far off screen
+        if unsafe { IsIconic(hwnd) != 0 || ClientToScreen(hwnd, &mut origin) == 0 } {
+            return None;
+        }
+        Some(ScreenPoint::new(origin.x as isize, origin.y as isize))
+    }
+
     fn set_window_drag_position(&self, coords: ScreenPoint) {
         Connection::with_window_inner(self.0, move |inner| {
             inner.window_drag_position = Some(coords);
@@ -2092,11 +2102,37 @@ unsafe fn wm_windowposchanged(
     hwnd: HWND,
     _msg: UINT,
     _wparam: WPARAM,
-    _lparam: LPARAM,
+    lparam: LPARAM,
 ) -> Option<LRESULT> {
-    // let pos = &*(lparam as *const WINDOWPOS);
+    let pos = &*(lparam as *const WINDOWPOS);
+    if pos.flags & SWP_NOMOVE == 0 {
+        wm_moved(hwnd);
+    }
     wm_size(hwnd, 0, 0, 0)?;
     Some(0)
+}
+
+/// The wallpaper seen through the window (window_glass) stays where it is
+/// on the screen, while the window is dragged too
+unsafe fn wm_moved(hwnd: HWND) {
+    let Some(inner) = rc_from_hwnd(hwnd) else {
+        return;
+    };
+    let should_pump = match inner.try_borrow() {
+        Ok(inner) if inner.config.window_glass > 0. => inner.in_size_move,
+        _ => return,
+    };
+    InvalidateRect(hwnd, null(), 0);
+    if should_pump {
+        // Nobody else runs it before the button is let go
+        crate::spawn::SPAWN_QUEUE.run();
+    }
+}
+
+/// The wallpaper or the screens may be others now
+unsafe fn wallpaper_may_have_changed(hwnd: HWND) {
+    crate::wallpaper::wallpaper_changed();
+    InvalidateRect(hwnd, null(), 0);
 }
 
 unsafe fn wm_size(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
@@ -2154,6 +2190,9 @@ unsafe fn wm_paint(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> 
     let mut inner = inner.borrow_mut();
 
     if inner.paint_throttled {
+        // It is invalidated again when the next frame is due. Until then
+        // Windows would go on asking for it, and keep a core busy.
+        ValidateRect(hwnd, null());
         inner.invalidated = true;
         return Some(0);
     }
@@ -2454,7 +2493,40 @@ unsafe fn nc_mouse_move(hwnd: HWND, _msg: UINT, wparam: WPARAM, lparam: LPARAM) 
     Some(0)
 }
 
-unsafe fn mouse_leave(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
+/// Where the window can be dragged, WM_NCHITTEST turns from HTCLIENT into
+/// HTCAPTION and back with every move of the mouse, and each time Windows says
+/// that the mouse left. Whether it is in fact still there.
+unsafe fn mouse_is_still_here(hwnd: HWND) -> bool {
+    let mut point = POINT { x: 0, y: 0 };
+    if GetCursorPos(&mut point) == 0 || WindowFromPoint(point) != hwnd {
+        return false;
+    }
+    let lparam = ((point.y as u16 as u32) << 16 | point.x as u16 as u32) as LPARAM;
+    matches!(
+        SendMessageW(hwnd, WM_NCHITTEST, 0, lparam),
+        HTCLIENT | HTCAPTION
+    )
+}
+
+unsafe fn mouse_leave(hwnd: HWND, msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> Option<LRESULT> {
+    // Windows 10 doesn't get here for WM_NCMOUSELEAVE
+    if !*IS_WIN10 && mouse_is_still_here(hwnd) {
+        // It went from the one part to the other: hear when it leaves that
+        let mut trk = TRACKMOUSEEVENT {
+            cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: if msg == WM_MOUSELEAVE {
+                TME_LEAVE | TME_NONCLIENT
+            } else {
+                TME_LEAVE
+            },
+            hwndTrack: hwnd,
+            dwHoverTime: 0,
+        };
+        if TrackMouseEvent(&mut trk) == winapi::shared::minwindef::TRUE {
+            return Some(0);
+        }
+    }
+
     let inner = rc_from_hwnd(hwnd)?;
     let mut inner = inner.borrow_mut();
 
@@ -3525,7 +3597,16 @@ unsafe fn do_wnd_proc(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> 
             crate::spawn::SPAWN_QUEUE.run();
             None
         }
-        WM_SETTINGCHANGE | WM_DWMCOMPOSITIONCHANGED => apply_theme(hwnd),
+        WM_SETTINGCHANGE | WM_DWMCOMPOSITIONCHANGED => {
+            if msg == WM_SETTINGCHANGE && wparam == SPI_SETDESKWALLPAPER as usize {
+                wallpaper_may_have_changed(hwnd);
+            }
+            apply_theme(hwnd)
+        }
+        WM_DISPLAYCHANGE => {
+            wallpaper_may_have_changed(hwnd);
+            None
+        }
         WM_IME_SETCONTEXT => ime_set_context(hwnd, msg, wparam, lparam),
         WM_IME_COMPOSITION => ime_composition(hwnd, msg, wparam, lparam),
         WM_IME_ENDCOMPOSITION => ime_end_composition(hwnd, msg, wparam, lparam),

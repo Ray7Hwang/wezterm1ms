@@ -56,26 +56,30 @@ end
 -- =================================================
 -- 0. 設定頁存的偏好（~/.wezterm-theme.json）
 -- =================================================
--- { "language": "en", "theme": "pine", "mode": "system", "opacity": true, "font_en": "bundled", "font_zh": "auto" }
+-- { "language": "en", "theme": "pine", "mode": "system", "transparency": 10, "bar_size": 41.3333, "font_en": "bundled", "font_zh": "auto" }
 --   language   界面的語言：en（出廠）、zh-TW、zh-CN
 --   theme      主題，見第 3 節 THEMES 的 id
 --   mode       system 跟隨系統的深色/淺色，dark 一直深色，light 一直淺色
---   opacity    視窗半透明（Windows 11 的雲母效果、macOS 的毛玻璃）
+--   transparency 視窗有多透明，百分比，0（完全不透明）到 80，出廠 10（261226）：Windows 透出模糊的桌布，macOS 是系統的毛玻璃。
+--              以前是開關 opacity（true/false），關過的人換成 0
+--   bar_size   標籤欄多高、右邊側邊欄圖示那一列多寬（兩個一樣），100% 縮放時的畫素，34 到 56，出廠是 150% 縮放時的 62；
+--              設定頁按所在螢幕的實際畫素一格一格調，所以存的常帶小數；只有 Windows（261226，見第 3 節 fancy_tab_bar_height）
+--   motion     標籤、側邊欄按鈕的高亮和側邊欄面板滑過去，滑鼠附近的邊框亮起來；出廠開（261226）
 --   font_en    終端字型（只有 macOS）：bundled 是內建的 Maple Mono NF CN，或系統裡字型的家族名
 --   font_zh    終端的中文字型，font_en 沒有中文字形時才用得上：auto（蘋方）、bundled 或家族名
 --   auto_install 有新版本時自己下載安裝，等窗格都空閒了重啟換上（Windows 會彈一次管理員確認）；出廠開（261226）。
 --              以前叫 auto_update、出廠關，改別的偏好時會連它一起寫進檔案，分不清是不是使用者關的，所以換了名字
 --   tab_keys   標籤對應鍵盤 F1–F12：標籤名前加 F1、F2……，Alt+F1… 跳過去，狀態寫給鍵盤讀；出廠關（261218，見第 9 節）
 --   scroll_bar 捲軸：滑鼠靠近終端右邊、或自己捲動時才出現的細線，程式輸出的捲屏不算；Claude Code、Codex 這類全屏程式裡也能拖；出廠開（261223）
---   tab_line_color_mode 目前標籤下面那條線（壓在終端卡片頂邊上）和捲軸的顏色：theme 跟隨主題（出廠），custom 用 tab_line_color（261219）
+--   tab_line_color_mode 目前標籤下面那條線（在標籤和終端卡片中間）和捲軸的顏色：theme 跟隨主題（出廠），custom 用 tab_line_color（261219）
 --   tab_line_color 自訂的顏色，#RRGGBB 之類；切回跟隨主題時留著，再切回自訂不用重填
 --   program_clipboard 允許程式經終端寫剪貼簿（OSC 52）；出廠開，關掉後 SSH 裡的 vim、tmux 複製不到本機，自己劃選、按鍵複製照舊（261223）
 -- 檔案不存在或寫錯時用下面的預設值。WEZTERM_THEME_FILE 給測試換檔案，不動真的偏好。
 -- 261213 以前字號也存在這裡（font_size），261214 起改寫在配置檔案裡（見下面），這裡的舊值不再讀
 local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
-local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', opacity = true,
+local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', transparency = 10, bar_size = 62 / 1.5,
   font_en = 'bundled', font_zh = 'auto', auto_install = true, tab_keys = false, scroll_bar = true,
-  tab_line_color_mode = 'theme', tab_line_color = '', program_clipboard = true }
+  tab_line_color_mode = 'theme', tab_line_color = '', program_clipboard = true, motion = true }
 
 local function read_prefs()
   local prefs = {}
@@ -92,8 +96,13 @@ local function read_prefs()
           prefs[k] = v
         end
       end
+      if data.transparency == nil and data.opacity == false then
+        prefs.transparency = 0
+      end
     end
   end
+  prefs.transparency = math.max(0, math.min(80, prefs.transparency))
+  prefs.bar_size = math.max(34, math.min(56, prefs.bar_size))
   -- 261115–261203 的主題 id：termius-dark 現在是 termius 的深色
   if prefs.theme == 'termius-dark' then
     prefs.theme = 'termius'
@@ -138,7 +147,10 @@ end
 -- 可以直接改那一行，設定頁改字號也是改那一行。這份配置載入時先把那一行讀出來，
 -- 視窗開多大（第 10 節）按它算；配置檔案接著也會把 config.font_size 設成同一個數。
 local DEFAULT_FONT_SIZE = 13
-local FONT_SIZES = { 11, 12, 13, 14, 15, 16, 18 }
+local FONT_SIZES = {}   -- 設定頁裡一格一格調，和下面別的 − / ＋ 一樣每格是 1
+for n = 8, 32 do
+  FONT_SIZES[#FONT_SIZES + 1] = n
+end
 -- 用的配置檔案。用內建配置時是 ~/.wezterm.lua 本該在的地方，那時還沒有這個檔案
 local CONFIG_FILE = wezterm.config_file or (wezterm.home_dir .. '/.wezterm.lua')
 
@@ -832,22 +844,25 @@ config.default_cursor_style = 'BlinkingBar'
 -- macOS 的紅綠燈在左上角，都畫在標籤欄裡
 config.window_decorations = 'INTEGRATED_BUTTONS|RESIZE'
 
--- 半透明：Windows 11 用雲母（Mica），macOS 加毛玻璃，否則後面的視窗直接透出來很亂。
--- Windows 10 沒有云母效果，用不透明的
-local WIN_BUILD = IS_WIN and builtin_fn('windows_build')() or nil
-local CAN_BLUR = IS_MAC or (IS_WIN and (WIN_BUILD or 0) >= 22000)
--- 透出來的底子跟著系統的深淺色：界面固定成另一邊時（系統深色、界面淺色），白底會發灰、黑底會發白，
--- 兩張卡片也分不清，這時不透明（261215）
-if PREFS.opacity and CAN_BLUR and IS_DARK == system_is_dark() then
-  config.window_background_opacity = IS_DARK and 0.90 or 0.94
-  if IS_WIN then
-    config.win32_system_backdrop = 'Mica'
-  else
-    config.macos_window_background_blur = 40
-  end
-else
-  config.window_background_opacity = 1.0
+-- 半透明：不讓後面的視窗直接透出來，那樣很亂。
+-- Windows 透出模糊的桌布，由程式自己讀桌布、自己模糊（261226）：以前用系統的雲母（Mica），
+-- 系統設定裡“透明效果”關著時它只給一種純色，等於沒有。標籤欄和四周透得多，兩張卡片透得少，字照樣清楚；
+-- 桌布太亮（深色主題）或太暗（淺色主題）時程式會壓一壓，所以不用管系統是深色還是淺色，Windows 10 也能用
+local CAN_BLUR = IS_MAC or IS_WIN
+config.window_background_opacity = 1.0
+local SEE_THROUGH = PREFS.transparency / 100
+if SEE_THROUGH > 0 and IS_WIN then
+  config.window_glass = SEE_THROUGH
+  config.window_background_opacity = 1 - SEE_THROUGH * (IS_DARK and 0.4 or 0.3)
+elseif SEE_THROUGH > 0 and IS_MAC and IS_DARK == system_is_dark() then
+  -- macOS 用系統的毛玻璃。透出來的底子跟著系統的深淺色：界面固定成另一邊時（系統深色、界面淺色），
+  -- 白底會發灰、黑底會發白，兩張卡片也分不清，這時不透明（261215）
+  config.window_background_opacity = 1 - SEE_THROUGH * (IS_DARK and 0.5 or 0.3)
+  config.macos_window_background_blur = 40
 end
+-- 高亮滑過去、側邊欄滑出來、滑鼠附近的邊框亮起來（261226）；終端裡的內容從不等動畫
+config.ui_motion = PREFS.motion
+config.pointer_light = PREFS.motion
 
 config.window_close_confirmation = 'NeverPrompt'
 config.skip_close_confirmation_for_processes_named = {
@@ -889,8 +904,13 @@ pcall(function()
     accent = UI.acc, accent_text = UI.accfg, danger = UI.red,
   }
   -- 標籤欄和標籤多高，是界面字高的多少倍
-  config.fancy_tab_bar_height = 2.15
-  config.fancy_tab_height = 1.6   -- 261226 從 1.5 加高：100% 縮放時上下各多 1 畫素左右，標籤欄不變高
+  -- 261226 起在設定頁調（偏好 bar_size）：右邊側邊欄圖示那一列跟著變成一樣寬，和標籤欄連成一條邊；字和圖示不變。
+  -- 界面字型 Segoe UI 12 一行正好是 64/3 畫素（100% 縮放），除一下就是幾行；標籤上下一共留 12 畫素，給標籤下面那條線。
+  -- macOS 不能調：紅綠燈的位置是系統定的，標籤欄矮了它就壓到終端卡片上
+  local bar_lines = PREFS.bar_size * 3 / 64
+  config.fancy_tab_bar_height = IS_MAC and 2.15 or bar_lines
+  config.fancy_tab_height = IS_MAC and 1.6 or math.max(1.1, bar_lines - 0.5625)
+  config.file_sidebar_strip_matches_tab_bar = not IS_MAC
   config.file_sidebar_width = 312
   config.file_sidebar_font_size = 11
   config.file_sidebar_small_scale = 0.91
@@ -3254,11 +3274,35 @@ local function settings_state(window)
       table.insert(looks, 3 + i, row)   -- 主題下面、字級上面
     end
   end
-  if CAN_BLUR then
-    table.insert(looks, { kind = 'switch', label = T('Translucent', '半透明', '半透明'), op = 'opacity',
-      value = prefs.opacity and 'on' or 'off',
-      options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
+  if not IS_MAC then
+    -- 按這個視窗所在螢幕上的實際畫素調，一格是一個畫素
+    local ok, d = pcall(function() return window:get_dimensions() end)
+    local scale = ok and d and d.dpi and d.dpi / 96 or 1
+    local bars = {}
+    for px = math.ceil(34 * scale), math.floor(56 * scale) do
+      table.insert(bars, { label = string.format('%d', px), value = string.format('%g', px / scale) })
+    end
+    -- 現在實際幾個畫素：存的數在別的縮放下可能不是整數，標籤欄高往上取整；一行字高比 64/3 小一點，是它的 0.9975 倍
+    local px = math.ceil(prefs.bar_size * scale * 0.9975)
+    table.insert(looks, { kind = 'step', label = T('Tab bar and icon strip size', '標籤欄高度和圖示列寬度', '标签栏高度和图标列宽度'), op = 'bar_size',
+      value = string.format('%g', px / scale), options = bars })
   end
+  if CAN_BLUR then
+    local levels = {}
+    local mine = prefs.transparency
+    for n = 0, 80 do
+      -- 自己在檔案裡寫的（比如 12.5）也列出來，好顯示成選中
+      if mine > n - 1 and mine < n then
+        table.insert(levels, { label = string.format('%g%%', mine), value = string.format('%g', mine) })
+      end
+      table.insert(levels, { label = n == 0 and T('Off', '關', '关') or n .. '%', value = string.format('%g', n) })
+    end
+    table.insert(looks, { kind = 'step', label = T('Transparency', '透明度', '透明度'), op = 'transparency',
+      value = string.format('%g', mine), options = levels })
+  end
+  table.insert(looks, { kind = 'switch', label = T('Motion and pointer light', '動畫和指標光', '动画和指针光'), op = 'motion',
+    value = prefs.motion and 'on' or 'off',
+    options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
   table.insert(looks, { kind = 'switch', label = T('Tabs on F1–F12', '標籤對應 F 鍵', '标签对应 F 键'), op = 'tab_keys',
     value = prefs.tab_keys and 'on' or 'off',
     options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
@@ -3408,11 +3452,29 @@ wezterm.on('sidebar-settings', function(window, pane, request)
       done(ok, ok and string.format(T('Font size %s, saved in %s', '字號已換成 %s，寫進了 %s', '字号已换成 %s，写进了 %s'), value, CONFIG_FILE)
         or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
-  elseif op == 'opacity' then
+  elseif op == 'transparency' then
+    local n = tonumber(value)
+    if n and n >= 0 and n <= 80 and n ~= prefs.transparency then
+      -- 成功了不說話：看得見，而且提示會佔掉設定頁最下面那幾行的地方
+      local ok, e = save_pref('transparency', n)
+      if not ok then
+        done(false, T('Not changed: ', '沒換成：', '没换成：') .. tostring(e))
+      end
+    end
+  elseif op == 'bar_size' then
+    local n = tonumber(value)
+    if n and n >= 34 and n <= 56 and n ~= prefs.bar_size then
+      local ok, e = save_pref('bar_size', n)
+      if not ok then
+        done(false, T('Not changed: ', '沒換成：', '没换成：') .. tostring(e))
+      end
+    end
+  elseif op == 'motion' then
     local on = value == 'on'
-    if on ~= prefs.opacity then
-      local ok, e = save_pref('opacity', on)
-      done(ok, ok and (on and T('Translucency is on', '已開啟半透明', '已打开半透明') or T('Translucency is off', '已關掉半透明', '已关掉半透明'))
+    if on ~= prefs.motion then
+      local ok, e = save_pref('motion', on)
+      done(ok, ok and (on and T('Move the mouse along the tab bar to see it', '滑鼠沿著標籤欄移動就看得到', '鼠标沿着标签栏移动就看得到')
+        or T('Nothing moves by itself any more', '已關閉動畫和指標光', '已关闭动画和指针光'))
         or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e)))
     end
   elseif op == 'tab_keys' then

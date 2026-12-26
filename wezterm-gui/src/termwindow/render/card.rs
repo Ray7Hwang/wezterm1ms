@@ -6,7 +6,8 @@
 //! content_card_insets() is added to the padding where the rows and columns
 //! are worked out (resize.rs, mod.rs) and where they are drawn and clicked
 //! (padding_left_top). The panes' backgrounds end at content_area(). The
-//! rest, with the corners, is painted over them by paint_content_card().
+//! rest, with the corners, is painted over them by paint_content_card():
+//! a color, or glass with a light on it, see glass.rs.
 
 use crate::customglyph::*;
 use crate::quad::{QuadTrait, TripleLayerQuadAllocator};
@@ -169,7 +170,6 @@ impl crate::TermWindow {
             return Ok(());
         }
         const LAYER: usize = 2;
-        let chrome = self.chrome_color();
         let line = self
             .config
             .ui_colors
@@ -182,7 +182,10 @@ impl crate::TermWindow {
 
         // From left to right, as tall as each other
         let mut cards = vec![self.content_area()];
+        let slid = self.file_sidebar_panel_slid();
         if let Some(panel) = self.file_sidebar_geometry().and_then(|g| g.panel) {
+            let panel = panel.translate(euclid::vec2(slid, 0.));
+            self.paint_under_card(layers, 0, panel)?;
             // As see-through as the terminal, so that they match
             let surface = self
                 .file_sidebar_surface_color()
@@ -203,9 +206,14 @@ impl crate::TermWindow {
         }
         around.push(euclid::rect(x, top, width - x, bottom - top));
         for rect in around {
-            if rect.width() > 0. && rect.height() > 0. {
-                self.filled_rectangle(layers, LAYER, rect, chrome)?;
-            }
+            self.paint_chrome(layers, LAYER, rect)?;
+        }
+        if !self
+            .window_state
+            .intersects(window::WindowState::MAXIMIZED | window::WindowState::FULL_SCREEN)
+        {
+            let top = self.get_os_border().top.get() as f32;
+            self.paint_glass_rim(layers, LAYER, euclid::rect(0., top, width, 1.), 1.)?;
         }
 
         let radius = self.content_card_radius();
@@ -217,12 +225,13 @@ impl crate::TermWindow {
                 euclid::rect(card.max_x() - 1., card.min_y(), 1., card.height()),
             ] {
                 self.filled_rectangle(layers, LAYER, rect, line)?;
+                self.paint_edge_light(layers, LAYER, rect)?;
             }
 
             // Each corner twice: the outline fills what is outside of the
             // inner circle, then the chrome what is outside of the outer
             // one, which leaves a ring a pixel wide
-            for (inset, color) in [(1., line), (0., chrome)] {
+            for (inset, ring) in [(1., true), (0., false)] {
                 let r = radius - inset;
                 if r < 2. {
                     continue;
@@ -235,6 +244,13 @@ impl crate::TermWindow {
                     (x0, y1, OUTSIDE_BOTTOM_LEFT),
                     (x1, y1, OUTSIDE_BOTTOM_RIGHT),
                 ] {
+                    // It is small enough for one color, whatever is around
+                    let middle = (x + r / 2., y + r / 2.);
+                    let color = if ring {
+                        self.edge_at(line, middle.0, middle.1)
+                    } else {
+                        self.chrome_at(middle.0, middle.1)
+                    };
                     self.poly_quad(
                         layers,
                         LAYER,

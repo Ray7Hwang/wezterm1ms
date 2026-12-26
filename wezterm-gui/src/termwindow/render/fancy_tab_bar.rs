@@ -1,5 +1,6 @@
 use crate::tabbar::{TabBarItem, TabEntry};
 use crate::termwindow::box_model::*;
+use crate::termwindow::motion::highlight_id;
 use crate::termwindow::render::corners::*;
 
 use crate::termwindow::render::window_buttons::window_button_element;
@@ -11,8 +12,11 @@ use std::borrow::Cow;
 use std::rc::Rc;
 use wezterm_font::LoadedFont;
 use wezterm_term::color::{ColorAttribute, ColorPalette, SrgbaTuple};
+use std::time::Instant;
 use window::color::LinearRgba;
-use window::{IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle};
+use window::{
+    IntegratedTitleButton, IntegratedTitleButtonAlignment, IntegratedTitleButtonStyle, RectF,
+};
 
 // The buttons' icons are Fluent UI System Icons, as in the sidebar
 use crate::termwindow::sidebar::icons::{
@@ -516,6 +520,22 @@ impl crate::TermWindow {
                 ) {
                     self.fill_bar_height(&context, elem, tab_bar_height)?;
                 }
+                // A square as wide as the strip of the sidebar below it,
+                // which puts its cross right above the icons there
+                if matches!(
+                    elem.item_type,
+                    Some(UIItemType::TabBar(TabBarItem::WindowButton(
+                        IntegratedTitleButton::Close
+                    )))
+                ) && self.config.integrated_title_button_alignment
+                    == IntegratedTitleButtonAlignment::Right
+                    && self.strip_matches_tab_bar()
+                {
+                    let icon = self.compute_element(&context, elem)?.content_rect.width();
+                    let side = ((tab_bar_height - icon) / 2.).floor().max(0.);
+                    elem.padding.left = Dimension::Pixels(side);
+                    elem.padding.right = Dimension::Pixels((tab_bar_height - icon - side).max(0.));
+                }
             }
         }
 
@@ -644,6 +664,14 @@ impl crate::TermWindow {
             },
         ));
 
+        if self.has_cards() {
+            // It is painted already, by paint_content_card: glass, or with a
+            // light on it
+            let hover = self
+                .has_glass()
+                .then(|| self.highlight_color(LinearRgba::TRANSPARENT, true));
+            see_through(&mut computed, self.chrome_color(), hover);
+        }
         Ok(computed)
     }
 
@@ -832,29 +860,124 @@ impl crate::TermWindow {
                 outline,
             );
         }
+        let mut active = find_active_tab(&tab_bar).map(|tab| tab.border_rect);
+        if self.has_cards() {
+            active = self.paint_tab_highlights(tab_bar.to_mut())?;
+        }
         self.render_element(&tab_bar, gl_state, None)?;
-        self.paint_active_tab_line(&tab_bar)?;
+        if let (Some(rect), Some(tab)) = (active, find_active_tab(&tab_bar)) {
+            self.paint_active_tab_line(&rect, tab.zindex)?;
+        }
 
         Ok(ui_items)
     }
 
-    /// A line a pixel thick under the active tab, on the edge of the
-    /// terminal's card next to the tab bar, over the card's outline: as wide
-    /// as the tab, so that it shows which tab the terminal below belongs
-    /// to, while the tab keeps its own shape. It stops where the card's
-    /// rounded corners begin. Without a card it is on the first row below
-    /// the tab bar (above it, with the tab bar at the bottom). It follows
+    /// Paints the cards of the active tab and of the one under the mouse,
+    /// which slide from tab to tab (ui_motion), instead of those that the
+    /// tabs would paint; before the tabs, so that it is under all of their
+    /// titles. Returns where the active one is.
+    fn paint_tab_highlights(&self, tab_bar: &mut ComputedElement) -> anyhow::Result<Option<RectF>> {
+        let now = Instant::now();
+        let dragged = self
+            .tab_drag
+            .as_ref()
+            .map_or(false, |drag| drag.floating_tab_x().is_some());
+        let moves = self.ui_moves() && !dragged;
+        let hovered = self.hovered_inactive_tab();
+        let mut active_card = None;
+        let mut hovered_card = None;
+        take_tab_cards(tab_bar, &mut |tab_idx, active, card| {
+            if active {
+                active_card = Some(card);
+            } else if Some(tab_idx) == hovered {
+                hovered_card = Some((tab_idx, card));
+            }
+        });
+        let active_id = mux::Mux::get()
+            .get_active_tab_for_window(self.mux_window_id)
+            .map_or(0, |tab| highlight_id(tab.tab_id()));
+
+        let (active_at, hovered_at, moving) = {
+            let motion = &mut *self.motion.borrow_mut();
+            let place = |rect: &RectF| (rect.min_x(), rect.width());
+            motion.active_tab.put_on(
+                active_card.as_ref().map(|card| {
+                    let (x, width) = place(&card.rect);
+                    (active_id, x, width)
+                }),
+                now,
+                moves,
+            );
+            motion.hovered_tab.put_on(
+                hovered_card.as_ref().map(|(idx, card)| {
+                    let (x, width) = place(&card.rect);
+                    (*idx, x, width)
+                }),
+                now,
+                moves,
+            );
+            let stretch = STRETCH * self.dimensions.dpi as f32 / 96.;
+            (
+                motion.active_tab.at(now, stretch),
+                motion.hovered_tab.at(now, stretch),
+                motion.active_tab.is_moving(now) || motion.hovered_tab.is_moving(now),
+            )
+        };
+        if moving {
+            self.keep_moving();
+        }
+
+        let gl_state = self.render_state.as_ref().unwrap();
+        // All cards are as tall as each other
+        let Some(TabCard { rect, radius, color, zindex }) = active_card else {
+            return Ok(None);
+        };
+        let span = |from: f32, to: f32| {
+            euclid::rect(from, rect.min_y(), to - from, rect.height())
+        };
+        if let Some((from, to, seen)) = hovered_at {
+            let color = match &hovered_card {
+                Some((_, card)) => card.color,
+                // On its way out
+                None => self
+                    .config
+                    .colors
+                    .as_ref()
+                    .and_then(|c| c.tab_bar.as_ref())
+                    .map(|c| c.inactive_tab_hover().bg_color.to_linear())
+                    .unwrap_or(LinearRgba::TRANSPARENT),
+            };
+            let color = self.highlight_color(color, false).mul_alpha(seen);
+            // Below the active one, also while that is dragged over it
+            let layer = gl_state.layer_for_zindex(zindex.min(TAB_ZINDEX))?;
+            let mut layers = layer.quad_allocator();
+            self.paint_highlight(&mut layers, span(from, to), radius, color, 0.)?;
+        }
+        let Some((from, to, seen)) = active_at else {
+            return Ok(None);
+        };
+        // Over its neighbors their titles would show through
+        let color = if dragged { color } else { self.highlight_color(color, true) };
+        let layer = gl_state.layer_for_zindex(zindex)?;
+        let mut layers = layer.quad_allocator();
+        self.paint_highlight(&mut layers, span(from, to), radius, color.mul_alpha(seen), 1.)?;
+        Ok(Some(span(from, to)))
+    }
+
+    /// A thin line under the active tab, as wide as the tab, so that it shows
+    /// which tab the terminal below belongs to, while the tab keeps its own
+    /// shape. It is in the middle of what is free between the tab and the
+    /// terminal's card (261226; before that it was on the edge of the card).
+    /// Without a card it is on the first row below the tab bar (above it,
+    /// with the tab bar at the bottom), a pixel thick. It follows
     /// the tab while it is dragged. Its color is active_tab_line_color, or
     /// the accent color of the theme (261219).
-    fn paint_active_tab_line(&self, tab_bar: &ComputedElement) -> anyhow::Result<()> {
-        let Some(tab) = find_active_tab(tab_bar) else {
-            return Ok(());
-        };
+    fn paint_active_tab_line(&self, tab: &RectF, zindex: i8) -> anyhow::Result<()> {
         let gl_state = self.render_state.as_ref().unwrap();
-        let layer = gl_state.layer_for_zindex(tab.zindex)?;
+        let layer = gl_state.layer_for_zindex(zindex)?;
         let mut layers = layer.quad_allocator();
         let at_bottom = self.config.tab_bar_at_bottom;
-        let (min_x, max_x, top) =
+        let (min_x, max_x, top, thick) =
             if super::card::card_gap(&self.config, self.dimensions.dpi) == 0 {
                 // No card: content_area() is then all of the window below
                 // the tab bar, even with the tab bar at the bottom, and the
@@ -872,15 +995,19 @@ impl crate::TermWindow {
                 } else {
                     border.top.get() as f32 + tab_bar
                 };
-                (0., width - border.right.get() as f32 - sidebar, top)
+                (0., width - border.right.get() as f32 - sidebar, top, 1.)
             } else {
                 let card = self.content_area();
-                let radius = self.content_card_radius();
-                let top = if at_bottom { card.max_y() - 1. } else { card.min_y() };
-                (card.min_x() + radius, card.max_x() - radius, top)
+                let (from, to) = if at_bottom {
+                    (card.max_y(), tab.min_y())
+                } else {
+                    (tab.max_y(), card.min_y())
+                };
+                let (top, thick) = line_between(from, to, self.dimensions.dpi);
+                (card.min_x(), card.max_x(), top, thick)
             };
-        let left = tab.border_rect.min_x().max(min_x).round();
-        let right = tab.border_rect.max_x().min(max_x).round();
+        let left = tab.min_x().max(min_x).round();
+        let right = tab.max_x().min(max_x).round();
         if right <= left {
             return Ok(());
         }
@@ -888,7 +1015,7 @@ impl crate::TermWindow {
         self.filled_rectangle(
             &mut layers,
             2,
-            euclid::rect(left, top, right - left, 1.),
+            euclid::rect(left, top, right - left, thick),
             color,
         )?;
         Ok(())
@@ -1021,6 +1148,95 @@ fn float_active_tab(computed: &mut ComputedElement, target_x: f32) -> bool {
         return kids.iter_mut().any(|kid| float_active_tab(kid, target_x));
     }
     false
+}
+
+/// How much longer a highlight gets while it slides, in pixels at 96 dpi
+const STRETCH: f32 = 26.;
+/// The tabs' own: see build_fancy_tab_bar
+const TAB_ZINDEX: i8 = 11;
+
+/// The top of the line under the active tab and how thick it is, in the
+/// middle of `from` to `to`: about a pixel at 96 dpi, and one more where that
+/// takes to have as much free above it as below
+fn line_between(from: f32, to: f32, dpi: usize) -> (f32, f32) {
+    let (from, to) = (from.round(), to.round());
+    let free = (to - from).max(1.);
+    let mut thick = (dpi as f32 / 96.).round().max(1.);
+    if (free - thick) % 2. != 0. {
+        thick += 1.;
+    }
+    let thick = thick.min(free);
+    (from + (free - thick) / 2., thick)
+}
+
+/// Leaves out the backgrounds that are of this color
+///
+/// On glass the buttons light up under the mouse as the tabs do, in `hover`;
+/// that to close the window stays red.
+fn see_through(computed: &mut ComputedElement, color: LinearRgba, hover: Option<LinearRgba>) {
+    let lights_up = matches!(
+        &computed.item_type,
+        Some(UIItemType::TabBar(
+            TabBarItem::NewTabButton | TabBarItem::SettingsButton | TabBarItem::SidebarButton
+        ))
+    ) || matches!(
+        &computed.item_type,
+        Some(UIItemType::TabBar(TabBarItem::WindowButton(button)))
+            if *button != IntegratedTitleButton::Close
+    );
+    if let (true, Some(hover), Some(colors)) = (lights_up, hover, &mut computed.hover_colors) {
+        colors.bg = hover.into();
+        border_follows_bg(colors);
+    }
+    if matches!(computed.colors.bg, InheritableColor::Color(bg) if bg == color) {
+        computed.colors.bg = LinearRgba::TRANSPARENT.into();
+        border_follows_bg(&mut computed.colors);
+    }
+    if let ComputedElementContent::Children(kids) = &mut computed.content {
+        kids.iter_mut().for_each(|kid| see_through(kid, color, hover));
+    }
+}
+
+/// The card behind a tab, taken from it to be painted on its own
+struct TabCard {
+    rect: RectF,
+    radius: f32,
+    color: LinearRgba,
+    zindex: i8,
+}
+
+/// Takes the cards of all tabs, those that they show under the mouse from
+/// the inactive ones. `found` gets the number of the tab and whether it is
+/// the active one.
+fn take_tab_cards(computed: &mut ComputedElement, found: &mut impl FnMut(usize, bool, TabCard)) {
+    if let Some(UIItemType::TabBar(TabBarItem::Tab { tab_idx, active })) = &computed.item_type {
+        let (tab_idx, active) = (*tab_idx, *active);
+        let colors = if active {
+            Some(&mut computed.colors)
+        } else {
+            computed.hover_colors.as_mut()
+        };
+        let Some(colors) = colors else { return };
+        if let InheritableColor::Color(color) = colors.bg {
+            colors.bg = LinearRgba::TRANSPARENT.into();
+            border_follows_bg(colors);
+            let radius = computed
+                .border_corners
+                .as_ref()
+                .map_or(0., |corners| corners.top_left.width);
+            let card = TabCard {
+                rect: computed.border_rect,
+                radius,
+                color,
+                zindex: computed.zindex,
+            };
+            found(tab_idx, active, card);
+        }
+        return;
+    }
+    if let ComputedElementContent::Children(kids) = &mut computed.content {
+        kids.iter_mut().for_each(|kid| take_tab_cards(kid, found));
+    }
 }
 
 fn find_active_tab(computed: &ComputedElement) -> Option<&ComputedElement> {

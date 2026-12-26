@@ -74,6 +74,7 @@ pub mod charselect;
 pub mod clipboard;
 pub mod keyevent;
 pub mod modal;
+pub mod motion;
 mod mouseevent;
 mod tabdrag;
 pub mod palette;
@@ -457,6 +458,10 @@ pub struct TermWindow {
     /// for, and where the tabs are in it: see build_fancy_tab_bar
     fancy_tab_bar_hovered_tab: Option<usize>,
     file_sidebar: sidebar::Sidebar,
+    /// What slides, and the light under the mouse
+    motion: RefCell<motion::UiMotion>,
+    /// The glass around the cards, for the current paint
+    glass: render::glass::GlassFrame,
     fancy_tab_bar_tabs: Vec<render::fancy_tab_bar::TabBounds>,
     pub right_status: String,
     pub left_status: String,
@@ -607,10 +612,15 @@ impl TermWindow {
         self.quad_generation += 1;
         self.load_os_parameters();
 
+        if focused {
+            self.look_at_wallpaper_again();
+        }
+
         if self.focused.is_none() {
             // As a menu of the system would
             self.close_tab_menu();
             self.last_mouse_click = None;
+            self.settings_step_released();
             self.current_mouse_buttons.clear();
             self.tab_close_button_press = None;
             self.current_mouse_capture = None;
@@ -808,6 +818,8 @@ impl TermWindow {
             fancy_tab_bar: None,
             fancy_tab_bar_hovered_tab: None,
             file_sidebar: sidebar::Sidebar::new(&config),
+            motion: RefCell::new(motion::UiMotion::new()),
+            glass: Default::default(),
             fancy_tab_bar_tabs: vec![],
             right_status: String::new(),
             left_status: String::new(),

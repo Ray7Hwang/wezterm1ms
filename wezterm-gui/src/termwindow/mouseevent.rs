@@ -69,6 +69,7 @@ impl super::TermWindow {
         self.current_mouse_event.replace(event.clone());
         if event.kind == WMEK::Move {
             self.scroll_bar_mouse_moved(Some(&event), context);
+            self.light_follows_mouse(Some(&event), context);
         }
 
         let border = self.get_os_border();
@@ -129,6 +130,9 @@ impl super::TermWindow {
             WMEK::Release(ref press) => {
                 self.current_mouse_capture = None;
                 self.current_mouse_buttons.retain(|p| p != press);
+                if press == &MousePress::Left {
+                    self.settings_step_released();
+                }
                 if press == &MousePress::Left && self.tab_drag.is_some() {
                     self.tab_drag_finish(&event, context);
                     return;
@@ -299,6 +303,7 @@ impl super::TermWindow {
     pub fn mouse_leave_impl(&mut self, context: &dyn WindowOps) {
         self.file_sidebar_mouse_over(false, context);
         self.scroll_bar_mouse_moved(None, context);
+        self.light_follows_mouse(None, context);
         self.current_mouse_event = None;
         self.update_title();
         context.set_cursor(Some(CursorIcon::Default));

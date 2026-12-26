@@ -19,6 +19,7 @@ impl crate::TermWindow {
         // If nothing on screen needs animating, then we can avoid
         // invalidating as frequently
         *self.has_animation.borrow_mut() = None;
+        self.motion.borrow().going_on.set(false);
         // Start with the assumption that we should allow images to render
         self.allow_images = AllowImage::Yes;
 
@@ -118,7 +119,10 @@ impl crate::TermWindow {
         // If self.has_animation is some, then the last render detected
         // image attachments with multiple frames, so we also need to
         // invalidate the viewport when the next frame is due
-        if self.focused.is_some() || self.scroll_bar.is_animating() {
+        if self.focused.is_some()
+            || self.scroll_bar.is_animating()
+            || self.motion.borrow().going_on.get()
+        {
             if let Some(next_due) = *self.has_animation.borrow() {
                 let prior = self.scheduled_animation.borrow_mut().take();
                 match prior {
@@ -172,6 +176,7 @@ impl crate::TermWindow {
         // Clear out UI item positions; we'll rebuild these as we render
         self.ui_items.clear();
         self.scroll_bar.clear();
+        self.begin_glass().context("begin_glass")?;
 
         let panes = self.get_panes_to_render();
         let focused = self.focused.is_some();
@@ -248,6 +253,11 @@ impl crate::TermWindow {
                 background,
             )
             .context("filled_rectangle for window background")?;
+        }
+
+        if self.window_background.is_empty() {
+            self.paint_under_card(&mut layers, 0, self.content_area())
+                .context("paint_under_card")?;
         }
 
         for pos in panes {

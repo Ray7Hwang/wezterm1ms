@@ -5,6 +5,7 @@ mod extra_constants;
 mod keycodes;
 pub mod shell;
 mod timer_resolution;
+pub(crate) mod wallpaper;
 mod wgl;
 pub mod window;
 

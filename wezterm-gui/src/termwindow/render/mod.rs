@@ -39,6 +39,7 @@ pub mod card;
 pub mod corners;
 pub mod draw;
 pub mod fancy_tab_bar;
+pub mod glass;
 pub mod paint;
 pub mod pane;
 pub mod screen_line;
@@ -903,6 +904,8 @@ impl crate::TermWindow {
         self.shape_generation += 1;
         self.shape_cache.borrow_mut().clear();
         self.line_to_ele_shape_cache.borrow_mut().clear();
+        // Its elements hold places in the atlas
+        self.motion.borrow_mut().leaving_panel = None;
         if let Some(render_state) = self.render_state.as_mut() {
             render_state.recreate_texture_atlas(&self.fonts, &self.render_metrics, size)?;
         }

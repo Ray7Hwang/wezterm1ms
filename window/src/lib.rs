@@ -16,6 +16,7 @@ pub mod os;
 pub mod screen;
 mod scroll;
 mod spawn;
+pub mod wallpaper;
 
 pub use cursor_icon::CursorIcon;
 pub use raw_window_handle;
@@ -317,6 +318,14 @@ pub trait WindowOps {
     /// This is only implemented on Windows; elsewhere it is None.
     fn get_window_position(&self) -> Future<Option<ScreenPoint>> {
         Future::ok(None)
+    }
+
+    /// Where the top left pixel of the window's content is, in the same
+    /// coordinates as the screens of the wallpapers (see wallpapers()).
+    ///
+    /// This is only implemented on Windows; elsewhere it is None.
+    fn content_position(&self) -> Option<ScreenPoint> {
+        None
     }
 
     /// For a new window that was given a position, before it is shown:

@@ -146,6 +146,8 @@ config.file_sidebar_ssh_program = 'C:/Program Files/Git/usr/bin/ssh.exe'
 
 With [content_card_gap](content_card_gap.md) the panel is a card next to
 the terminal's, and [ui_colors](ui_colors.md) sets the colors.
+`file_sidebar_strip_matches_tab_bar = true` then makes the strip of buttons
+as wide as the fancy tab bar is high.
 
 The [ToggleFileSidebar](../keyassignment/ToggleFileSidebar.md) key
 assignment shows and hides the sidebar, like the button in the tab bar.
