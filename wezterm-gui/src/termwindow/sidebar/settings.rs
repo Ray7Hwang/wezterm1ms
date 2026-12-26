@@ -950,7 +950,7 @@ impl crate::TermWindow {
                             y = control_y + control_h + kit.px(4.);
                         }
                     }
-                    "buttons" => {
+                    "buttons" if !row.buttons.is_empty() => {
                         let mut x = if beside { right - control_w } else { left };
                         if !beside {
                             control_y = y + kit.px(4.);

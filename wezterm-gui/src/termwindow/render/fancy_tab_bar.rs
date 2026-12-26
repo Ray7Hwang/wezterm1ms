@@ -39,6 +39,7 @@ impl crate::TermWindow {
         let font = self.fonts.title_font()?;
         let key_font = self.fonts.title_small_font()?;
         let metrics = RenderMetrics::with_font_metrics(&font.metrics());
+        let card_height = tab_card_height(&metrics, self.config.fancy_tab_height, tab_bar_height);
         let items = self.tab_bar.items();
         let colors = self
             .config
@@ -417,7 +418,7 @@ impl crate::TermWindow {
                     }
                 }
                 TabBarItem::Tab { tab_idx, active } => {
-                    let mut elem = card_tab(item_to_elem(item), self.config.fancy_tab_height);
+                    let mut elem = card_tab(item_to_elem(item), &metrics, card_height);
                     if let ElementContent::Children(kids) = &mut elem.content {
                         for kid in kids.iter_mut() {
                             kid.ellipsis = true;
@@ -433,7 +434,7 @@ impl crate::TermWindow {
                     left_eles.push(card_new_tab_button(
                         item_to_elem(item),
                         &metrics,
-                        self.config.fancy_tab_height,
+                        card_height,
                     ))
                 }
                 // Comes after the right status and before the window
@@ -1109,11 +1110,26 @@ const CLOSE_BUTTON_RED: SrgbaTuple =
     SrgbaTuple(0xd9 as f32 / 255., 0x36 as f32 / 255., 0x3e as f32 / 255., 1.);
 const CLOSE_BUTTON_TINT: f64 = 0.3;
 
+/// How tall the card of a tab is, its 1px borders included: `tab_height`
+/// lines, or a pixel less if need be for the same parity as the bar. In the
+/// middle of the bar it would land on half a pixel otherwise, and the first
+/// or the last row of the glyphs could be lost to rounding (261226).
+fn tab_card_height(metrics: &RenderMetrics, tab_height: f32, bar_height: f32) -> f32 {
+    let line = metrics.cell_size.height as f32;
+    let height = (tab_height * line).round().max(line) + 2.;
+    if (bar_height - height) % 2. != 0. && height > line + 2. {
+        height - 1.
+    } else {
+        height
+    }
+}
+
 /// Browser style tabs: rounded cards floating in the middle of the tab bar,
 /// separated by a gap instead of edge lines, rather than tabs that grow out
 /// of the bottom edge of the bar.
-fn card_tab(mut elem: Element, tab_height: f32) -> Element {
-    let padding_y = ((tab_height - 1.) / 2.).max(0.);
+fn card_tab(mut elem: Element, metrics: &RenderMetrics, height: f32) -> Element {
+    let padding_y = height - 2. - metrics.cell_size.height as f32;
+    let padding_top = (padding_y / 2.).floor();
     elem.vertical_align = VerticalAlign::Middle;
     elem.margin = BoxDimension {
         left: Dimension::Points(2.),
@@ -1124,8 +1140,8 @@ fn card_tab(mut elem: Element, tab_height: f32) -> Element {
     elem.padding = BoxDimension {
         left: Dimension::Cells(CARD_PADDING_LEFT),
         right: Dimension::Cells(CARD_PADDING_RIGHT),
-        top: Dimension::Cells(padding_y),
-        bottom: Dimension::Cells(padding_y),
+        top: Dimension::Pixels(padding_top),
+        bottom: Dimension::Pixels(padding_y - padding_top),
     };
     round_card(&mut elem);
     elem
@@ -1331,22 +1347,28 @@ fn clip_text(computed: &mut ComputedElement, max_x: f32) {
     }
 }
 
-fn card_new_tab_button(mut elem: Element, metrics: &RenderMetrics, tab_height: f32) -> Element {
-    let cell_height = metrics.cell_size.height as f32;
-    let glyph = PLUS_GLYPH * cell_height;
+fn card_new_tab_button(mut elem: Element, metrics: &RenderMetrics, height: f32) -> Element {
+    let glyph = (PLUS_GLYPH * metrics.cell_size.height as f32).floor();
     if let ElementContent::Poly { poly, .. } = &mut elem.content {
         poly.width = Dimension::Pixels(glyph);
         poly.height = Dimension::Pixels(glyph);
     }
-    // A card is a line of text plus its padding; both have 1px borders
-    let padding = (tab_height * cell_height - glyph) / 2.;
+    // As tall as the tabs, with the plus on a whole pixel
+    let inner = height - 2.; // 1px border on either side
+    let before = ((inner - glyph) / 2.).floor().max(0.);
+    let after = (inner - glyph - before).max(0.);
     elem.margin = BoxDimension {
         left: Dimension::Points(3.),
         right: Dimension::Pixels(0.),
         top: Dimension::Pixels(0.),
         bottom: Dimension::Pixels(0.),
     };
-    elem.padding = BoxDimension::new(Dimension::Pixels(padding));
+    elem.padding = BoxDimension {
+        left: Dimension::Pixels(before),
+        right: Dimension::Pixels(after),
+        top: Dimension::Pixels(before),
+        bottom: Dimension::Pixels(after),
+    };
     round_card(&mut elem);
     elem
 }

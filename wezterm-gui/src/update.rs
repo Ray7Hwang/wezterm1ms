@@ -1,12 +1,15 @@
 //! Updates from the releases of wezterm1ms on GitHub (261217); upstream's
 //! checker, which looked at wezterm/wezterm, is gone.
 //!
-//! A thread of the GUI checks a few seconds after the start and then once a
-//! day (`check_for_updates`, `check_for_updates_interval_seconds`), and
-//! writes what it found to DATA_DIR/update.json. The settings (Lua) show it,
-//! the sidebar puts a dot on its gear and its button in the tab bar, and a
-//! notification says it once for each new version. When the check fails, it
-//! tries again an hour later.
+//! A thread of the GUI does all of it, one step after the other (261226):
+//! it checks, and when a newer version is out it downloads and installs it,
+//! and has WezTerm restart once all panes are idle. It starts by itself a few
+//! seconds after the start and then once a day (`check_for_updates`, which
+//! the settings' "Update automatically" sets, and
+//! `check_for_updates_interval_seconds`); without a network it tries again an
+//! hour later. With that switch off it only starts when "Check for updates"
+//! is clicked, and does the same then. `status` says where it is, for the
+//! settings (Lua, `wezterm.gui.update_status`) and the dot on the gear.
 //!
 //! Whether the latest release is newer is asked of GitHub: our version ends
 //! with the commit it was built from, and the comparison of that commit
@@ -16,10 +19,12 @@
 //! A build of commits that are not on GitHub (built here, or by someone
 //! else) is never offered one.
 //!
-//! The settings run `wezterm-gui __update <check|install>`, which prints one
-//! line of JSON. `install` downloads the file for this system from the
-//! latest release, checks it against the release's SHA256SUMS.txt, and
-//! installs it next to the running version, which keeps running:
+//! The thread runs `wezterm-gui __update install`, which goes on when WezTerm
+//! is closed meanwhile, and prints one line of JSON; `check` only checks. Only
+//! one of them installs at a time (DATA_DIR/update.lock). It downloads the file
+//! for this system from the latest release, checks it against the release's
+//! SHA256SUMS.txt, and installs it next to the running version, which keeps
+//! running:
 //!
 //! - Windows, installed (unins000.exe next to the exe): the setup, run
 //!   silently and as administrator (one UAC prompt); it renames the
@@ -29,37 +34,108 @@
 //! - macOS: the new WezTerm.app takes the place of the running one, moved
 //!   to .WezTerm-old-<time>.app next to it and removed later
 //!
-//! The new version runs once WezTerm restarts; `install --restart` asks the
-//! settings to restart when all panes are idle (SESSION_DIR/restart.request).
+//! The new version runs once WezTerm restarts: the settings do that when all
+//! panes are idle and SESSION_DIR/restart.request is there. DATA_DIR/update.json
+//! keeps what the last check found, to look at when something is wrong.
 //!
 //! WEZTERM_UPDATE_API replaces https://api.github.com/repos/Ray7Hwang/wezterm1ms
 //! for tests.
 
 use crate::aicli::{http_builder, t};
+use crate::termwindow::TermWindowNotif;
+use ::window::WindowOps;
 use config::{configuration, wezterm_version};
-use serde::*;
+use serde::Serialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub const COMMAND: &str = "__update";
 
 const REPO_API: &str = "https://api.github.com/repos/Ray7Hwang/wezterm1ms";
 
-/// Whether a newer version is out, for the dot on the gear
-static AVAILABLE: AtomicBool = AtomicBool::new(false);
+/// Where the update is
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Not checked yet
+    #[default]
+    Idle,
+    Checking,
+    /// This is the latest version
+    Latest,
+    /// This build is not one of the releases
+    Unknown,
+    Installing,
+    /// Runs once WezTerm restarts
+    Installed,
+    Failed,
+}
 
+impl Phase {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Checking => "checking",
+            Self::Latest => "latest",
+            Self::Unknown => "unknown",
+            Self::Installing => "installing",
+            Self::Installed => "installed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct Status {
+    pub phase: Phase,
+    /// The tag of the newer release and its page; empty when there is none
+    pub version: String,
+    pub url: String,
+    /// Why it failed
+    pub error: String,
+}
+
+static STATUS: Mutex<Option<Status>> = Mutex::new(None);
+
+pub fn status() -> Status {
+    STATUS.lock().unwrap().clone().unwrap_or_default()
+}
+
+fn set_status(status: Status) {
+    *STATUS.lock().unwrap() = Some(status);
+    windows_show_status();
+}
+
+/// Has the windows show where the update is. It also has the Lua config look
+/// for restart.request, which it otherwise does only when something happens
+/// in a window.
+fn windows_show_status() {
+    promise::spawn::spawn_into_main_thread(async move {
+        if let Some(front_end) = crate::frontend::try_front_end() {
+            for win in front_end.gui_windows() {
+                win.window
+                    .notify(TermWindowNotif::Apply(Box::new(|term_window| {
+                        term_window.update_status_changed();
+                    })));
+            }
+        }
+    })
+    .detach();
+}
+
+/// Whether a newer version is out, for the dot on the gear
 pub fn available() -> bool {
-    AVAILABLE.load(Ordering::Relaxed)
+    !status().version.is_empty()
 }
 
 /// What the last check found, in DATA_DIR/update.json
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-#[serde(default)]
-pub struct State {
+#[derive(Debug, Default, Clone, Serialize)]
+struct State {
     /// When, in seconds since 1970
     pub checked_at: u64,
     /// The version that checked
@@ -72,19 +148,10 @@ pub struct State {
     /// Whether GitHub knows the commit of `current`: not for a build of
     /// commits of one's own, which is never offered an update
     pub known: bool,
-    /// The release the notification was shown for
-    pub notified: String,
 }
 
 fn state_file() -> PathBuf {
     config::DATA_DIR.join("update.json")
-}
-
-pub fn read_state() -> State {
-    std::fs::read(state_file())
-        .ok()
-        .and_then(|data| serde_json::from_slice(&data).ok())
-        .unwrap_or_default()
 }
 
 fn write_state(state: &State) {
@@ -125,8 +192,15 @@ fn own_commit() -> Option<String> {
         .then(|| commit.to_string())
 }
 
+/// The error of a request, for the settings: ureq puts the whole address in
+/// front, of which the host is enough
 fn network_error(url: &str, err: impl std::fmt::Display) -> String {
-    format!("{}{err} ({url})", t("Network error: ", "網路錯誤：", "网络错误："))
+    let err = err.to_string();
+    let reason = err.strip_prefix(url).unwrap_or(&err);
+    let reason = reason.trim_start_matches([':', ' ']);
+    let host = url.split('/').nth(2).unwrap_or(url);
+    let error = t("Network error: ", "網路錯誤：", "网络错误：");
+    format!("{error}{reason} ({host})")
 }
 
 /// GET of a JSON document; None for 404
@@ -227,7 +301,6 @@ fn check() -> Result<(State, Value), String> {
         })?,
         None => false,
     };
-    let old = read_state();
     let state = State {
         checked_at: now(),
         current: wezterm_version().to_string(),
@@ -235,10 +308,8 @@ fn check() -> Result<(State, Value), String> {
         url: release["html_url"].as_str().unwrap_or_default().to_string(),
         available,
         known,
-        notified: old.notified,
     };
     write_state(&state);
-    AVAILABLE.store(available, Ordering::Relaxed);
     Ok((state, release))
 }
 
@@ -582,8 +653,8 @@ fn remove_leftovers() {
     }
 }
 
-/// The settings restart WezTerm once all panes are idle when this file is
-/// there (the Lua config, session.tick)
+/// The Lua config restarts WezTerm once all panes are idle when this file is
+/// there (session.tick)
 fn request_restart() {
     let dir = std::env::var_os("WEZTERM_SESSION_DIR")
         .map(PathBuf::from)
@@ -592,23 +663,98 @@ fn request_restart() {
     let _ = std::fs::write(dir.join("restart.request"), b"update\n");
 }
 
-fn install(restart: bool) -> Result<Value, String> {
-    let (state, release) = check()?;
-    if !state.available {
-        return Err(t(
-            "This is the latest version",
-            "已經是最新版本",
-            "已经是最新版本",
-        ));
+/// Why nothing was installed
+struct Failure {
+    error: String,
+    /// It did not come as far as installing: worth another try soon
+    download: bool,
+}
+
+/// Installs the latest release, unless the version on the disk is that one
+fn install() -> Result<Value, Failure> {
+    let failed = |download: bool| move |error: String| Failure { error, download };
+    // Connections to GitHub break now and then: not worth waiting an hour
+    let mut tries = 1;
+    let (state, file) = loop {
+        let got = check().and_then(|(state, release)| {
+            let file = state.available.then(|| fetch(&release)).transpose()?;
+            Ok((state, file))
+        });
+        match got {
+            Ok(got) => break got,
+            Err(_) if tries < 3 => {
+                std::thread::sleep(Duration::from_secs(5));
+                tries += 1;
+            }
+            Err(error) => return Err(failed(true)(error)),
+        }
+    };
+    if let Some(file) = file {
+        let result = install_file(&file);
+        let _ = std::fs::remove_file(&file);
+        result.map_err(failed(false))?;
     }
-    let file = fetch(&release)?;
-    let result = install_file(&file);
-    let _ = std::fs::remove_file(&file);
-    result?;
-    if restart {
-        request_restart();
+    Ok(json!({"ok": true, "updated": state.available, "latest": state.latest}))
+}
+
+/// `wezterm-gui __update install` with this exe: when another WezTerm has
+/// installed a new version meanwhile, that one runs, and finds nothing to do
+fn install_command() -> std::io::Result<std::process::Command> {
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    cmd.args([COMMAND, "install"])
+        .stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(winapi::um::winbase::CREATE_NO_WINDOW);
     }
-    Ok(json!({"ok": true, "installed": state.latest, "url": state.url}))
+    Ok(cmd)
+}
+
+/// Installs when no other WezTerm is at it; else waits for that one, and
+/// starts over with what is on the disk then. Gives the line to print.
+fn install_alone() -> Value {
+    let failed = |f: Failure| json!({"ok": false, "error": f.error, "download": f.download});
+    let path = config::DATA_DIR.join("update.lock");
+    let _ = config::create_user_owned_dirs(&config::DATA_DIR);
+    let lock = match std::fs::File::create(&path) {
+        Ok(lock) => lock,
+        Err(e) => {
+            return failed(Failure {
+                error: format!("{}: {e}", path.display()),
+                download: false,
+            })
+        }
+    };
+    if lock.try_lock().is_ok() {
+        return install().unwrap_or_else(failed);
+    }
+    let _ = lock.lock();
+    drop(lock);
+    run_install_command().unwrap_or_else(failed)
+}
+
+/// Runs install_command, and gives the line it printed
+fn run_install_command() -> Result<Value, Failure> {
+    let failed = |error: String| Failure {
+        error,
+        download: false,
+    };
+    let output = install_command()
+        .and_then(|mut cmd| cmd.output())
+        .map_err(|e| failed(e.to_string()))?;
+    let answer: Value = serde_json::from_slice(&output.stdout).map_err(|e| {
+        let err = String::from_utf8_lossy(&output.stderr);
+        failed(format!("{e} {}", err.trim()))
+    })?;
+    if answer["ok"].as_bool() == Some(true) {
+        Ok(answer)
+    } else {
+        Err(Failure {
+            error: answer["error"].as_str().unwrap_or_default().to_string(),
+            download: answer["download"].as_bool().unwrap_or(false),
+        })
+    }
 }
 
 // ---------------------------------------------------------------- command
@@ -630,93 +776,172 @@ pub fn run(args: Vec<String>) -> i32 {
             v["ok"] = json!(true);
             v
         }),
-        "install" => install(args.iter().any(|a| a == "--restart")),
-        _ => Err(format!("usage: wezterm-gui {COMMAND} <check|install [--restart]>")),
+        "install" => Ok(install_alone()),
+        _ => Err(format!("usage: wezterm-gui {COMMAND} <check|install>")),
     };
-    let (out, code) = match result {
-        Ok(v) => (v, 0),
-        Err(error) => (json!({"ok": false, "error": error}), 1),
-    };
+    let out = result.unwrap_or_else(|error| json!({"ok": false, "error": error}));
     println!("{out}");
-    code
+    if out["ok"].as_bool() == Some(true) {
+        0
+    } else {
+        1
+    }
 }
 
 // ---------------------------------------------------------------- the GUI
 
-/// The dot from the last check, before this one checks again
-pub fn load_last_state() {
-    let state = read_state();
-    AVAILABLE.store(
-        state.available && state.current == wezterm_version(),
-        Ordering::Relaxed,
-    );
-}
-
 /// How long after a check that failed (no network) the next one is
 const RETRY: Duration = Duration::from_secs(3600);
 
-fn update_checker() {
-    remove_leftovers();
-    let interval = Duration::from_secs(
-        configuration()
-            .check_for_updates_interval_seconds
-            .max(3600),
-    );
-    // Soon after the start when the last check is older than the interval,
-    // else when it will be
-    let last = read_state();
-    let since = Duration::from_secs(now().saturating_sub(last.checked_at));
-    let first = if last.current == wezterm_version() {
-        interval.saturating_sub(since).max(Duration::from_secs(10))
-    } else {
-        Duration::from_secs(10)
-    };
-    std::thread::sleep(first);
+/// An update that nobody asked for restarts WezTerm when nothing was typed
+/// for this long, so that it doesn't come in the middle of a command
+const QUIET: Duration = Duration::from_secs(30);
 
-    let my_sock = config::RUNTIME_DIR.join(format!("gui-sock-{}", unsafe { libc::getpid() }));
-    loop {
-        let mut wait = interval;
-        if configuration().check_for_updates {
-            match check() {
-                Ok((mut state, _)) => {
-                    // One notification for each version, by the first of the
-                    // GUI processes running
-                    let socks = wezterm_client::discovery::discover_gui_socks();
-                    if state.available
-                        && state.notified != state.latest
-                        && (socks.is_empty() || socks[0] == my_sock)
-                    {
-                        wezterm_toast_notification::persistent_toast_notification(
-                            &format!("WezTerm {}", state.latest),
-                            config::t!(
-                                "A new version is out: Settings, Update",
-                                "有新版本了：在設定裡按“更新”",
-                                "有新版本了：在设置里点“更新”"
-                            ),
-                        );
-                        state.notified = state.latest.clone();
-                        write_state(&state);
-                    }
-                }
-                Err(err) => {
-                    log::info!("checking for updates: {err}");
-                    wait = interval.min(RETRY);
-                }
-            }
-        }
-        std::thread::sleep(wait);
+/// Asks the thread to update now; whether it was asked for by hand
+static ASK: Mutex<Option<Sender<bool>>> = Mutex::new(None);
+
+/// Checks, and installs what is newer. `by_hand`: the user waits for it, it
+/// restarts as soon as all panes are idle. Nothing when it is at it already,
+/// or done but for the restart.
+pub fn start(by_hand: bool) {
+    let mut status = STATUS.lock().unwrap();
+    let phase = status.as_ref().map(|s| s.phase).unwrap_or_default();
+    if matches!(
+        phase,
+        Phase::Checking | Phase::Installing | Phase::Installed
+    ) {
+        return;
+    }
+    let asked = ASK
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map_or(false, |ask| ask.send(by_hand).is_ok());
+    if asked {
+        *status = Some(Status {
+            phase: Phase::Checking,
+            ..Default::default()
+        });
     }
 }
 
-pub fn start_update_checker() {
-    static CHECKER_STARTED: AtomicBool = AtomicBool::new(false);
-    if let Ok(false) =
-        CHECKER_STARTED.compare_exchange(false, true, Ordering::Relaxed, Ordering::Relaxed)
-    {
+fn interval() -> Duration {
+    Duration::from_secs(
+        configuration()
+            .check_for_updates_interval_seconds
+            .max(3600),
+    )
+}
+
+/// Returns once nothing was typed for QUIET
+fn wait_until_quiet() {
+    let quiet = chrono::Duration::from_std(QUIET).unwrap();
+    while let Some(mux) = mux::Mux::try_get() {
+        let last = mux.iter_clients().iter().map(|c| c.last_input).max();
+        if last.map_or(true, |last| chrono::Utc::now() - last >= quiet) {
+            return;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// All of it, once. Gives how long to wait for the next time.
+fn update(by_hand: bool) -> Duration {
+    crate::aicli::set_language();
+    let before = status();
+    // While one waits for the restart, that stays what the settings show
+    let waiting = before.phase == Phase::Installed;
+    if !waiting {
+        set_status(Status {
+            phase: Phase::Checking,
+            ..Default::default()
+        });
+    }
+    let state = match check() {
+        Ok((state, _)) => state,
+        Err(error) => {
+            log::info!("checking for updates: {error}");
+            if by_hand {
+                set_status(Status {
+                    phase: Phase::Failed,
+                    error,
+                    ..Default::default()
+                });
+            } else if !waiting {
+                set_status(Status::default());
+            }
+            return interval().min(RETRY);
+        }
+    };
+    if !state.available {
+        set_status(Status {
+            phase: if state.known {
+                Phase::Latest
+            } else {
+                Phase::Unknown
+            },
+            ..Default::default()
+        });
+        return interval();
+    }
+    if waiting && before.version == state.latest {
+        return interval();
+    }
+
+    let mut status = Status {
+        phase: Phase::Installing,
+        version: state.latest,
+        url: state.url,
+        error: String::new(),
+    };
+    set_status(status.clone());
+    if let Err(failure) = run_install_command() {
+        log::error!("updating to {}: {}", status.version, failure.error);
+        status.phase = Phase::Failed;
+        status.error = failure.error;
+        set_status(status);
+        return if failure.download {
+            interval().min(RETRY)
+        } else {
+            interval()
+        };
+    }
+    status.phase = Phase::Installed;
+    set_status(status);
+    if !by_hand {
+        wait_until_quiet();
+    }
+    request_restart();
+    windows_show_status();
+    interval()
+}
+
+fn update_thread(asked: std::sync::mpsc::Receiver<bool>) {
+    remove_leftovers();
+    let mut wait = Duration::from_secs(10);
+    loop {
+        let by_hand = match asked.recv_timeout(wait) {
+            Ok(by_hand) => by_hand,
+            Err(RecvTimeoutError::Timeout) if configuration().check_for_updates => false,
+            Err(RecvTimeoutError::Timeout) => {
+                wait = interval();
+                continue;
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        wait = update(by_hand);
+    }
+}
+
+pub fn start_update_thread() {
+    static STARTED: AtomicBool = AtomicBool::new(false);
+    if !STARTED.swap(true, Ordering::Relaxed) {
+        let (ask, asked) = channel();
+        *ASK.lock().unwrap() = Some(ask);
         std::thread::Builder::new()
-            .name("update_checker".into())
-            .spawn(update_checker)
-            .expect("failed to spawn update checker thread");
+            .name("updates".into())
+            .spawn(move || update_thread(asked))
+            .expect("failed to spawn the update thread");
     }
 }
 

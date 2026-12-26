@@ -1,3 +1,4 @@
+use super::timer_resolution::{need_precise_timers, next_frame_due};
 use super::*;
 use crate::connection::ConnectionOps;
 use crate::parameters::{self, Parameters};
@@ -30,6 +31,7 @@ use std::path::PathBuf;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use wezterm_color_types::LinearRgba;
 use wezterm_font::FontConfiguration;
 use wezterm_input_types::{KeyboardLedStatus, DEFAULT_SCROLL_LINES_PER_TICK};
@@ -130,6 +132,8 @@ pub(crate) struct WindowInner {
     config: ConfigHandle,
     paint_throttled: bool,
     invalidated: bool,
+    /// When the next frame may be painted
+    next_frame_due: Option<Instant>,
 
     /// Where the text cursor was last reported, in client coordinates.
     /// Kept so that it can be handed to the IME when focus arrives.
@@ -845,6 +849,7 @@ impl Window {
             config: config.clone(),
             paint_throttled: false,
             invalidated: true,
+            next_frame_due: None,
             text_cursor: None,
             placement: center_on.map(|(point, work)| Placement::CenterOn(point, work)),
         }));
@@ -2170,15 +2175,22 @@ unsafe fn wm_paint(hwnd: HWND, _msg: UINT, _wparam: WPARAM, _lparam: LPARAM) -> 
     // Do nothing right now
     EndPaint(hwnd, &mut ps);
 
+    let now = Instant::now();
+    // Frame after frame, as opposed to a cursor that blinks
+    if matches!(inner.next_frame_due, Some(due) if now < due + Duration::from_millis(50)) {
+        need_precise_timers();
+    }
+    let due = next_frame_due(inner.next_frame_due, now, inner.config.max_fps as usize);
+    inner.next_frame_due = Some(due);
+
     inner.invalidated = false;
     // Ask the app to repaint in a bit
     inner.events.dispatch(WindowEvent::NeedRepaint);
 
     inner.paint_throttled = true;
     let window_id = inner.hwnd;
-    let max_fps = inner.config.max_fps;
     promise::spawn::spawn(async move {
-        async_io::Timer::after(std::time::Duration::from_millis(1000 / max_fps as u64)).await;
+        async_io::Timer::at(due).await;
         Connection::with_window_inner(window_id, move |inner| {
             inner.paint_throttled = false;
             if inner.invalidated {
@@ -2468,6 +2480,7 @@ fn read_scroll_speed(name: &str) -> io::Result<i16> {
 }
 
 unsafe fn mouse_wheel(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    need_precise_timers();
     let inner = rc_from_hwnd(hwnd)?;
     let (modifiers, mouse_buttons) = mods_and_buttons(wparam);
     // Wheel events return screen coordinates!
@@ -3043,6 +3056,7 @@ unsafe fn translate_message(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARA
 }
 
 unsafe fn key(hwnd: HWND, msg: UINT, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+    need_precise_timers();
     let inner = rc_from_hwnd(hwnd)?;
     let mut inner = inner.borrow_mut();
     let repeat = (lparam & 0xffff) as u16;

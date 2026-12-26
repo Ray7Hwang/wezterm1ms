@@ -56,6 +56,30 @@ pub fn register(lua: &Lua) -> anyhow::Result<()> {
         })?,
     )?;
 
+    // Updates (update.rs): checks, installs and restarts; by_hand when the
+    // user asked for it
+    window_mod.set(
+        "update_start",
+        lua.create_function(|_, by_hand: bool| {
+            crate::update::start(by_hand);
+            Ok(())
+        })?,
+    )?;
+
+    // Where that is: { phase, version, url, error }
+    window_mod.set(
+        "update_status",
+        lua.create_function(|lua, _: ()| {
+            let status = crate::update::status();
+            let table = lua.create_table()?;
+            table.set("phase", status.phase.name())?;
+            table.set("version", status.version)?;
+            table.set("url", status.url)?;
+            table.set("error", status.error)?;
+            Ok(table)
+        })?,
+    )?;
+
     window_mod.set(
         "default_keys",
         lua.create_function(|lua, _: ()| {

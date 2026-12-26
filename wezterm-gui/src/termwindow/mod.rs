@@ -1008,7 +1008,7 @@ impl TermWindow {
             return Err(err);
         }
 
-        crate::update::start_update_checker();
+        crate::update::start_update_thread();
         front_end().record_known_window(window, mux_window_id);
 
         Ok(())
@@ -1738,6 +1738,17 @@ impl TermWindow {
             .detach();
             true
         });
+    }
+
+    /// The update came further (update.rs): the settings and the dot on the
+    /// gear show it, and the Lua config looks whether to restart
+    pub fn update_status_changed(&mut self) {
+        self.file_sidebar.reload_settings();
+        self.invalidate_fancy_tab_bar();
+        self.emit_status_event();
+        if let Some(window) = self.window.as_ref() {
+            window.invalidate();
+        }
     }
 
     fn emit_status_event(&mut self) {

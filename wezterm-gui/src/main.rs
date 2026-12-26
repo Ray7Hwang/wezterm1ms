@@ -738,7 +738,6 @@ fn setup_mux(
             .unwrap_or(mux::DEFAULT_WORKSPACE),
     );
     mux.set_active_workspace(&default_workspace_name);
-    crate::update::load_last_state();
     update_mux_domains(config)?;
 
     let default_name =

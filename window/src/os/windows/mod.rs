@@ -4,6 +4,7 @@ pub mod event;
 mod extra_constants;
 mod keycodes;
 pub mod shell;
+mod timer_resolution;
 mod wgl;
 pub mod window;
 

@@ -162,6 +162,11 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
+    /// Has the settings ask the Lua config again what to show
+    pub fn reload_settings(&mut self) {
+        self.settings.reload();
+    }
+
     pub fn new(config: &ConfigHandle) -> Self {
         Self {
             visible: config.file_sidebar_visible,

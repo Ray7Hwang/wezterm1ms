@@ -63,7 +63,8 @@ end
 --   opacity    視窗半透明（Windows 11 的雲母效果、macOS 的毛玻璃）
 --   font_en    終端字型（只有 macOS）：bundled 是內建的 Maple Mono NF CN，或系統裡字型的家族名
 --   font_zh    終端的中文字型，font_en 沒有中文字形時才用得上：auto（蘋方）、bundled 或家族名
---   auto_update 有新版本時自己下載安裝，等窗格都空閒了重啟換上（Windows 會彈一次管理員確認）；出廠關（261217）
+--   auto_install 有新版本時自己下載安裝，等窗格都空閒了重啟換上（Windows 會彈一次管理員確認）；出廠開（261226）。
+--              以前叫 auto_update、出廠關，改別的偏好時會連它一起寫進檔案，分不清是不是使用者關的，所以換了名字
 --   tab_keys   標籤對應鍵盤 F1–F12：標籤名前加 F1、F2……，Alt+F1… 跳過去，狀態寫給鍵盤讀；出廠關（261218，見第 9 節）
 --   scroll_bar 捲軸：滑鼠靠近終端右邊、或自己捲動時才出現的細線，程式輸出的捲屏不算；Claude Code、Codex 這類全屏程式裡也能拖；出廠開（261223）
 --   tab_line_color_mode 目前標籤下面那條線（壓在終端卡片頂邊上）和捲軸的顏色：theme 跟隨主題（出廠），custom 用 tab_line_color（261219）
@@ -73,7 +74,7 @@ end
 -- 261213 以前字號也存在這裡（font_size），261214 起改寫在配置檔案裡（見下面），這裡的舊值不再讀
 local THEME_FILE = os.getenv('WEZTERM_THEME_FILE') or (wezterm.home_dir .. '/.wezterm-theme.json')
 local DEFAULT_PREFS = { language = 'en', theme = 'pine', mode = 'system', opacity = true,
-  font_en = 'bundled', font_zh = 'auto', auto_update = false, tab_keys = false, scroll_bar = true,
+  font_en = 'bundled', font_zh = 'auto', auto_install = true, tab_keys = false, scroll_bar = true,
   tab_line_color_mode = 'theme', tab_line_color = '', program_clipboard = true }
 
 local function read_prefs()
@@ -404,9 +405,9 @@ config.allow_win32_input_mode = false
 
 config.scrollback_lines = 10000
 config.audible_bell = 'Disabled'
--- 啟動後和每天各查一次 wezterm1ms 自己的發佈頁（不是官方的），只有查到了才會提示和自動更新。
--- 以前這裡是 false（那時查的是官方版本），自己的更新功能做好後沒改，“自動更新”一直不會自己查（261224）
-config.check_for_updates = true
+-- 自動更新：啟動後和每天各查一次 wezterm1ms 自己的發佈頁（不是官方的），有新版就裝好，等空閒重啟
+-- （wezterm-gui/src/update.rs）。關掉後只有在設定頁點“檢查更新”才查，查到了一樣一路裝好
+config.check_for_updates = PREFS.auto_install
 config.warn_about_missing_glyphs = false
 
 -- =================================================
@@ -889,7 +890,7 @@ pcall(function()
   }
   -- 標籤欄和標籤多高，是界面字高的多少倍
   config.fancy_tab_bar_height = 2.15
-  config.fancy_tab_height = 1.5
+  config.fancy_tab_height = 1.6   -- 261226 從 1.5 加高：100% 縮放時上下各多 1 畫素左右，標籤欄不變高
   config.file_sidebar_width = 312
   config.file_sidebar_font_size = 11
   config.file_sidebar_small_scale = 0.91
@@ -2576,6 +2577,12 @@ local function start_waiting()
   wait_loop(token)
 end
 
+-- 重新載入配置後，之前的 call_after 都作廢，等待就斷了：標籤欄上還寫著在等，卻再也不重啟，
+-- 新的重啟請求也因為“已經在等了”不理。裝新版換掉程式檔案時就會重新載入一次，所以載入時接著等（261226）
+if wezterm.GLOBAL.restart_wait_since then
+  wezterm.time.call_after(3, function() wait_loop(wezterm.GLOBAL.restart_wait_token) end)
+end
+
 local function busy_label(b)
   local st = b.state
   local what
@@ -3127,135 +3134,70 @@ function fonts.rows(prefs)
   return rows
 end
 
--- 更新（261217）：程式自己查 GitHub 發佈頁的新版本（每天一次，結果寫在 wezterm.update_state_file），
--- 下載、校驗、安裝都是 `wezterm-gui __update check|install`（wezterm-gui/src/update.rs）。
+-- 更新（261217，261226 合成一條龍）：查新版、下載、校驗、安裝、請求重啟都由程式的一個執行緒做
+-- （wezterm-gui/src/update.rs），這裡只顯示它做到哪一步，每到一步程式會讓設定頁重新讀一次。
+-- 自動更新開著時它自己開始；關著時點“檢查更新”才開始，之後的步驟一樣。
 -- 裝新版只換檔案，正在執行的不動；裝好了等窗格都空閒再重啟換上，視窗會恢復
 local updates = {}
 
--- 上次查到的：{ current, latest, url, available, known, checked_at }；沒查過是空表
-updates.state = function()
-  local file = wezterm.update_state_file
-  local f = file and io.open(file, 'r')
-  if not f then
-    return {}
-  end
-  local ok, data = pcall(wezterm.json_parse, f:read('*a'))
-  f:close()
-  return ok and type(data) == 'table' and data or {}
-end
-
--- 執行 __update，回傳它印出的 JSON；出錯回傳 nil 和原因
-updates.call = function(window, busy_text, args)
-  local base = builtin_fn('update_command')()
-  if not base then
-    return nil, T('This WezTerm can\'t update itself, restart it to use the new version first', '這個 WezTerm 還不能自己更新，先重啟換上新版', '这个 WezTerm 还不能自己更新，先重启换上新版')
-  end
-  local cmd = { table.unpack(base) }
-  for _, a in ipairs(args) do
-    table.insert(cmd, a)
-  end
-  if busy_text then
-    settings_busy(window, busy_text)
-  end
-  local _, out, err = wezterm.run_child_process(cmd)
-  if busy_text then
-    settings_busy(window, nil)
-  end
-  local ok, res = pcall(wezterm.json_parse, out or '')
-  if not (ok and type(res) == 'table') then
-    return nil, (err and err ~= '') and err or T('no output', '沒有輸出', '没有输出')
-  end
-  if not res.ok then
-    return nil, tostring(res.error)
-  end
-  return res
-end
-
 updates.rows = function(prefs)
-  local st = updates.state()
-  local fresh = st.current == wezterm.version   -- 這個版本自己查的；剛換上新版時那份是舊版查的
-  local rows = {}
-  if fresh and st.available then
-    table.insert(rows, { kind = 'buttons', label = T('New version', '新版本', '新版本'), note = st.latest, op_install = true,
-      buttons = {
-        { text = T('Update', '更新', '更新'), op = 'update_install', primary = true },
-        { text = T('What\'s new', '更新說明', '更新说明'), op = 'update_notes', plain = true },
-      } })
-  else
-    local note = wezterm.version
-    if fresh and st.known and st.latest then
-      note = note .. T(', the latest', '，已是最新', '，已是最新')
+  local st = wezterm.gui.update_status()
+  local row = { kind = 'buttons', label = T('Version', '版本', '版本'), note = wezterm.version }
+  local check = { text = T('Check for updates', '檢查更新', '检查更新'), op = 'update_check' }
+  -- 自己用安裝包裝的新版，也算裝好了、等重啟
+  local installed = st.phase == 'installed' and st.version or st.phase ~= 'installing' and session.new_version()
+  if st.phase == 'checking' then
+    row.note = T('Checking for updates…', '正在檢查更新…', '正在检查更新…')
+  elseif st.phase == 'installing' then
+    row.label = T('New version', '新版本', '新版本')
+    row.note = string.format(T('Downloading and installing %s…', '正在下載安裝 %s…', '正在下载安装 %s…'), st.version)
+  elseif installed then
+    row.label = T('New version', '新版本', '新版本')
+    row.note = string.format(session.waiting()
+      and T('%s is installed, restarts when idle', '%s 已裝好，空閒時自動重啟', '%s 已装好，空闲时自动重启')
+      or T('%s is installed, it runs after a restart', '%s 已裝好，重啟後換上', '%s 已装好，重启后换上'), installed)
+    row.buttons = { { text = T('Restart now', '現在重啟', '现在重启'), op = 'restart', value = 'now',
+      primary = #session.busy() == 0, danger = #session.busy() > 0 } }
+    if st.url ~= '' then
+      table.insert(row.buttons, { text = T('What\'s new', '更新說明', '更新说明'), op = 'update_notes', plain = true })
     end
-    table.insert(rows, { kind = 'buttons', label = T('Version', '版本', '版本'), note = note,
-      buttons = { { text = T('Check for updates', '檢查更新', '检查更新'), op = 'update_check' } } })
+  elseif st.phase == 'failed' then
+    row.label = T('Not updated', '沒有更新成', '没有更新成')
+    row.note = st.error
+    row.buttons = { { text = T('Try again', '重試', '重试'), op = 'update_check' } }
+  else
+    if st.phase == 'latest' then
+      row.note = row.note .. T(', the latest', '，已是最新', '，已是最新')
+    elseif st.phase == 'unknown' then
+      row.note = row.note .. T(', not one of the releases, so it is not updated from them',
+        '，不是發佈頁上的版本，不會從那裡更新', '，不是发布页上的版本，不会从那里更新')
+    end
+    row.buttons = { check }
   end
-  table.insert(rows, { kind = 'switch', label = T('Update automatically', '自動更新', '自动更新'), op = 'update_auto',
-    value = prefs.auto_update and 'on' or 'off',
-    options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } })
-  return rows
+  return { row, { kind = 'switch', label = T('Update automatically', '自動更新', '自动更新'), op = 'update_auto',
+    value = prefs.auto_install and 'on' or 'off',
+    options = { { label = T('Off', '關', '关'), value = 'off' }, { label = T('On', '開', '开'), value = 'on' } } } }
 end
 
 -- 設定頁的操作；不是更新的 op 回傳 nil
-updates.op = function(window, op, value)
+updates.op = function(op, value)
   if op == 'update_check' then
-    local res, e = updates.call(window, T('Checking for updates…', '正在檢查更新…', '正在检查更新…'), { 'check' })
-    if not res then
-      return false, e
-    elseif res.available then
-      return true, T('New version: ', '有新版本：', '有新版本：') .. tostring(res.latest)
-    elseif not res.known then
-      return true, T('This build is not one of the releases, so it is not updated from them',
-        '這個版本不是發佈頁上的版本，不會從那裡更新', '这个版本不是发布页上的版本，不会从那里更新')
-    end
-    return true, T('This is the latest version', '已經是最新版本', '已经是最新版本')
-  elseif op == 'update_install' then
-    -- 安裝版（旁邊有解除安裝程式）由安裝程式裝，要管理員權限；免安裝的直接換掉 exe
-    local setup = IS_WIN and file_exists(wezterm.executable_dir .. '\\unins000.exe')
-    local res, e = updates.call(window, setup
-      and T('Downloading and installing… (Windows asks for administrator)', '正在下載安裝新版本…（Windows 會請你確認管理員權限）', '正在下载安装新版本…（Windows 会请你确认管理员权限）')
-      or T('Downloading and installing…', '正在下載安裝新版本…', '正在下载安装新版本…'), { 'install' })
-    if not res then
-      return false, e
-    end
-    start_waiting()   -- 標籤欄右邊顯示 ⟳，設定頁裡可以取消
-    return true, string.format(T('Installed %s. WezTerm restarts once all panes are idle, with its windows',
-      '裝好了 %s，等窗格都空閒了自動重啟換上，視窗會恢復', '装好了 %s，等窗格都空闲了自动重启换上，窗口会恢复'), tostring(res.installed))
+    wezterm.gui.update_start(true)
+    return true, nil
   elseif op == 'update_notes' then
-    local url = updates.state().url
-    if url and url ~= '' then
-      wezterm.open_with(url)
-    end
+    wezterm.open_with(wezterm.gui.update_status().url)
     return true, nil
   elseif op == 'update_auto' then
     local on = value == 'on'
-    local ok, e = save_pref('auto_update', on)
+    local ok, e = save_pref('auto_install', on)
+    if ok and on then
+      wezterm.gui.update_start(false)
+    end
     return ok, ok and (on and T('New versions install by themselves', '有新版本會自己裝好', '有新版本会自己装好')
-      or T('New versions wait for you', '有新版本會等你按“更新”', '有新版本会等你点“更新”')) or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e))
+      or T('New versions install when you click “Check for updates”', '點“檢查更新”才會更新', '点“检查更新”才会更新'))
+      or (T('Not changed: ', '沒換成：', '没换成：') .. tostring(e))
   end
   return nil
-end
-
--- 自動更新：掛在 session.tick 上，最多 10 分鐘看一次。每個版本只試一次；裝好了由 __update 寫
--- restart.request，等窗格都空閒再重啟
-updates.tick = function()
-  local g = wezterm.GLOBAL
-  local now = os.time()
-  if g.update_auto_at and now - g.update_auto_at < 600 then
-    return
-  end
-  g.update_auto_at = now
-  if not read_prefs().auto_update then
-    return
-  end
-  local st = updates.state()
-  if not (st.available and st.current == wezterm.version and st.latest) or g.update_auto_tried == st.latest then
-    return
-  end
-  g.update_auto_tried = st.latest
-  local base = builtin_fn('update_command')()
-  if base then
-    pcall(wezterm.background_child_process, { base[1], base[2], 'install', '--restart' })
-  end
 end
 
 local function settings_state(window)
@@ -3337,9 +3279,7 @@ local function settings_state(window)
   -- AI 一直放在最上面（261215）：以前填好了就挪到外觀下面，一儲存整欄就跳走
   table.insert(sections, 1, ai)
   local rows = {}
-  local new_version = session.new_version()
-  local restart = { kind = 'buttons', label = new_version and T('Restart to update', '重啟，換上新版本', '重启，换上新版本')
-    or T('Restart and restore windows', '重啟並恢復視窗', '重启并恢复窗口'), note = new_version }
+  local restart = { kind = 'buttons', label = T('Restart and restore windows', '重啟並恢復視窗', '重启并恢复窗口') }
   table.insert(rows, restart)
   if session.waiting() then
     restart.note = T('Restarts once all panes are idle', '等窗格都空閒了就重啟', '等窗格都空闲了就重启')
@@ -3367,14 +3307,7 @@ local function settings_state(window)
       buttons = { { text = T('Restore', '恢復', '恢复'), op = 'restore' } } })
   end
   table.insert(sections, { title = T('Session', '會話', '会话'), rows = rows })
-  -- 有新版本時放在最上面，一開啟設定就看得到；平時在會話下面
-  local up = { title = T('Updates', '更新', '更新'), rows = updates.rows(prefs) }
-  if up.rows[1].op_install then
-    up.rows[1].op_install = nil
-    table.insert(sections, 1, up)
-  else
-    table.insert(sections, up)
-  end
+  table.insert(sections, { title = T('Updates', '更新', '更新'), rows = updates.rows(prefs) })
 
   local more = {}
   if IS_MAC then
@@ -3427,7 +3360,7 @@ wezterm.on('sidebar-settings', function(window, pane, request)
   end
   local prefs = read_prefs()
   local ai_ok, ai_text, ai_taken = ai_settings_op(window, op, value)
-  local up_ok, up_text = updates.op(window, op, value)
+  local up_ok, up_text = updates.op(op, value)
   if ai_ok ~= nil then
     done(ai_ok, ai_text, ai_taken)
   elseif up_ok ~= nil then
@@ -3627,7 +3560,6 @@ session.tick = function()
       start_waiting()
     end
   end
-  updates.tick()
   if not g.session_saved_at then
     g.session_saved_at = now   -- 啟動後第一次儲存在 5 分鐘後
   elseif now - g.session_saved_at >= SAVE_EVERY then

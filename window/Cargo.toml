@@ -59,6 +59,7 @@ winapi = { workspace=true, features = [
     "shellscalingapi",
     "synchapi",
     "sysinfoapi",
+    "timeapi",
     "unknwnbase",
     "winerror",
     "winuser",
