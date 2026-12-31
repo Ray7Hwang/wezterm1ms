@@ -130,6 +130,15 @@ impl ConnectionOps for Connection {
 
 impl Connection {
     pub(crate) fn create_new() -> anyhow::Result<Self> {
+        // Keeps COM up for as long as the process runs; never given back. The
+        // windows crate holds on to what it got from Windows.UI.dll (see
+        // UISettings in window.rs), but only does this itself when COM isn't
+        // up yet. If another thread, eg: of a driver, just had it up, that
+        // DLL was unloaded once that thread was done, and we crashed.
+        if let Err(err) = unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() } {
+            log::warn!("CoIncrementMTAUsage failed: {err:#}");
+        }
+
         let event_handle = SPAWN_QUEUE.event_handle.0;
         Ok(Self {
             event_handle,
