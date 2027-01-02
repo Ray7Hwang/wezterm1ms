@@ -125,7 +125,7 @@ fn topmost_window_at(_point: ScreenPoint, _skip: Option<&Window>) -> Option<(Win
 }
 
 /// Pixels of the window, in ScreenPoint pixels
-fn to_screen(pixels: isize, scale: f64) -> isize {
+pub(super) fn to_screen(pixels: isize, scale: f64) -> isize {
     (pixels as f64 * scale).round() as isize
 }
 
@@ -393,7 +393,7 @@ impl TermWindow {
     }
 
     /// See TabDrag::scale
-    fn screen_pixels_per_pixel(&self) -> f64 {
+    pub(super) fn screen_pixels_per_pixel(&self) -> f64 {
         #[cfg(target_os = "macos")]
         if let Some(window) = self.window.as_ref() {
             return window.screen_pixels_per_pixel();

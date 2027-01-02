@@ -907,18 +907,6 @@ impl WindowOps for Window {
         });
     }
 
-    /// Lets AppKit move the window, for a mouse down on the empty part of
-    /// the tab bar. Right away rather than through with_window_inner: that
-    /// mouse down has to still be the current event.
-    fn request_drag_move(&self) {
-        unsafe {
-            let event: id = msg_send![appkit::NSApp(), currentEvent];
-            if event != nil && event.eventType() == appkit::NSEventType::NSLeftMouseDown {
-                let () = msg_send![self.ns_window, performWindowDragWithEvent: event];
-            }
-        }
-    }
-
     fn set_text_cursor_position(&self, cursor: Rect) {
         Connection::with_window_inner(self.id, move |inner| {
             inner.set_text_cursor_position(cursor);
@@ -2481,7 +2469,9 @@ impl WindowView {
     /// window when a tab is dragged, without us hearing of it, rather than
     /// letting the tab come off; and on macOS 27 it holds back clicks there
     /// for a moment, to tell them from double clicks. The window is still
-    /// moved by the empty part of the tab bar: see request_drag_move.
+    /// moved by the empty part of the tab bar, by TermWindow::window_drag_begin:
+    /// performWindowDragWithEvent: does nothing in this rect as of macOS 27.3
+    /// ("Window move completed without beginning").
     /// A private method of NSView, also used by Zed (gpui).
     extern "C" fn opaque_rect_for_window_move_when_in_titlebar(this: &Object, _sel: Sel) -> NSRect {
         unsafe { NSView::bounds(this as *const Object as id) }

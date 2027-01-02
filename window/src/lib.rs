@@ -283,7 +283,7 @@ pub trait WindowOps {
     /// Requests the windowing system to start a window drag.
     ///
     /// This is only implemented on backends that handle
-    /// window movement on the server side (Wayland, X11, macOS).
+    /// window movement on the server side (Wayland).
     fn request_drag_move(&self) {}
 
     /// Signal to the windowing system that the mouse is over

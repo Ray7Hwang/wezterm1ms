@@ -1,3 +1,4 @@
+use super::tabdrag::to_screen;
 use crate::tabbar::TabBarItem;
 use crate::termwindow::{
     GuiWin, MouseCapture, PositionedSplit, TermWindowNotif, UIItem, UIItemType, TMB,
@@ -137,7 +138,7 @@ impl super::TermWindow {
                     self.tab_drag_finish(&event, context);
                     return;
                 }
-                if press == &MousePress::Left && self.window_drag_position.take().is_some() {
+                if press == &MousePress::Left && self.window_drag_grab.take().is_some() {
                     // Completed a window drag
                     return;
                 }
@@ -185,25 +186,17 @@ impl super::TermWindow {
                     return;
                 }
 
-                if let Some(start) = self.window_drag_position.as_ref() {
-                    // Dragging the window
-                    // Compute the distance since the initial event
-                    let delta_x = start.screen_coords.x - event.screen_coords.x;
-                    let delta_y = start.screen_coords.y - event.screen_coords.y;
-
-                    // Now compute a new window position.
-                    // We don't have a direct way to get the position,
-                    // but we can infer it by comparing the mouse coords
-                    // with the screen coords in the initial event.
-                    // This computes the original top_left position,
-                    // and applies the total drag delta to it.
-                    let top_left = ::window::ScreenPoint::new(
-                        (start.screen_coords.x - start.coords.x) - delta_x,
-                        (start.screen_coords.y - start.coords.y) - delta_y,
-                    );
-                    // and now tell the window to go there
-                    context.set_window_position(top_left);
-                    return;
+                if let Some(grab) = self.window_drag_grab {
+                    if event.mouse_buttons.contains(WMB::LEFT) {
+                        // Dragging the window: the mouse stays on the same spot of it
+                        context.set_window_position(::window::ScreenPoint::new(
+                            event.screen_coords.x - grab.x,
+                            event.screen_coords.y - grab.y,
+                        ));
+                        return;
+                    }
+                    // The button came up without us hearing of it
+                    self.window_drag_grab = None;
                 }
 
                 if let Some((item, start_event)) = self.dragging.take() {
@@ -532,6 +525,17 @@ impl super::TermWindow {
         .detach();
     }
 
+    /// The window follows the mouse from here on, until the button comes up
+    pub(super) fn window_drag_begin(&mut self, event: &MouseEvent) {
+        // With the scale of now: the window keeps its size in points as it
+        // goes onto a screen of another scale (macOS)
+        let scale = self.screen_pixels_per_pixel();
+        self.window_drag_grab = Some(::window::ScreenPoint::new(
+            to_screen(event.coords.x, scale),
+            to_screen(event.coords.y, scale),
+        ));
+    }
+
     pub fn mouse_event_tab_bar(
         &mut self,
         item: TabBarItem,
@@ -557,23 +561,27 @@ impl super::TermWindow {
                     let maximized = self
                         .window_state
                         .intersects(WindowState::MAXIMIZED | WindowState::FULL_SCREEN);
-                    if let Some(ref window) = self.window {
-                        if self.config.window_decorations
-                            == WindowDecorations::INTEGRATED_BUTTONS | WindowDecorations::RESIZE
-                        {
-                            if self.last_mouse_click.as_ref().map(|c| c.streak) == Some(2) {
-                                if maximized {
-                                    window.restore();
-                                } else {
-                                    window.maximize();
-                                }
-                            }
+                    let double_click = self.config.window_decorations
+                        == WindowDecorations::INTEGRATED_BUTTONS | WindowDecorations::RESIZE
+                        && self.last_mouse_click.as_ref().map(|c| c.streak) == Some(2);
+                    if let (true, Some(window)) = (double_click, self.window.as_ref()) {
+                        if maximized {
+                            window.restore();
+                        } else {
+                            window.maximize();
                         }
                     }
-                    // Potentially starting a drag by the tab bar. On macOS,
-                    // request_drag_move hands the whole drag to AppKit.
-                    if !maximized && !cfg!(target_os = "macos") {
-                        self.window_drag_position.replace(event.clone());
+                    // Potentially starting a drag by the tab bar. Not with the
+                    // click that has the window change its size: that is to
+                    // stay where it goes. On macOS, a maximized (zoomed)
+                    // window can be moved like any other.
+                    let fixed = if cfg!(target_os = "macos") {
+                        self.window_state.contains(WindowState::FULL_SCREEN)
+                    } else {
+                        maximized
+                    };
+                    if !fixed && !double_click {
+                        self.window_drag_begin(&event);
                     }
                     context.request_drag_move();
                 }

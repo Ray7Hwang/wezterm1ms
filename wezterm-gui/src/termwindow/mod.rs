@@ -473,7 +473,9 @@ pub struct TermWindow {
     /// If so, we ignore mouse events until released
     is_click_to_focus_window: bool,
     last_mouse_coords: (usize, i64),
-    window_drag_position: Option<MouseEvent>,
+    /// While the mouse drags the window: how far it is from the top left of
+    /// the window, in ScreenPoint pixels
+    window_drag_grab: Option<::window::ScreenPoint>,
     current_mouse_event: Option<MouseEvent>,
     prev_cursor: PrevCursorPos,
     last_scroll_info: RenderableDimensions,
@@ -832,7 +834,7 @@ impl TermWindow {
             right_status: String::new(),
             left_status: String::new(),
             last_mouse_coords: (0, -1),
-            window_drag_position: None,
+            window_drag_grab: None,
             current_mouse_event: None,
             current_modifier_and_leds: Default::default(),
             prev_cursor: PrevCursorPos::new(),
@@ -3134,7 +3136,9 @@ impl TermWindow {
                 self.clear_selection(pane);
             }
             StartWindowDrag => {
-                self.window_drag_position = self.current_mouse_event.clone();
+                if let Some(event) = self.current_mouse_event.clone() {
+                    self.window_drag_begin(&event);
+                }
             }
             OpenLinkAtMouseCursor => {
                 self.do_open_link_at_mouse_cursor(pane);
