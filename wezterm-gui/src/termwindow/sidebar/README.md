@@ -56,7 +56,7 @@ Where the rest of `wezterm-gui` calls into it:
 |---|---|
 | `termwindow/mod.rs` | `TermWindow::file_sidebar`; `ToggleFileSidebar` calls `toggle_file_sidebar_visible()`; IME preedit goes to `file_sidebar_composing()`; `PasteFrom` goes to `file_sidebar_paste()` while the sidebar has the keyboard |
 | `termwindow/mouseevent.rs` (tab bar) | The tab bar's settings button shows the settings view (`show_file_sidebar_view()`); a right click on a tab calls `open_tab_menu()`, and every mouse event goes first to `tab_menu_mouse_event()` |
-| `termwindow/tabdrag.rs` | `move_tab_to_new_window()` and `move_tab_to_other_window()` for the menu of a tab, on `accept_tab()`, which dropping a dragged tab uses too |
+| `termwindow/tabdrag.rs` | `move_tab_to_new_window()` and `move_tab_to_other_window()` for the menu of a tab, on `accept_tab()`, which dropping a dragged tab uses too; `tab_clicked()` calls `open_tab_dir()` for a double click on a tab, the same as the menu's "Open folder" |
 | `overlay/prompt.rs` | `show_rename_tab_overlay()`, the line the menu's "rename" asks in |
 | `termwindow/mod.rs` (focus) | Losing the focus closes the menu of a tab |
 | `scripting/guiwin.rs` | `window:show_sidebar(view, toggle)` for the Lua config |

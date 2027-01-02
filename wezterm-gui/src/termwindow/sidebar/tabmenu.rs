@@ -344,8 +344,15 @@ fn session_of(pane_id: PaneId) -> Option<Session> {
 
 /// Opens a directory in the file manager
 fn open_dir(dir: String) {
+    // In quotes always, where arg() adds them only around spaces: Explorer
+    // splits at commas, and would open the documents instead
     #[cfg(windows)]
-    let child = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    let child = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("explorer.exe")
+            .raw_arg(format!("\"{dir}\""))
+            .spawn()
+    };
     #[cfg(target_os = "macos")]
     let child = std::process::Command::new("/usr/bin/open").arg(&dir).spawn();
     #[cfg(not(any(windows, target_os = "macos")))]
@@ -1222,6 +1229,15 @@ impl TermWindow {
             host: host.map(|h| (h.id, h.group)),
             session: if kind == Kind::Claude { session } else { None },
         })
+    }
+
+    /// Does what "Open folder" in the menu does, for a double click on the
+    /// tab. Nothing happens where the menu has it grayed out: ssh, and
+    /// programs whose directory isn't known
+    pub(crate) fn open_tab_dir(&self, tab_idx: usize) {
+        if let Some(dir) = self.tab_menu_info(tab_idx).and_then(|info| info.cwd) {
+            open_dir(dir);
+        }
     }
 
     fn tab_menu_rows(&self, info: &Info, tab_idx: usize) -> Vec<Row> {

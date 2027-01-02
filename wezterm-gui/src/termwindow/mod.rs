@@ -521,6 +521,9 @@ pub struct TermWindow {
     ui_items: Vec<UIItem>,
     dragging: Option<(UIItem, MouseEvent)>,
     tab_drag: Option<tabdrag::TabDrag>,
+    /// The last click on a tab, and when the mouse went down for it: a
+    /// second one soon after opens the directory of the tab
+    tab_click: Option<(TabId, Instant)>,
     /// Where a tab dragged in from another window would land
     tab_drop_marker: Option<f32>,
     /// The last click on the close button of a tab, see
@@ -900,6 +903,7 @@ impl TermWindow {
             ui_items: vec![],
             dragging: None,
             tab_drag: None,
+            tab_click: None,
             tab_drop_marker: None,
             tab_close_button_click: None,
             tab_close_button_press: None,

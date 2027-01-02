@@ -7,6 +7,8 @@
 //! * the only tab of a window: the window follows the mouse, and can be dropped
 //!   onto the tab bar of another window to merge the two
 //! * Esc while dragging: puts everything back
+//! * no drag at all, but a double click: opens the directory of the tab in
+//!   the file manager
 //!
 //! Finding the window under the cursor is only implemented for Windows and
 //! macOS; elsewhere reordering and tearing off still work, but merging doesn't.
@@ -34,6 +36,7 @@ use mux::Mux;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Instant;
 use wezterm_client::domain::ClientDomain;
 use wezterm_term::TerminalSize;
 
@@ -64,6 +67,7 @@ pub struct TabDrag {
     /// Where the tab was when the drag began; Esc puts it back there
     origin_idx: usize,
     start_event: MouseEvent,
+    pressed_at: Instant,
     /// Mouse position relative to the left edge of the tab
     grab_x: isize,
     /// ScreenPoint pixels per pixel of the window, as of the start of the drag
@@ -176,6 +180,7 @@ impl TermWindow {
             tab_id: tab.tab_id(),
             origin_idx: tab_idx,
             start_event: event.clone(),
+            pressed_at: Instant::now(),
             grab_x: event.coords.x - tab_left,
             scale: self.screen_pixels_per_pixel(),
             can_leave_window: tab_can_leave_window(&tab),
@@ -282,11 +287,12 @@ impl TermWindow {
             Some(drag) => drag,
             None => return,
         };
-        let (active, moves_window, can_leave_window, tab_id) = (
+        let (active, moves_window, can_leave_window, tab_id, pressed_at) = (
             drag.active,
             drag.moves_window,
             drag.can_leave_window,
             drag.tab_id,
+            drag.pressed_at,
         );
         let in_own_tab_bar = !moves_window && self.tab_bar_slot_at(event.coords).is_some();
         let target = if active && !in_own_tab_bar && can_leave_window {
@@ -302,8 +308,10 @@ impl TermWindow {
         context.invalidate();
 
         if !active {
+            self.tab_clicked(tab_id, pressed_at);
             return;
         }
+        self.tab_click = None;
         if in_own_tab_bar {
             self.tab_drag_settle(event.coords.x);
             return;
@@ -327,6 +335,25 @@ impl TermWindow {
                 })));
             }
             None => tear_off_tab(tab_id, src_mux_window_id, tear_off),
+        }
+    }
+
+    /// The tab was clicked, not dragged. The second click of a double click
+    /// opens the directory of the tab in the file manager; the first one
+    /// has already switched to the tab.
+    fn tab_clicked(&mut self, tab_id: TabId, pressed_at: Instant) {
+        let double_click = self.tab_click.take().map_or(false, |(last, at)| {
+            last == tab_id && pressed_at.duration_since(at) <= super::double_click_time()
+        });
+        if !double_click {
+            self.tab_click = Some((tab_id, pressed_at));
+            return;
+        }
+        let tab_idx = Mux::get()
+            .get_window(self.mux_window_id)
+            .and_then(|window| window.get_tab_idx_for_id(tab_id));
+        if let Some(tab_idx) = tab_idx {
+            self.open_tab_dir(tab_idx);
         }
     }
 
